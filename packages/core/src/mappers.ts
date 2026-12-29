@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   type Actor,
   type Cycle,
+  type CycleFinishedSummary,
   type CycleStatus,
   type DaySlot,
   type EventLogEntry,
@@ -9,6 +10,7 @@ import {
   type FieldType,
   type GlobalModuleMode,
   type Habit,
+  type HabitBreak,
   type HabitTargetHistoryEntry,
   type Item,
   type ItemComment,
@@ -34,7 +36,7 @@ import {
   type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
-import { normalizeHabitTargetHistory } from "@b4work/contracts/habits";
+import { normalizeHabitBreaks, normalizeHabitTargetHistory } from "@b4work/contracts/habits";
 import { B4WorkError } from "./errors.ts";
 import { isTextEdit } from "./textEdit.ts";
 
@@ -51,8 +53,10 @@ export interface SpaceRow {
   color: string;
   template: string;
   repo_path: string | null;
+  position: number;
   settings_json: string;
   version: number;
+  archived_at: string | null;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -88,6 +92,10 @@ export interface HabitRow {
   description: string;
   target_per_week: number;
   target_history_json?: string;
+  position?: string;
+  breaks_json?: string;
+  daily_target?: number | null;
+  unit?: string;
   color: string;
   archived_at: string | null;
   deleted_at: string | null;
@@ -100,6 +108,7 @@ export interface HabitEntryRow {
   habit_id: string;
   date_key: string;
   completed: number;
+  value?: number | null;
   note: string;
   created_at: string;
   updated_at: string;
@@ -124,6 +133,7 @@ export interface CycleRow {
   start_date: string;
   end_date: string;
   status: string;
+  finished_summary_json?: string | null;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -193,6 +203,7 @@ export interface ItemRow {
   parent_id: string | null;
   parent_title?: string | null;
   position: string;
+  sibling_position?: string | null;
   fields_json: string;
   meta_json: string;
   source: string;
@@ -288,6 +299,7 @@ export const REVERSIBLE_ACTIONS = new Set([
   "habit.updated",
   "habit.deleted",
   "habit.restored",
+  "habit.reordered",
   "habit.logged",
   "habit_entries.imported",
   "cycle.created",
@@ -316,13 +328,19 @@ export const REVERSIBLE_ACTIONS = new Set([
   "module.updated",
   "preset.applied",
   "today.reordered",
+  "spaces.reordered",
   "pin.added",
   "pin.removed",
   "event.undone",
 ]);
 
 /** Actions whose older events had `patchBefore: null` and therefore cannot be reversed. */
-const REQUIRES_BEFORE_PATCH_FOR_UNDO = new Set(["today.reordered", "pin.added", "pin.removed"]);
+const REQUIRES_BEFORE_PATCH_FOR_UNDO = new Set([
+  "today.reordered",
+  "spaces.reordered",
+  "pin.added",
+  "pin.removed",
+]);
 
 export function isReversibleEvent(
   action: string,
@@ -512,11 +530,13 @@ export function mapSpaceRow(row: SpaceRow): Space {
     color: row.color,
     template: row.template as SpaceTemplate,
     repoPath: row.repo_path,
+    position: row.position ?? 0,
     // Views saved by an older version are upgraded here, so nothing else has to know about them
     settings: Object.hasOwn(settings, "savedViews")
       ? { ...settings, savedViews: readSavedViews(settings) }
       : settings,
     version: row.version,
+    archivedAt: row.archived_at ?? null,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -589,6 +609,7 @@ export function mapItemRow(row: ItemRow): Item {
     parentId: row.parent_id,
     parentTitle: row.parent_title ?? null,
     position: row.position,
+    siblingPosition: row.sibling_position ?? null,
     fields: safeJsonParse(row.fields_json, {}),
     meta: safeJsonParse(row.meta_json, {}),
     source: row.source as ItemSource,
@@ -640,6 +661,9 @@ export function mapCycleRow(row: CycleRow): Cycle {
     startDate: row.start_date,
     endDate: row.end_date,
     status: row.status as CycleStatus,
+    finishedSummary: row.finished_summary_json
+      ? safeJsonParse<CycleFinishedSummary | null>(row.finished_summary_json, null)
+      : null,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -683,6 +707,12 @@ export function mapStandingOrderRow(row: StandingOrderRow): StandingOrder {
 }
 
 export function mapHabitRow(row: HabitRow): Habit {
+  const dailyTarget =
+    typeof row.daily_target === "number" &&
+    Number.isFinite(row.daily_target) &&
+    row.daily_target > 0
+      ? row.daily_target
+      : null;
   return {
     id: row.id,
     spaceId: row.space_id,
@@ -695,6 +725,12 @@ export function mapHabitRow(row: HabitRow): Habit {
         : [],
       row.target_per_week,
     ),
+    position: row.position ?? "",
+    breaks: normalizeHabitBreaks(
+      row.breaks_json ? safeJsonParse<HabitBreak[]>(row.breaks_json, []) : [],
+    ),
+    dailyTarget,
+    unit: dailyTarget !== null ? (row.unit ?? "").trim() : "",
     color: row.color,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at,

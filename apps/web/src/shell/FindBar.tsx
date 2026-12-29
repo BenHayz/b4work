@@ -16,6 +16,8 @@ export interface FindBarHandle {
   open: () => void;
   /** Steps to the next or previous match, or opens the bar if nothing was searched yet. */
   step: (forward: boolean) => void;
+  /** Closes the bar without moving focus if another find bar (such as the text editor's) took over. */
+  close: () => void;
 }
 
 /**
@@ -103,6 +105,13 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
       }
       runSearch(current, { forward, isNew: !wasOpen });
     },
+    close: () => {
+      if (!isOpenRef.current) return;
+      setIsOpen(false);
+      setResult(null);
+      previousFocusRef.current = null;
+      void window.b4workDesktop?.stopFindInPage();
+    },
   }));
 
   useEffect(() => {
@@ -144,7 +153,7 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
 
   return (
     <search
-      data-find-bar
+      data-find-bar="app"
       aria-label="Find on page"
       className="fixed top-3 right-4 z-30 flex items-center gap-1 rounded-lg border border-border-strong bg-surface-elevated p-1 pl-2.5 shadow-xl"
     >

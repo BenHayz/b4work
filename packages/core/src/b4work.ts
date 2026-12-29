@@ -6,6 +6,9 @@ import type {
   AnsweredByUserItem,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  ArchiveDoneItemsInput,
+  ArchiveDoneItemsPreview,
+  ArchiveDoneItemsResult,
   AskHumanInput,
   BackupOffsiteConfig,
   BackupRestoreResult,
@@ -23,6 +26,8 @@ import type {
   CreateHabitInput,
   CreateItemCommentInput,
   CreateItemInput,
+  CreateItemsPlanInput,
+  CreateItemsPlanResult,
   CreateLabelInput,
   CreatePageInput,
   CreateProposalInput,
@@ -93,7 +98,9 @@ import type {
   RedactEventResult,
   ReminderSettings,
   RemoveSampleResult,
+  ReorderHabitsInput,
   ReorderItemsInput,
+  ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
   RestoreTrashInput,
@@ -103,6 +110,7 @@ import type {
   RunSmartViewResult,
   ScheduledRoutine,
   SearchResult,
+  SetHabitsBreakInput,
   SetModuleConfigInput,
   SlimEventNotification,
   SmartView,
@@ -152,7 +160,7 @@ import type {
 import { getLocalDateKey } from "@b4work/contracts";
 import * as agentReadsDomain from "./agentReads.ts";
 import * as agentWorkDomain from "./agentWork.ts";
-import { checkMorningReminder, describeAlert } from "./alerts.ts";
+import { checkMorningReminder, checkTimedItemReminders, describeAlert } from "./alerts.ts";
 import { readAppState, writeAppState } from "./appState.ts";
 import {
   defaultComputerName,
@@ -161,6 +169,7 @@ import {
   validateBackupOffsiteSetupDir,
   validateComputerName,
 } from "./backup.ts";
+import { deleteBackupKeyFile } from "./backupCrypto.ts";
 import * as bootstrapDomain from "./bootstrap.ts";
 import { type CalendarIcsExportOptions, exportCalendarIcs } from "./calendarExport.ts";
 import * as commentsDomain from "./comments.ts";
@@ -173,18 +182,15 @@ import {
   type ListItemsFilter,
   type ListPagesFilter,
   type MutationOptions,
+  type PageUpdateEffects,
+  type TextEditEffect,
 } from "./context.ts";
 import * as cyclesDomain from "./cycles.ts";
 import { SqliteConnection } from "./db.ts";
 import { B4WorkError } from "./errors.ts";
 import * as eventsDomain from "./events.ts";
 import { toHistoryEntries } from "./fieldChanges.ts";
-import {
-  checkAgentFileAccess,
-  deleteUnusedFiles,
-  getFilesDir,
-  inspectFileStorage,
-} from "./files.ts";
+import { deleteUnusedFiles, getFilesDir, inspectFileStorage } from "./files.ts";
 import * as firstStepsDomain from "./firstSteps.ts";
 import * as focusDomain from "./focus.ts";
 import * as habitsDomain from "./habits.ts";
@@ -196,6 +202,7 @@ import { buildSafeFtsQuery, type ItemRow, mapItemRow } from "./mappers.ts";
 import { summarizeDays } from "./metrics.ts";
 import { resolveSafeMirrorDir } from "./mirrorPaths.ts";
 import * as modulesDomain from "./modules.ts";
+import { cancelOffsiteWorkersForDb } from "./offsiteWorkerClient.ts";
 import * as pagesDomain from "./pages.ts";
 import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pinsDomain from "./pins.ts";
@@ -214,7 +221,9 @@ import {
   countTrashSearchMatches,
   listSearchResults,
   type SearchOptions,
+  type SearchPageResult,
   search,
+  searchWithTotal,
   type TrashSearchCountOptions,
 } from "./search.ts";
 import { returnSilentAgentItems } from "./silentAgents.ts";
@@ -241,6 +250,9 @@ export type {
   ListItemsFilter,
   ListPagesFilter,
   MutationOptions,
+  PageUpdateEffects,
+  SearchPageResult,
+  TextEditEffect,
 };
 export { buildSafeFtsQuery, DEFAULT_ACTOR };
 
@@ -288,11 +300,16 @@ export class B4WorkCore {
         modulesDomain.assertModuleEnabled(this.ctx, moduleId, spaceId),
       assertAgentsAllowedForAgent: (spaceId) =>
         modulesDomain.assertAgentsAllowedForAgent(this.ctx, spaceId),
+      canAgentAccessSpace: (spaceId) =>
+        modulesDomain.getAgentAccess(this.ctx).canAccessSpace(spaceId),
       listEffectiveModules: (spaceId) => modulesDomain.listEffectiveModules(this.ctx, spaceId),
       getSpace: (id) => spacesDomain.getSpace(this.ctx, id),
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
+      isAutoCompletedCycle: (cycleId) => cyclesDomain.isAutoCompletedCycle(this.ctx, cycleId),
+      freezeAutoCompletedCycleIfNeeded: (cycleId, opts) =>
+        cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId, opts),
       updateItem: (id, patch, opts) => itemsDomain.updateItem(this.ctx, id, patch, opts),
     };
   }
@@ -310,6 +327,7 @@ export class B4WorkCore {
   }
 
   close(): void {
+    cancelOffsiteWorkersForDb(this.dbPath);
     this.conn.close();
   }
 
@@ -430,6 +448,7 @@ export class B4WorkCore {
       dateKey?: string;
       activeCommands?: CommandDescriptor[];
       backupHomeDir?: string;
+      checkOffsiteFilesystem?: boolean;
     } = {},
   ): BootstrapPayload {
     return bootstrapDomain.getBootstrap(this.ctx, options);
@@ -445,6 +464,8 @@ export class B4WorkCore {
       afterSeq?: number;
       actorType?: ActorType;
       entityType?: string;
+      threadId?: string;
+      batchId?: string;
       q?: string;
     } = {},
   ): EventLogEntry[] {
@@ -495,6 +516,16 @@ export class B4WorkCore {
     const alert = checkMorningReminder(this.ctx, now);
     if (alert) this.emitAlert(alert);
     return alert;
+  }
+
+  /**
+   * Checks whether any opt-in 10-minute-before timed-item notifications should fire now,
+   * persisting emitted keys in `app_state` and broadcasting each alert to `onAlert` listeners.
+   */
+  checkTimedItemReminders(now?: Date): Alert[] {
+    const alerts = checkTimedItemReminders(this.ctx, now);
+    for (const alert of alerts) this.emitAlert(alert);
+    return alerts;
   }
 
   getReminderSettings(): ReminderSettings {
@@ -613,12 +644,12 @@ export class B4WorkCore {
   // Spaces, Statuses & Typed Custom Field Definitions
   // -------------------------------------------------------------------------
 
-  listSpaces(): Space[] {
-    return spacesDomain.listSpaces(this.ctx);
+  listSpaces(options?: spacesDomain.ListSpacesOptions): Space[] {
+    return spacesDomain.listSpaces(this.ctx, options);
   }
 
-  listSpacesWithMeta(): SpaceWithMeta[] {
-    return spacesDomain.listSpacesWithMeta(this.ctx);
+  listSpacesWithMeta(options?: spacesDomain.ListSpacesOptions): SpaceWithMeta[] {
+    return spacesDomain.listSpacesWithMeta(this.ctx, options);
   }
 
   getSpace(id: string): Space | null {
@@ -647,6 +678,10 @@ export class B4WorkCore {
 
   updateSpace(id: string, patch: UpdateSpaceInput, options: MutationOptions = {}): Space {
     return spacesDomain.updateSpace(this.ctx, id, patch, options);
+  }
+
+  reorderSpaces(input: ReorderSpacesInput, options: MutationOptions = {}): Space[] {
+    return spacesDomain.reorderSpaces(this.ctx, input, options);
   }
 
   getSpaceDeleteInfo(id: string): SpaceDeleteInfo {
@@ -710,7 +745,12 @@ export class B4WorkCore {
     id: string,
     fallbackStatusId?: string | null,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return statusesDomain.deleteStatus(this.ctx, id, fallbackStatusId, options);
   }
 
@@ -787,7 +827,13 @@ export class B4WorkCore {
   deleteLabel(
     id: string,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string; affectedItemCount: number } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedItemCount: number;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return labelsDomain.deleteLabel(this.ctx, id, options);
   }
 
@@ -811,11 +857,27 @@ export class B4WorkCore {
     return itemsDomain.countItems(this.ctx, filter);
   }
 
-  countItemGroups(
+  countItemTotals(
+    filter: ListItemsFilter = {},
+    options: { dateKey?: string } = {},
+  ): itemsDomain.ItemStateTotals {
+    return itemsDomain.countItemTotals(this.ctx, filter, options);
+  }
+
+  countHiddenCompleted(
     filter: ListItemsFilter = {},
     options: { dateKey?: string } = {},
   ): {
-    total: number;
+    count: number;
+    byStatus: Record<string, number>;
+  } {
+    return itemsDomain.countHiddenCompleted(this.ctx, filter, options);
+  }
+
+  countItemGroups(
+    filter: ListItemsFilter = {},
+    options: { dateKey?: string } = {},
+  ): itemsDomain.ItemStateTotals & {
     groupCounts: ItemGroupCounts;
   } {
     return itemsDomain.countItemGroups(this.ctx, filter, options);
@@ -861,6 +923,13 @@ export class B4WorkCore {
     return itemsDomain.createItem(this.ctx, input, options);
   }
 
+  createItemsPlan(
+    input: CreateItemsPlanInput,
+    options: MutationOptions = {},
+  ): CreateItemsPlanResult {
+    return itemsDomain.createItemsPlan(this.ctx, input, options);
+  }
+
   updateItem(id: string, patch: UpdateItemInput, options: MutationOptions = {}): Item {
     return itemsDomain.updateItem(this.ctx, id, patch, options);
   }
@@ -888,6 +957,21 @@ export class B4WorkCore {
     options: MutationOptions = {},
   ): BulkDeleteItemsResult {
     return itemsDomain.bulkDeleteItems(this.ctx, input, options);
+  }
+
+  previewArchiveDoneItems(input: {
+    spaceId: string;
+    statusId: string;
+    dateKey?: string;
+  }): ArchiveDoneItemsPreview {
+    return itemsDomain.previewArchiveDoneItems(this.ctx, input);
+  }
+
+  archiveDoneItems(
+    input: ArchiveDoneItemsInput,
+    options: MutationOptions = {},
+  ): ArchiveDoneItemsResult {
+    return itemsDomain.archiveDoneItems(this.ctx, input, options);
   }
 
   duplicateItem(input: DuplicateItemInput, options: MutationOptions = {}): DuplicateItemResult {
@@ -1468,6 +1552,10 @@ export class B4WorkCore {
     return habitsDomain.getHabitHistory(this.ctx, habitId, options);
   }
 
+  listHabitNotes(habitId: string): HabitDayCell[] {
+    return habitsDomain.listHabitNotes(this.ctx, habitId);
+  }
+
   listHabits(
     options: {
       dateKey?: string;
@@ -1483,7 +1571,7 @@ export class B4WorkCore {
 
   listAllHabitsForExport(): Array<{
     habit: Habit;
-    entries: Array<{ dateKey: string; completed: boolean; note: string }>;
+    entries: Array<{ dateKey: string; completed: boolean; value?: number | null; note: string }>;
   }> {
     return habitsDomain.listAllHabitsForExport(this.ctx);
   }
@@ -1496,6 +1584,17 @@ export class B4WorkCore {
     return habitsDomain.updateHabit(this.ctx, id, patch, options);
   }
 
+  reorderHabits(input: ReorderHabitsInput, options: MutationOptions = {}): Habit[] {
+    return habitsDomain.reorderHabits(this.ctx, input, options);
+  }
+
+  setHabitsBreak(
+    input: SetHabitsBreakInput,
+    options: MutationOptions = {},
+  ): { habits: Habit[]; batchId: string } {
+    return habitsDomain.setHabitsBreak(this.ctx, input, options);
+  }
+
   deleteHabit(id: string, options: MutationOptions = {}): void {
     habitsDomain.deleteHabit(this.ctx, id, options);
   }
@@ -1506,7 +1605,12 @@ export class B4WorkCore {
 
   insertImportedHabitEntries(
     habitId: string,
-    entries: ReadonlyArray<{ dateKey: string; completed: boolean; note: string }>,
+    entries: ReadonlyArray<{
+      dateKey: string;
+      completed: boolean;
+      value?: number | null;
+      note: string;
+    }>,
     options: MutationOptions = {},
   ): number {
     return habitsDomain.insertImportedHabitEntries(this.ctx, habitId, entries, options);
@@ -1524,7 +1628,14 @@ export class B4WorkCore {
     return cyclesDomain.listCyclesWithProgress(this.ctx, spaceId);
   }
 
-  listCycles(options: { dateKey?: string; includeCompleted?: boolean; spaceId?: string } = {}) {
+  listCycles(
+    options: {
+      dateKey?: string;
+      includeCompleted?: boolean;
+      spaceId?: string;
+      includeArchivedSpaces?: boolean;
+    } = {},
+  ) {
     return cyclesDomain.listCycles(this.ctx, options);
   }
 
@@ -1580,12 +1691,6 @@ export class B4WorkCore {
     return proposalsDomain.resolveProposalSpaceIds(this.ctx, proposal);
   }
 
-  checkAgentFileAccess(address: string): "allow" | "hidden" {
-    return checkAgentFileAccess(this.ctx, address, (proposal) =>
-      proposalsDomain.resolveProposalSpaceIds(this.ctx, proposal),
-    );
-  }
-
   createProposal(input: CreateProposalInput, options: MutationOptions = {}): Proposal {
     return proposalsDomain.createProposal(this.ctx, input, options);
   }
@@ -1593,7 +1698,7 @@ export class B4WorkCore {
   submitProposal(
     input: CreateProposalInput,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-    options: MutationOptions = {},
+    options: proposalsDomain.SubmitProposalOptions = {},
   ): proposalsDomain.SubmitProposalResult {
     return proposalsDomain.submitProposal(this.ctx, input, executor, options);
   }
@@ -1601,13 +1706,17 @@ export class B4WorkCore {
   approveProposal(
     id: string,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-    options: MutationOptions = {},
+    options: proposalsDomain.ApproveProposalOptions = {},
   ): {
     proposal: Proposal;
     result: unknown;
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    lastOccurrence?: boolean;
+    changesNote?: string;
+    addedCount?: number;
+    proposedCount?: number;
   } {
     return proposalsDomain.approveProposal(this.ctx, id, executor, options);
   }
@@ -1815,8 +1924,8 @@ export class B4WorkCore {
   }
 
   setBackupOffsiteConfig(
-    input: { dir?: string | null; autoCopy?: boolean; computerName?: string },
-    options: MutationOptions & { homeDir?: string } = {},
+    input: { dir?: string | null; autoCopy?: boolean; computerName?: string; encrypt?: boolean },
+    options: MutationOptions & { homeDir?: string; skipFsValidation?: boolean } = {},
   ): BackupOffsiteConfig {
     if (options.actor && options.actor.type !== "user") {
       throw new B4WorkError(
@@ -1832,14 +1941,22 @@ export class B4WorkCore {
         nextDir = null;
         dirChanged = current.dir !== null;
       } else {
-        const safeDir = validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
-          homeDir: options.homeDir,
-        });
+        const safeDir = options.skipFsValidation
+          ? input.dir.trim()
+          : validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
+              homeDir: options.homeDir,
+            });
         nextDir = safeDir;
         dirChanged = current.dir !== safeDir;
       }
     }
     const nextAutoCopy = input.autoCopy !== undefined ? input.autoCopy : current.autoCopy;
+    const nextEncrypt =
+      nextDir === null
+        ? false
+        : input.encrypt !== undefined
+          ? input.encrypt
+          : Boolean(current.encrypt);
     const nextComputerName =
       input.computerName !== undefined
         ? validateComputerName(input.computerName)
@@ -1848,6 +1965,7 @@ export class B4WorkCore {
       dir: nextDir,
       autoCopy: nextAutoCopy,
       computerName: nextComputerName,
+      encrypt: nextEncrypt,
       lastSyncedAt: nextDir === null ? null : dirChanged ? null : current.lastSyncedAt,
       lastError: nextDir === null || dirChanged ? null : current.lastError,
       firstErrorAt: nextDir === null || dirChanged ? null : (current.firstErrorAt ?? null),
@@ -1860,6 +1978,9 @@ export class B4WorkCore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
       .run(JSON.stringify(next), this.nowIso());
+    if (nextDir === null && current.encrypt) {
+      deleteBackupKeyFile(this.dbPath);
+    }
     return next;
   }
 
@@ -1901,7 +2022,7 @@ export class B4WorkCore {
    */
   async restoreBackup(
     backupPath: string,
-    options: { backupComputerName?: string | null } = {},
+    options: { backupComputerName?: string | null; password?: string } = {},
   ): Promise<BackupRestoreResult> {
     if (this.restoring) {
       throw new B4WorkError("CONFLICT", "A backup is already being restored");
@@ -1914,6 +2035,7 @@ export class B4WorkCore {
         isOpen: true,
         now: new Date(this.nowIso()),
         backupComputerName: options.backupComputerName,
+        password: options.password,
       });
       this.lastNotifiedSeq = eventsDomain.getLatestEventSeq(this.ctx);
       return result;
@@ -1947,6 +2069,10 @@ export class B4WorkCore {
 
   search(typed: string, options: SearchOptions = {}): SearchResult[] {
     return search(this.ctx, typed, options);
+  }
+
+  searchWithTotal(typed: string, options: SearchOptions = {}): SearchPageResult {
+    return searchWithTotal(this.ctx, typed, options);
   }
 
   countTrashSearchMatches(typed: string, options: TrashSearchCountOptions = {}): number {

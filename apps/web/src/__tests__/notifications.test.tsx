@@ -195,27 +195,33 @@ describe("Notifications", () => {
       expect(screen.queryByText("Notifications")).toBeNull();
     });
 
-    it("keeps the morning reminder off by default, explains when notifications are off, and saves changes when on", async () => {
+    it("keeps the morning and timed-item reminders off by default, explains when notifications are off, and saves changes when on", async () => {
       const saveSpy = vi.spyOn(api, "updateReminderSettings").mockImplementation(async (patch) => ({
-        morningReminderEnabled: patch.morningReminderEnabled ?? true,
+        morningReminderEnabled: patch.morningReminderEnabled ?? false,
         morningReminderTime: patch.morningReminderTime ?? "09:00",
         calendarFeedReminders: patch.calendarFeedReminders ?? false,
+        timedItemReminderEnabled: patch.timedItemReminderEnabled ?? false,
       }));
 
-      // Notifications off: morning reminder switch is off and disabled with explanation
+      // Notifications off: both reminder switches are off and disabled with explanation
       const { unmount } = showCard();
       const morningSwitch = screen.getByRole("switch", {
         name: "Morning reminder",
       }) as HTMLButtonElement;
       expect(morningSwitch.getAttribute("aria-checked")).toBe("false");
       expect(morningSwitch.disabled).toBe(true);
+      const timedSwitch = screen.getByRole("switch", {
+        name: "Before items with a time",
+      }) as HTMLButtonElement;
+      expect(timedSwitch.getAttribute("aria-checked")).toBe("false");
+      expect(timedSwitch.disabled).toBe(true);
       expect(
         screen.getByText("Turn on notifications above to get a morning reminder."),
       ).toBeTruthy();
       expect(screen.queryByLabelText("Morning reminder time")).toBeNull();
       unmount();
 
-      // Notifications on: user can enable morning reminder and pick a start time
+      // Notifications on: user can enable morning reminder, pick a start time, and toggle timed-item alerts
       allow();
       showCard();
       const enabledSwitch = screen.getByRole("switch", {
@@ -228,6 +234,12 @@ describe("Notifications", () => {
       expect(timeInput.value).toBe("09:00");
       fireEvent.change(timeInput, { target: { value: "08:15" } });
       await waitFor(() => expect(saveSpy).toHaveBeenCalledWith({ morningReminderTime: "08:15" }));
+      const enabledTimedSwitch = screen.getByRole("switch", {
+        name: "Before items with a time",
+      }) as HTMLButtonElement;
+      expect(enabledTimedSwitch.disabled).toBe(false);
+      fireEvent.click(enabledTimedSwitch);
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith({ timedItemReminderEnabled: true }));
     });
   });
 

@@ -90,11 +90,13 @@ describe("Archived finished items stay counted in cycles, subtasks, and daily re
           completedItems: 8,
           inProgressItems: 0,
           percentComplete: 80,
+          canceledItems: 1,
         });
         expect(describeCycle({ ...progress.cycle, ...progress }, "2026-12-25")).toEqual([
           formatDateRange("2026-12-21", "2026-12-27"),
           "2 days left",
           "8 of 10 done",
+          "1 canceled",
         ]);
         expect(isCycleBehind({ ...progress.cycle, ...progress }, "2026-12-25")).toBe(false);
 

@@ -1,5 +1,5 @@
 import type { Cycle } from "@b4work/contracts";
-import { CircleMinus, Plus } from "lucide-react";
+import { CircleMinus, Columns3, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useItemPages } from "../../lib/useItemPages.ts";
@@ -34,6 +34,7 @@ export function CycleItems(props: { view: SpaceViewProps; cycle: Cycle }) {
   const itemIds = useMemo(() => items.map((item) => item.id), [items]);
   const rowFocus = useListRowFocus({ itemIds, resetKey: cycle.id });
   const isOver = cycle.status === "completed" || cycle.status === "overdue";
+  const hasBoard = view.space.modules.some((m) => m.manifest.id === "board" && m.effectiveEnabled);
 
   return (
     <div className="space-y-3">
@@ -51,6 +52,16 @@ export function CycleItems(props: { view: SpaceViewProps; cycle: Cycle }) {
         />
       )}
       <div className="flex flex-wrap justify-end gap-2">
+        {hasBoard && view.onOpenCycleInView && (
+          <button
+            type="button"
+            onClick={() => view.onOpenCycleInView?.(cycle.id, "kanban")}
+            className={SECONDARY_BUTTON}
+          >
+            <Columns3 className="h-3.5 w-3.5" />
+            Open as board
+          </button>
+        )}
         {!isOver && (
           <button
             type="button"
@@ -110,6 +121,7 @@ export function CycleItems(props: { view: SpaceViewProps; cycle: Cycle }) {
               list={list}
               item={item}
               showsStatus
+              showsCycle={false}
               extra={[
                 {
                   label: "Remove from cycle",

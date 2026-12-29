@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
+  ACTIVE_CYCLE_FILTER,
+  type ArchiveDoneItemsInput,
+  type ArchiveDoneItemsPreview,
+  type ArchiveDoneItemsResult,
   agentIdFromClient,
   type BulkDeleteItemsInput,
   type BulkDeleteItemsResult,
   type BulkUpdateItemsInput,
   type BulkUpdateItemsResult,
   type CreateItemInput,
-  DateKeySchema,
+  type CreateItemsPlanInput,
+  CreateItemsPlanInputSchema,
+  type CreateItemsPlanResult,
   type DuplicateItemInput,
   type DuplicateItemResult,
   type FieldDefinition,
@@ -30,21 +36,26 @@ import {
   knownAgentName,
   MAX_DUPLICATE_SUBTASKS,
   MAX_ITEM_LINKS,
+  NO_CYCLE_FILTER,
   nextRequestDates,
   normalizeDueAtToDayIso,
   normalizeItemLinkKey,
+  normalizeStartTime,
+  parseScheduledForInput,
   type ReorderItemsInput,
   type RepeatRule,
   type RequestFields,
   readAgentSilentSince,
   readAgentStartedAt,
   readItemLinks,
+  readItemStartTime,
   readRequestFields,
   reconcileScheduleAndWaiting,
   type Status,
   type StatusGroup,
   type SubtaskCount,
   shiftDateKey,
+  shiftDateKeyMonths,
   type UpdateItemInput,
   uncheckChecklistBoxes,
   validateItemLinkUrl,
@@ -57,6 +68,7 @@ import {
   recordAgentSign,
 } from "./agentActivity.ts";
 import { recordAgentItemRead } from "./agentReads.ts";
+import { readAppState } from "./appState.ts";
 import type {
   CoreContext,
   ItemUpdateEffects,
@@ -99,8 +111,14 @@ import {
   nextOccurrenceForItem,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
+  validateRepeatRule,
 } from "./recurrence.ts";
-import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
+import {
+  assertSpaceNotArchivedForAgent,
+  listFieldDefinitions,
+  listSpaceItemTemplates,
+} from "./spaces.ts";
+import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
 import { restoreConnectorCanceledItem } from "./trash.ts";
 
@@ -147,6 +165,20 @@ function normalizeItemMeta(
       throw new B4WorkError("VALIDATION", "That internal detail can't be changed directly.");
     }
     next[k] = v;
+  }
+  if (Object.hasOwn(next, "startTime")) {
+    const rawStartTime = next.startTime;
+    if (rawStartTime === null || rawStartTime === undefined || rawStartTime === "") {
+      delete next.startTime;
+    } else if (typeof rawStartTime === "string") {
+      const normalized = normalizeStartTime(rawStartTime);
+      if (!normalized) {
+        throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+      }
+      next.startTime = normalized;
+    } else {
+      throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+    }
   }
   if (Object.hasOwn(next, "links")) {
     const rawLinks = next.links;
@@ -271,7 +303,10 @@ export function startOfDay(dateKey: string): string {
   return new Date(year, month - 1, day).toISOString();
 }
 
-function buildItemFilterClauses(filter: ListItemsFilter): {
+function buildItemFilterClauses(
+  filter: ListItemsFilter,
+  todayKey?: string,
+): {
   where: string;
   params: Array<string | number>;
 } {
@@ -285,6 +320,18 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
     clauses.push("i.archived_at IS NOT NULL");
   } else if (!filter.includeArchived) {
     clauses.push("i.archived_at IS NULL");
+  }
+  const includeArchivedSpaces =
+    filter.includeArchivedSpaces === true ||
+    filter.spaceId !== undefined ||
+    filter.idPrefix !== undefined ||
+    filter.parentId !== undefined ||
+    filter.archivedOnly === true ||
+    filter.includeArchived === true ||
+    filter.completedFrom !== undefined ||
+    filter.completedTo !== undefined;
+  if (!includeArchivedSpaces) {
+    clauses.push("(i.space_id IS NULL OR s.archived_at IS NULL)");
   }
   if (filter.idPrefix !== undefined) {
     clauses.push("i.id >= ? AND i.id < ?");
@@ -322,8 +369,42 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
         "NOT EXISTS (SELECT 1 FROM cycles c WHERE c.id = i.cycle_id AND c.deleted_at IS NULL)",
       );
     } else {
-      clauses.push("i.cycle_id = ?");
-      params.push(filter.cycleId);
+      const cycleChoices = toDistinctList(filter.cycleId);
+      if (cycleChoices.length > 0) {
+        const orParts: string[] = [];
+        const concreteIds: string[] = [];
+        let wantsNone = false;
+        let wantsActive = false;
+        for (const choice of cycleChoices) {
+          if (choice === NO_CYCLE_FILTER || choice === "null") {
+            wantsNone = true;
+          } else if (choice === ACTIVE_CYCLE_FILTER) {
+            wantsActive = true;
+          } else {
+            concreteIds.push(choice);
+          }
+        }
+        if (wantsNone) {
+          orParts.push(
+            "NOT EXISTS (SELECT 1 FROM cycles c WHERE c.id = i.cycle_id AND c.deleted_at IS NULL)",
+          );
+        }
+        if (wantsActive && todayKey) {
+          orParts.push(
+            "EXISTS (SELECT 1 FROM cycles c WHERE c.id = i.cycle_id AND c.deleted_at IS NULL AND c.status != 'completed' AND c.start_date <= ? AND c.end_date >= ?)",
+          );
+          params.push(todayKey, todayKey);
+        }
+        if (concreteIds.length > 0) {
+          orParts.push(`i.cycle_id IN (${placeholders(concreteIds)})`);
+          params.push(...concreteIds);
+        }
+        if (orParts.length > 0) {
+          clauses.push(`(${orParts.join(" OR ")})`);
+        } else {
+          clauses.push("1 = 0");
+        }
+      }
     }
   }
   const labelIds = toDistinctList(filter.labelId);
@@ -408,6 +489,10 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
     clauses.push("i.completed_at < ?");
     params.push(startOfDay(shiftDateKey(filter.completedTo, 1)));
   }
+  if (filter.recentCompletedFrom) {
+    clauses.push("(i.completed_at IS NULL OR i.completed_at >= ?)");
+    params.push(startOfDay(filter.recentCompletedFrom));
+  }
   if (filter.unscheduled === true) {
     clauses.push("i.scheduled_for IS NULL");
   } else if (filter.unscheduled === false) {
@@ -441,8 +526,15 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
   return { where: `WHERE ${clauses.join(" AND ")}`, params };
 }
 
+export interface ItemStateTotals {
+  total: number;
+  openCount: number;
+  doneCount: number;
+  canceledCount: number;
+}
+
 export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): number {
-  const { where, params } = buildItemFilterClauses(filter);
+  const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
   const row = ctx.conn.db
     .prepare(
       `SELECT COUNT(*) AS cnt
@@ -456,60 +548,161 @@ export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): numb
   return row.cnt;
 }
 
-export function countItemGroups(
+export function countItemTotals(
   ctx: CoreContext,
   filter: ListItemsFilter = {},
   options: { dateKey?: string } = {},
-): { total: number; groupCounts: ItemGroupCounts } {
-  const { where, params } = buildItemFilterClauses(filter);
+): ItemStateTotals {
   const todayKey = options.dateKey ?? ctx.todayDateKey();
-  const tomorrowKey = shiftDateKey(todayKey, 1);
-  const rows = ctx.conn.db
+  const { where, params } = buildItemFilterClauses(filter, todayKey);
+  const row = ctx.conn.db
     .prepare(
       `SELECT
-         COALESCE(i.status_id, 'no-status') AS statusKey,
-         i.priority AS priorityKey,
-         COALESCE(i.waiting_on, 'none') AS waitingOnKey,
-         CASE
-           WHEN i.scheduled_for IS NULL THEN 'none'
-           WHEN i.scheduled_for = ? THEN 'today'
-           WHEN i.scheduled_for = ? THEN 'tomorrow'
-           WHEN i.scheduled_for > ? THEN 'upcoming'
-           WHEN i.completed_at IS NULL THEN 'earlier'
-           ELSE 'done'
-         END AS scheduleKey,
-         COUNT(*) AS cnt
+         COUNT(*) AS total,
+         COALESCE(SUM(CASE WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS openCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 1 ELSE 0 END), 0) AS doneCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NULL AND st."group" = 'canceled' THEN 1 ELSE 0 END), 0) AS canceledCount
+       FROM items i
+       LEFT JOIN spaces s ON s.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       ${where}`,
+    )
+    .get(...params) as {
+    total: number;
+    openCount: number;
+    doneCount: number;
+    canceledCount: number;
+  };
+  return {
+    total: row.total,
+    openCount: row.openCount,
+    doneCount: row.doneCount,
+    canceledCount: row.canceledCount,
+  };
+}
+
+/** Counts completed items omitted by `filter.recentCompletedFrom`, grouped by status ID. */
+export function countHiddenCompleted(
+  ctx: CoreContext,
+  filter: ListItemsFilter = {},
+  options: { dateKey?: string } = {},
+): { count: number; byStatus: Record<string, number> } {
+  if (!filter.recentCompletedFrom || filter.includeCompleted === false) {
+    return { count: 0, byStatus: {} };
+  }
+  const { recentCompletedFrom: cutoff, ...baseFilter } = filter;
+  const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(baseFilter, todayKey);
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT COALESCE(i.status_id, 'no-status') AS statusKey, COUNT(*) AS cnt
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN items parent ON parent.id = i.parent_id
        ${where}
-       GROUP BY 1, 2, 3, 4`,
+         AND i.completed_at IS NOT NULL
+         AND i.completed_at < ?
+       GROUP BY 1`,
+    )
+    .all(...params, startOfDay(cutoff)) as Array<{ statusKey: string; cnt: number }>;
+
+  let count = 0;
+  const byStatus: Record<string, number> = {};
+  for (const row of rows) {
+    if (row.cnt <= 0) continue;
+    count += row.cnt;
+    byStatus[row.statusKey] = row.cnt;
+  }
+  return { count, byStatus };
+}
+
+export function countItemGroups(
+  ctx: CoreContext,
+  filter: ListItemsFilter = {},
+  options: { dateKey?: string } = {},
+): ItemStateTotals & { groupCounts: ItemGroupCounts } {
+  const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(filter, todayKey);
+  const tomorrowKey = shiftDateKey(todayKey, 1);
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT
+         COALESCE(i.status_id, 'no-status') AS statusKey,
+         CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           ELSE i.priority
+         END AS priorityKey,
+         CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           ELSE COALESCE(i.waiting_on, 'none')
+         END AS waitingOnKey,
+         CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" IN ('done', 'canceled') THEN 'done'
+           WHEN i.scheduled_for IS NULL THEN 'none'
+           WHEN i.scheduled_for = ? THEN 'today'
+           WHEN i.scheduled_for = ? THEN 'tomorrow'
+           WHEN i.scheduled_for > ? THEN 'upcoming'
+           ELSE 'earlier'
+         END AS scheduleKey,
+         CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           WHEN cyc.id IS NOT NULL THEN cyc.id
+           ELSE 'none'
+         END AS cycleKey,
+         CASE
+           WHEN ${IS_OPEN_SQL} THEN 'open'
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           ELSE 'canceled'
+         END AS stateKey,
+         COUNT(*) AS cnt
+       FROM items i
+       LEFT JOIN spaces s ON s.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       LEFT JOIN cycles cyc ON cyc.id = i.cycle_id AND cyc.deleted_at IS NULL
+       ${where}
+       GROUP BY 1, 2, 3, 4, 5, 6`,
     )
     .all(todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
     statusKey: string;
     priorityKey: string;
     waitingOnKey: string;
     scheduleKey: string;
+    cycleKey: string;
+    stateKey: "open" | "done" | "canceled";
     cnt: number;
   }>;
 
+  const cycleCounts: Record<string, number> = {};
   const groupCounts: ItemGroupCounts = {
     status: {},
     priority: {},
     waitingOn: {},
     schedule: {},
+    cycle: cycleCounts,
   };
   let total = 0;
+  let openCount = 0;
+  let doneCount = 0;
+  let canceledCount = 0;
   for (const row of rows) {
     total += row.cnt;
+    if (row.stateKey === "open") openCount += row.cnt;
+    else if (row.stateKey === "done") doneCount += row.cnt;
+    else canceledCount += row.cnt;
     groupCounts.status[row.statusKey] = (groupCounts.status[row.statusKey] ?? 0) + row.cnt;
     groupCounts.priority[row.priorityKey] = (groupCounts.priority[row.priorityKey] ?? 0) + row.cnt;
     groupCounts.waitingOn[row.waitingOnKey] =
       (groupCounts.waitingOn[row.waitingOnKey] ?? 0) + row.cnt;
     groupCounts.schedule[row.scheduleKey] = (groupCounts.schedule[row.scheduleKey] ?? 0) + row.cnt;
+    cycleCounts[row.cycleKey] = (cycleCounts[row.cycleKey] ?? 0) + row.cnt;
   }
-  return { total, groupCounts };
+  return { total, openCount, doneCount, canceledCount, groupCounts };
 }
 
 function itemOrderBy(filter: ListItemsFilter): string {
@@ -544,11 +737,14 @@ function itemOrderBy(filter: ListItemsFilter): string {
     return `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
                 WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC`;
   }
+  if (typeof filter.parentId === "string") {
+    return "ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC";
+  }
   return "ORDER BY i.position ASC, i.created_at DESC";
 }
 
 export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[] {
-  const { where, params } = buildItemFilterClauses(filter);
+  const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
   const limit = Math.max(1, Math.min(filter.limit ?? 200, 10000));
   const offset = Math.max(0, filter.offset ?? 0);
   const orderBy = itemOrderBy(filter);
@@ -571,9 +767,10 @@ export function listAllItemsForExport(
   ctx: CoreContext,
   options: { includeArchived?: boolean } = {},
 ): Item[] {
-  const { where, params } = buildItemFilterClauses({
-    includeArchived: options.includeArchived ?? false,
-  });
+  const { where, params } = buildItemFilterClauses(
+    { includeArchived: options.includeArchived ?? false },
+    ctx.todayDateKey(),
+  );
   const rows = ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS_SQL}
@@ -613,6 +810,7 @@ export function getSubtaskCounts(
          WHERE i.deleted_at IS NULL
            AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND (st."group" IS NULL OR st."group" != 'canceled')
            AND i.parent_id IN (${placeholders})
          GROUP BY i.parent_id`,
       )
@@ -824,10 +1022,28 @@ function assertAgentCanReferenceItemFields(
   }
 }
 
+function validateAndNormalizeRepeatRule(rule: RepeatRule | null | undefined): RepeatRule | null {
+  if (rule === null || rule === undefined) return null;
+  const checked = validateRepeatRule(rule);
+  if (!checked.ok) {
+    throw new B4WorkError("VALIDATION", checked.error);
+  }
+  return checked.value;
+}
+
 export function createItem(
   ctx: CoreContext,
   input: CreateItemInput,
   options: MutationOptions = {},
+): Item {
+  return createItemInternal(ctx, input, options);
+}
+
+function createItemInternal(
+  ctx: CoreContext,
+  input: CreateItemInput,
+  options: MutationOptions = {},
+  internal: { preserveExistingRepeatRule?: boolean } = {},
 ): Item {
   return ctx.conn.transaction(() => {
     const id = resolveEntityId(
@@ -851,6 +1067,7 @@ export function createItem(
         labelIds: input.labelIds,
         blockedByIds: input.blockedByIds,
       });
+      assertSpaceNotArchivedForAgent(ctx, spaceId, options);
     }
 
     if (input.parentId) {
@@ -864,19 +1081,38 @@ export function createItem(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
 
+    let parsedScheduledFor: string | null = null;
+    let parsedInlineStartTime: string | null = null;
     if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
-      if (!dkCheck.success) {
+      const parsed = parseScheduledForInput(input.scheduledFor);
+      if (!parsed) {
         throw new B4WorkError(
           "VALIDATION",
-          `"${input.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+          `"${input.scheduledFor}" isn't a valid date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM, such as 2026-12-30 or 2026-12-30T14:30.`,
         );
       }
+      parsedScheduledFor = parsed.dateKey;
+      parsedInlineStartTime = parsed.startTime;
+    }
+
+    let explicitStartTime: string | null | undefined;
+    if (input.startTime !== undefined) {
+      if (input.startTime === null) {
+        explicitStartTime = null;
+      } else {
+        const normalized = normalizeStartTime(input.startTime);
+        if (!normalized) {
+          throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+        }
+        explicitStartTime = normalized;
+      }
+    } else if (parsedInlineStartTime !== null) {
+      explicitStartTime = parsedInlineStartTime;
     }
 
     const { scheduledFor, waitingOn } = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
-      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+      { scheduledFor: parsedScheduledFor, waitingOn: input.waitingOn ?? null },
     );
 
     // Clean rule: Intake means an un-triaged inbox item (no Space, no scheduled day, not put off to Later).
@@ -901,6 +1137,9 @@ export function createItem(
     const completedAt = statusId && getStatusGroup(ctx, statusId) === "done" ? now : null;
 
     const position = input.position ?? nextPositionInBucket(ctx, spaceId, statusId);
+    const siblingPosition = input.parentId
+      ? (input.siblingPosition ?? nextSiblingPosition(ctx, input.parentId))
+      : null;
 
     const cycleId = input.cycleId ?? null;
     if (cycleId !== null) {
@@ -943,10 +1182,18 @@ export function createItem(
     }
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
-    if (waitingOn !== null && rawMeta.waitingSince === undefined) {
-      meta = { ...rawMeta, waitingSince: now };
-    } else if (waitingOn === null && "waitingSince" in rawMeta) {
-      const { waitingSince: _omitWaitingSince, ...restMeta } = rawMeta;
+    if (explicitStartTime !== undefined) {
+      if (explicitStartTime === null) {
+        const { startTime: _omitStartTime, ...restMeta } = meta;
+        meta = restMeta;
+      } else {
+        meta = { ...meta, startTime: explicitStartTime };
+      }
+    }
+    if (waitingOn !== null && meta.waitingSince === undefined) {
+      meta = { ...meta, waitingSince: now };
+    } else if (waitingOn === null && "waitingSince" in meta) {
+      const { waitingSince: _omitWaitingSince, ...restMeta } = meta;
       meta = restMeta;
     }
 
@@ -961,7 +1208,10 @@ export function createItem(
       waitingOn,
       waitingNote,
       agentRef: input.agentRef ?? null,
-      repeatRule: input.repeatRule ?? null,
+      repeatRule:
+        internal.preserveExistingRepeatRule && input.repeatRule
+          ? input.repeatRule
+          : validateAndNormalizeRepeatRule(input.repeatRule),
       cycleId,
       labelIds,
       blockedByIds,
@@ -971,6 +1221,7 @@ export function createItem(
       daySlot: input.daySlot ?? null,
       parentId: input.parentId ?? null,
       position,
+      siblingPosition,
       fields: input.fields ?? {},
       meta,
       source,
@@ -989,10 +1240,10 @@ export function createItem(
           (id, space_id, type, title, description, status_id, priority,
            waiting_on, waiting_note, agent_ref, repeat_rule_json, cycle_id, label_ids_json,
            blocked_by_ids_json, scheduled_for, due_at, estimated_minutes, day_slot,
-           parent_id, position, fields_json, meta_json,
+           parent_id, position, sibling_position, fields_json, meta_json,
            source, external_ref, version, completed_at, archived_at, deleted_at,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, NULL, ?, ?)`,
       )
       .run(
         item.id,
@@ -1015,6 +1266,7 @@ export function createItem(
         item.daySlot,
         item.parentId,
         item.position,
+        item.siblingPosition ?? null,
         JSON.stringify(item.fields),
         JSON.stringify(item.meta),
         item.source,
@@ -1066,7 +1318,7 @@ export function collectDescendantSubtasks(ctx: CoreContext, parentId: string): I
          WHERE i.parent_id = ?
            AND i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-         ORDER BY i.position ASC, i.created_at ASC`,
+         ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC`,
       )
       .all(curId) as unknown as ItemRow[];
     for (const r of childRows) {
@@ -1270,6 +1522,79 @@ export function moveSubtaskWithParent(
   });
 }
 
+function describeItemUpdateSummary(
+  ctx: CoreContext,
+  params: {
+    existing: Item;
+    updated: Item;
+    patchAfter: Record<string, unknown>;
+    prevStatusGroup: StatusGroup | null;
+    nextStatusGroup: StatusGroup | null;
+    transitionedToArchived: boolean;
+    transitionedToUnarchived: boolean;
+    transitionedToCanceled: boolean;
+    transitionedToDone: boolean;
+    spaceChanged: boolean;
+    todayKey: string;
+  },
+): string {
+  const {
+    existing,
+    updated,
+    patchAfter,
+    prevStatusGroup,
+    nextStatusGroup,
+    transitionedToArchived,
+    transitionedToUnarchived,
+    transitionedToCanceled,
+    transitionedToDone,
+    spaceChanged,
+    todayKey,
+  } = params;
+  const title = updated.title;
+
+  if (transitionedToArchived) {
+    return `Archived "${title}"`;
+  }
+  if (transitionedToUnarchived) {
+    return `Brought "${title}" back from the archive`;
+  }
+  if (transitionedToCanceled) {
+    return `Canceled "${title}"`;
+  }
+  if (transitionedToDone) {
+    return `Finished "${title}"`;
+  }
+  const transitionedToReopened =
+    (existing.completedAt !== null && updated.completedAt === null) ||
+    (prevStatusGroup === "canceled" &&
+      nextStatusGroup !== "canceled" &&
+      nextStatusGroup !== "done");
+  if (transitionedToReopened) {
+    return `Reopened "${title}"`;
+  }
+  if (spaceChanged) {
+    if (updated.spaceId !== null) {
+      const destSpace = ctx.getSpace(updated.spaceId);
+      if (destSpace) return `Moved "${title}" to ${destSpace.name}`;
+    }
+    return `Moved "${title}" to No Space`;
+  }
+  if ("scheduledFor" in patchAfter && updated.scheduledFor !== null) {
+    return `Planned "${title}" for ${formatHumanDateKey(updated.scheduledFor, todayKey)}`;
+  }
+  if ("waitingOn" in patchAfter && updated.waitingOn === "date" && updated.scheduledFor === null) {
+    return `Put off "${title}" to Later`;
+  }
+  if ("title" in patchAfter) {
+    return `Renamed "${title}"`;
+  }
+  if ("description" in patchAfter) {
+    return `Changed the notes of "${title}"`;
+  }
+  return `Changed "${title}"`;
+}
+
 export function updateItem(
   ctx: CoreContext,
   id: string,
@@ -1308,9 +1633,27 @@ function updateItemInternal(
         removeLabelIds: patch.removeLabelIds,
         blockedByIds: patch.blockedByIds,
       });
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
+      if (nextSpaceId !== existing.spaceId) {
+        assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
+      }
     }
 
     assertStillVersion(existing, patch.expectedVersion);
+
+    let nextDescription = patch.description ?? existing.description;
+    const isTargetedDescriptionEdit = assertValidTargetedEditPatch(
+      patch,
+      patch.description !== undefined,
+      "description",
+    );
+    if (isTargetedDescriptionEdit) {
+      const applied = applyTargetedTextEdit(existing.description, existing.title, patch);
+      nextDescription = applied.content;
+      if (options.itemEffects) {
+        options.itemEffects.textEdit = applied.effect;
+      }
+    }
 
     if (nextSpaceId !== null && nextSpaceId !== existing.spaceId && !ctx.getSpace(nextSpaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
@@ -1446,14 +1789,37 @@ function updateItemInternal(
             ? null
             : existing.archivedAt;
 
-    if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
-      if (!dkCheck.success) {
-        throw new B4WorkError(
-          "VALIDATION",
-          `"${patch.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
-        );
+    let parsedPatchScheduledFor: string | null | undefined;
+    let parsedPatchInlineStartTime: string | null = null;
+    if (patch.scheduledFor !== undefined) {
+      if (patch.scheduledFor === null) {
+        parsedPatchScheduledFor = null;
+      } else {
+        const parsed = parseScheduledForInput(patch.scheduledFor);
+        if (!parsed) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `"${patch.scheduledFor}" isn't a valid date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM, such as 2026-12-30 or 2026-12-30T14:30.`,
+          );
+        }
+        parsedPatchScheduledFor = parsed.dateKey;
+        parsedPatchInlineStartTime = parsed.startTime;
       }
+    }
+
+    let explicitPatchStartTime: string | null | undefined;
+    if (patch.startTime !== undefined) {
+      if (patch.startTime === null) {
+        explicitPatchStartTime = null;
+      } else {
+        const normalized = normalizeStartTime(patch.startTime);
+        if (!normalized) {
+          throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+        }
+        explicitPatchStartTime = normalized;
+      }
+    } else if (parsedPatchInlineStartTime !== null) {
+      explicitPatchStartTime = parsedPatchInlineStartTime;
     }
 
     // Clear waitingOn & waitingNote automatically when completing, archiving, or canceling an item
@@ -1498,7 +1864,9 @@ function updateItemInternal(
       reconcileScheduleAndWaiting(
         { scheduledFor: existing.scheduledFor, waitingOn: existing.waitingOn },
         {
-          ...(patch.scheduledFor !== undefined ? { scheduledFor: patch.scheduledFor } : {}),
+          ...(parsedPatchScheduledFor !== undefined
+            ? { scheduledFor: parsedPatchScheduledFor }
+            : {}),
           ...(patch.waitingOn !== undefined
             ? { waitingOn: patch.waitingOn }
             : autoClearWaiting
@@ -1523,7 +1891,10 @@ function updateItemInternal(
     const wantedType = patch.type ?? existing.type;
     const nextType: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
 
-    const nextRepeatRule = patch.repeatRule !== undefined ? patch.repeatRule : existing.repeatRule;
+    const nextRepeatRule =
+      patch.repeatRule !== undefined
+        ? validateAndNormalizeRepeatRule(patch.repeatRule)
+        : existing.repeatRule;
 
     // Allocate a fresh trailing fractional key whenever moving across status columns or Spaces
     // without an explicit position (or completing a repeating item in place, such as No Space, so
@@ -1642,6 +2013,14 @@ function updateItemInternal(
       patch,
       { allowAppSchemes },
     );
+    if (explicitPatchStartTime !== undefined) {
+      if (explicitPatchStartTime === null) {
+        const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+        nextMeta = restMeta;
+      } else {
+        nextMeta = { ...nextMeta, startTime: explicitPatchStartTime };
+      }
+    }
     const hasExplicitWaitingSince =
       patch.meta !== undefined &&
       Object.hasOwn(patch.meta, "waitingSince") &&
@@ -1784,11 +2163,24 @@ function updateItemInternal(
       }
     }
 
+    if (nextCycleId !== existing.cycleId) {
+      nextMeta = updateCycleTrackingMeta(nextMeta, existing.cycleId, nextCycleId, todayKey);
+    }
+
+    const nextSiblingPositionValue =
+      patch.siblingPosition !== undefined
+        ? patch.siblingPosition
+        : nextParentId !== existing.parentId
+          ? nextParentId !== null
+            ? nextSiblingPosition(ctx, nextParentId, id)
+            : null
+          : (existing.siblingPosition ?? null);
+
     const candidate: Record<string, unknown> = {
       spaceId: nextSpaceId,
       type: nextType,
       title: patch.title ?? existing.title,
-      description: patch.description ?? existing.description,
+      description: nextDescription,
       statusId: nextStatusId,
       priority: patch.priority ?? existing.priority,
       waitingOn: nextWaitingOn,
@@ -1802,9 +2194,15 @@ function updateItemInternal(
       dueAt: nextDueAt,
       estimatedMinutes:
         patch.estimatedMinutes !== undefined ? patch.estimatedMinutes : existing.estimatedMinutes,
-      daySlot: patch.daySlot !== undefined ? patch.daySlot : existing.daySlot,
+      daySlot:
+        patch.daySlot !== undefined
+          ? patch.daySlot
+          : explicitPatchStartTime !== undefined && explicitPatchStartTime !== null
+            ? null
+            : existing.daySlot,
       parentId: nextParentId,
       position: nextPosition,
+      siblingPosition: nextSiblingPositionValue,
       fields: nextFields,
       meta: putsDeadlineOff(patch, nextDueAt, todayKey, options)
         ? { ...nextMeta, putOffOn: todayKey }
@@ -1914,7 +2312,8 @@ function updateItemInternal(
         : [];
     const willMovePages = movePages.length > 0;
 
-    // Group recurring completion, arrival follow-ups, subtask cascades, and linked page moves under one batchId
+    // Group recurring completion, arrival follow-ups, subtask cascades, linked page moves, and
+    // snapshotting an already-auto-completed cycle before a membership/status change under one batchId
     const willSpawnNext = transitionedToDone && nextRepeatRule !== null;
     const arrivalCorrected =
       requests !== null &&
@@ -1922,11 +2321,30 @@ function updateItemInternal(
       nextCompletedAt !== null &&
       isDateKey(nextFields[requests.arrived]) &&
       nextFields[requests.arrived] !== existing.fields[requests.arrived];
+    const changesCycleProgress =
+      nextCompletedAt !== existing.completedAt ||
+      nextStatusId !== existing.statusId ||
+      nextArchivedAt !== existing.archivedAt ||
+      nextCycleId !== existing.cycleId ||
+      nextSpaceId !== existing.spaceId;
+    const willFreezeCycle =
+      !options.skipAutoFinalizeCycle &&
+      changesCycleProgress &&
+      existing.cycleId !== null &&
+      ctx.isAutoCompletedCycle(existing.cycleId);
     const effectiveOptions: MutationOptions =
-      (willSpawnNext || arrivalCorrected || willCascadeSubtasks || willMovePages) &&
+      (willSpawnNext ||
+        arrivalCorrected ||
+        willCascadeSubtasks ||
+        willMovePages ||
+        willFreezeCycle) &&
       !options.batchId
         ? { ...options, batchId: randomUUID() }
         : options;
+
+    if (willFreezeCycle && existing.cycleId !== null) {
+      ctx.freezeAutoCompletedCycleIfNeeded(existing.cycleId, effectiveOptions);
+    }
 
     const updated = applyItemFieldMap(ctx, existing, patchAfter);
 
@@ -1935,7 +2353,21 @@ function updateItemInternal(
       action: "item.updated",
       entityType: "item",
       entityId: id,
-      summary: effectiveOptions.eventSummary ?? `Updated "${updated.title}"`,
+      summary:
+        effectiveOptions.eventSummary ??
+        describeItemUpdateSummary(ctx, {
+          existing,
+          updated,
+          patchAfter,
+          prevStatusGroup,
+          nextStatusGroup,
+          transitionedToArchived,
+          transitionedToUnarchived,
+          transitionedToCanceled,
+          transitionedToDone,
+          spaceChanged,
+          todayKey,
+        }),
       patchBefore,
       patchAfter,
     });
@@ -1965,7 +2397,11 @@ function updateItemInternal(
     }
 
     if (willCascadeSubtasks) {
-      const { itemEffects: _omitEffects, ...childOpts } = effectiveOptions;
+      const {
+        itemEffects: _omitEffects,
+        eventSummary: _omitSummary,
+        ...childOpts
+      } = effectiveOptions;
       const changedSubtaskIds = new Set<string>();
 
       if (moveSubtasks.length > 0) {
@@ -2116,16 +2552,18 @@ function updateItemInternal(
     }
 
     if (willSpawnNext && nextRepeatRule) {
-      const nextOccurrence = spawnNextRecurringOccurrence(ctx, updated, effectiveOptions, {
+      const spawned = spawnNextRecurringOccurrence(ctx, updated, effectiveOptions, {
         previousPosition: existing.position,
         previousScheduledFor: existing.scheduledFor,
       });
-      if (nextOccurrence && options.itemEffects) {
+      if (spawned.nextOccurrence && options.itemEffects) {
         options.itemEffects.nextOccurrence = {
-          id: nextOccurrence.id,
-          scheduledFor: nextOccurrence.scheduledFor,
-          dueAt: nextOccurrence.dueAt,
+          id: spawned.nextOccurrence.id,
+          scheduledFor: spawned.nextOccurrence.scheduledFor,
+          dueAt: spawned.nextOccurrence.dueAt,
         };
+      } else if (spawned.lastOccurrence && options.itemEffects) {
+        options.itemEffects.lastOccurrence = true;
       }
     } else if (arrivalCorrected) {
       const next = getNextOccurrence(ctx, id);
@@ -2152,7 +2590,14 @@ function getRequestFields(
   ctx: CoreContext,
   item: Pick<Item, "spaceId" | "repeatRule">,
 ): RequestFields | null {
-  if (item.repeatRule?.frequency !== "monthly" || item.spaceId === null) return null;
+  if (
+    item.repeatRule?.frequency !== "monthly" ||
+    item.repeatRule.monthWeekday !== undefined ||
+    item.repeatRule.monthLastDay === true ||
+    item.spaceId === null
+  ) {
+    return null;
+  }
   const space = ctx.getSpace(item.spaceId);
   if (!space?.settings.requests || !ctx.isModuleEnabled("custom_fields", space.id)) return null;
   return readRequestFields(space.settings, listFieldDefinitions(ctx, space.id));
@@ -2209,11 +2654,16 @@ function getNextOccurrence(ctx: CoreContext, itemId: string): Item | null {
  * round. Everything else (links, answers, waitingSince, putOffOn, leftAsItIsOn, T3/GitHub sync
  * markers, agent questions, etc.) belongs to one round only and stays with the completed item.
  */
-const CARRIED_RECURRENCE_META_KEYS = ["templateId", "templateName"] as const;
+const CARRIED_RECURRENCE_META_KEYS = ["templateId", "templateName", "startTime"] as const;
 
 function pickCarriedRecurrenceMeta(meta: Record<string, unknown>): Record<string, unknown> {
   const carried: Record<string, unknown> = {};
   for (const key of CARRIED_RECURRENCE_META_KEYS) {
+    if (key === "startTime") {
+      const startTime = readItemStartTime(meta);
+      if (startTime) carried.startTime = startTime;
+      continue;
+    }
     const val = meta[key];
     if (typeof val === "string" && val.length > 0) {
       carried[key] = val;
@@ -2258,7 +2708,7 @@ function collectRecurringSubtasksToSpawn(ctx: CoreContext, rootParentId: string)
        AND i.deleted_at IS NULL
        AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
        AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-     ORDER BY i.position ASC, i.created_at ASC`,
+     ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC`,
   );
 
   while (queue.length > 0) {
@@ -2598,9 +3048,9 @@ function spawnNextRecurringOccurrence(
   completedItem: Item,
   options: MutationOptions,
   prior: { previousPosition: string; previousScheduledFor: string | null },
-): Item | null {
+): { nextOccurrence: Item | null; lastOccurrence: boolean } {
   const rule = completedItem.repeatRule;
-  if (!rule) return null;
+  if (!rule) return { nextOccurrence: null, lastOccurrence: false };
   const requests = getRequestFields(ctx, completedItem);
   const { itemEffects: _omitEffects, ...spawnOpts } = options;
 
@@ -2608,16 +3058,35 @@ function spawnNextRecurringOccurrence(
   const existingSuccessor = getNextOccurrence(ctx, completedItem.id);
   if (existingSuccessor) {
     if (requests) followArrival(ctx, completedItem, existingSuccessor, requests, spawnOpts);
-    return null;
+    return { nextOccurrence: null, lastOccurrence: false };
   }
 
   const todayKey = ctx.todayDateKey();
   const dueDateKey = completedItem.dueAt ? completedItem.dueAt.slice(0, 10) : null;
-  const { dateKey: nextDateKey, recurrenceAnchorDay: nextAnchorDay } = nextOccurrenceForItem(
+  const nextOcc = nextOccurrenceForItem(
     { ...completedItem, repeatRule: rule },
     todayKey,
     "complete",
   );
+
+  if (!requests && nextOcc.dateKey === null) {
+    return { nextOccurrence: null, lastOccurrence: Boolean(nextOcc.ended) };
+  }
+
+  const hasCount = typeof rule.count === "number" && Number.isInteger(rule.count);
+  if (requests && hasCount && (rule.count as number) <= 1) {
+    return { nextOccurrence: null, lastOccurrence: true };
+  }
+
+  const nextRule: RepeatRule =
+    nextOcc.nextCount !== undefined
+      ? { ...rule, count: nextOcc.nextCount }
+      : requests && hasCount
+        ? { ...rule, count: (rule.count as number) - 1 }
+        : rule;
+
+  const nextDateKey = nextOcc.dateKey ?? shiftDateKey(todayKey, 1);
+  const nextAnchorDay = nextOcc.recurrenceAnchorDay;
   const seriesId =
     typeof completedItem.meta.recurrenceSeriesId === "string"
       ? completedItem.meta.recurrenceSeriesId
@@ -2652,7 +3121,7 @@ function spawnNextRecurringOccurrence(
     title: completedItem.title,
     description: uncheckChecklistBoxes(completedItem.description),
     priority: completedItem.priority,
-    repeatRule: rule,
+    repeatRule: nextRule,
     labelIds: filterValidLabelsForSpaceMove(ctx, completedItem.labelIds, completedItem.spaceId),
     scheduledFor: nextDateKey,
     dueAt: nextDueAt,
@@ -2673,6 +3142,9 @@ function spawnNextRecurringOccurrence(
   // backlog unless it is time to ask already.
   if (requests && completedItem.spaceId !== null) {
     const next = nextRequest(ctx, completedItem, requests);
+    if (rule.until && next.requestOn > rule.until) {
+      return { nextOccurrence: null, lastOccurrence: true };
+    }
     const { [requests.arrived]: _arrived, ...fields } = completedItem.fields;
     const { recurrenceAnchorDay: _anchorDay, ...meta } = nextInput.meta ?? {};
     if (next.requestOn > todayKey) {
@@ -2709,7 +3181,9 @@ function spawnNextRecurringOccurrence(
     prior.previousPosition,
   );
 
-  const nextParent = createItem(ctx, nextInput, spawnOpts);
+  const nextParent = createItemInternal(ctx, nextInput, spawnOpts, {
+    preserveExistingRepeatRule: true,
+  });
 
   // Clone the entire eligible subtask tree (including nested sub-subtasks and done+archived subtasks)
   // in one atomic undoable batch, preserving order, daySlot, relative dates, and internal dependencies.
@@ -2771,6 +3245,7 @@ function spawnNextRecurringOccurrence(
         ? internalOldBlockers.map((bid) => oldToNewId.get(bid) as string)
         : [];
 
+      const subStartTime = readItemStartTime(sub.meta);
       const createdSub = createItem(
         ctx,
         {
@@ -2784,6 +3259,7 @@ function spawnNextRecurringOccurrence(
           labelIds: filterValidLabelsForSpaceMove(ctx, sub.labelIds, completedItem.spaceId),
           blockedByIds: inlineBlockedByIds,
           scheduledFor: nextSubScheduledFor,
+          ...(subStartTime ? { startTime: subStartTime } : {}),
           dueAt: nextSubDueAt,
           estimatedMinutes: sub.estimatedMinutes,
           daySlot: sub.daySlot,
@@ -2815,7 +3291,7 @@ function spawnNextRecurringOccurrence(
 
   carryRecurringTodayOrder(ctx, completedItem, nextParent, spawnOpts, prior.previousScheduledFor);
 
-  return nextParent;
+  return { nextOccurrence: nextParent, lastOccurrence: false };
 }
 
 /** The item and its repeat rule, if its current occurrence can be skipped. Throws if not. */
@@ -2879,6 +3355,12 @@ export function skipRecurringOccurrence(
       todayKey,
       "skip",
     );
+    if (nextDateKey === null) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "This is the last occurrence — there is no later date before the repeat ends.",
+      );
+    }
 
     let nextDueAt: string | undefined;
     if (existing.dueAt && dueDateKey) {
@@ -2966,14 +3448,16 @@ export function reorderItems(
         ctx,
         move.id,
         {
-          statusId: move.statusId,
-          position: move.position,
+          ...(move.statusId !== undefined ? { statusId: move.statusId } : {}),
+          ...(move.position !== undefined ? { position: move.position } : {}),
+          ...(move.siblingPosition !== undefined ? { siblingPosition: move.siblingPosition } : {}),
         },
         moveEffects ? { ...options, batchId, itemEffects: moveEffects } : { ...options, batchId },
       );
       if (parentEffects && moveEffects) {
         parentEffects.affectedSubtasks += moveEffects.affectedSubtasks;
         if (moveEffects.endedRepeat) parentEffects.endedRepeat = true;
+        if (moveEffects.lastOccurrence) parentEffects.lastOccurrence = true;
         parentEffects.endedRepeatCount = endedRepeatIds.size;
         for (const sid of moveEffects.openSubtaskIds) openSubtaskIdSet.add(sid);
       }
@@ -3018,10 +3502,28 @@ export function deleteItem(
       }
     }
 
+    const affectedCycleIds = new Set<string>();
+    if (!options.skipAutoFinalizeCycle) {
+      for (const target of [existing, ...descendants]) {
+        if (target.cycleId !== null) {
+          affectedCycleIds.add(target.cycleId);
+        }
+      }
+    }
+    const freezeCycleIds = Array.from(affectedCycleIds).filter((cid) =>
+      ctx.isAutoCompletedCycle(cid),
+    );
+
     const deletedAt = ctx.nowIso();
     const batchId =
-      descendants.length > 0 ? (options.batchId ?? randomUUID()) : (options.batchId ?? null);
+      descendants.length > 0 || freezeCycleIds.length > 0
+        ? (options.batchId ?? randomUUID())
+        : (options.batchId ?? null);
     const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
+
+    for (const cid of freezeCycleIds) {
+      ctx.freezeAutoCompletedCycleIfNeeded(cid, effectiveOpts);
+    }
 
     // Soft-delete children first, then parent, so Undo Batch restores parent first then children cleanly
     for (const child of descendants.reverse()) {
@@ -3079,6 +3581,10 @@ export function bulkUpdateItems(
         addLabelIds: input.patch.addLabelIds,
         removeLabelIds: input.patch.removeLabelIds,
       });
+      if (input.spaceId !== undefined) assertSpaceNotArchivedForAgent(ctx, input.spaceId, options);
+      if (input.patch.spaceId !== undefined) {
+        assertSpaceNotArchivedForAgent(ctx, input.patch.spaceId, options);
+      }
     }
     if (
       input.patch.spaceId !== undefined &&
@@ -3247,6 +3753,162 @@ export function bulkUpdateItems(
   });
 }
 
+function assertDoneStatusInSpace(ctx: CoreContext, spaceId: string, statusId: string): Status {
+  const space = ctx.getSpace(spaceId);
+  if (!space) {
+    throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+  }
+  const row = ctx.conn.db
+    .prepare("SELECT * FROM statuses WHERE id = ? AND space_id = ?")
+    .get(statusId, spaceId) as unknown as StatusRow | undefined;
+  if (!row) {
+    throw new B4WorkError("NOT_FOUND", `Status not found in this Space: ${statusId}`);
+  }
+  const status = mapStatusRow(row);
+  if (status.group !== "done") {
+    throw new B4WorkError("VALIDATION", `“${status.name}” isn't a finished status.`);
+  }
+  return status;
+}
+
+function archiveDoneCutoffs(dateKey: string) {
+  return {
+    week: shiftDateKey(dateKey, -7),
+    month: shiftDateKeyMonths(dateKey, -1),
+    three_months: shiftDateKeyMonths(dateKey, -3),
+  };
+}
+
+export function previewArchiveDoneItems(
+  ctx: CoreContext,
+  input: { spaceId: string; statusId: string; dateKey?: string },
+): ArchiveDoneItemsPreview {
+  const status = assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+  const dateKey = input.dateKey ?? ctx.todayDateKey();
+  const cutoffs = archiveDoneCutoffs(dateKey);
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT
+         COUNT(*) AS allCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS weekCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS monthCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS threeMonthsCount
+       FROM items i
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       WHERE i.deleted_at IS NULL
+         AND i.archived_at IS NULL
+         AND i.space_id = ?
+         AND i.status_id = ?
+         AND ${IS_TOP_LEVEL_SQL}`,
+    )
+    .get(
+      startOfDay(cutoffs.week),
+      startOfDay(cutoffs.month),
+      startOfDay(cutoffs.three_months),
+      input.spaceId,
+      input.statusId,
+    ) as {
+    allCount: number;
+    weekCount: number;
+    monthCount: number;
+    threeMonthsCount: number;
+  };
+  const mirrorDir = readAppState<unknown>(ctx, "vault_mirror_dir");
+  return {
+    spaceId: input.spaceId,
+    statusId: status.id,
+    statusName: status.name,
+    dateKey,
+    counts: {
+      week: row.weekCount,
+      month: row.monthCount,
+      three_months: row.threeMonthsCount,
+      all: row.allCount,
+    },
+    cutoffs,
+    hasMarkdownFolder: typeof mirrorDir === "string" && mirrorDir.trim().length > 0,
+  };
+}
+
+export function archiveDoneItems(
+  ctx: CoreContext,
+  input: ArchiveDoneItemsInput,
+  options: MutationOptions = {},
+): ArchiveDoneItemsResult {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can archive finished items in bulk.");
+  }
+  return ctx.conn.transaction(() => {
+    assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+    const dateKey = input.dateKey ?? ctx.todayDateKey();
+    const cutoffs = archiveDoneCutoffs(dateKey);
+    const cutoffDateKey = input.olderThan === "all" ? null : cutoffs[input.olderThan];
+    const cutoffIso = cutoffDateKey ? startOfDay(cutoffDateKey) : null;
+
+    const rows = ctx.conn.db
+      .prepare(
+        `SELECT i.id, i.title, i.version
+         FROM items i
+         LEFT JOIN items parent ON parent.id = i.parent_id
+         WHERE i.deleted_at IS NULL
+           AND i.archived_at IS NULL
+           AND i.space_id = ?
+           AND i.status_id = ?
+           AND ${IS_TOP_LEVEL_SQL}
+           ${cutoffIso ? "AND i.completed_at IS NOT NULL AND i.completed_at < ?" : ""}
+         ORDER BY i.completed_at ASC, i.id ASC`,
+      )
+      .all(
+        ...(cutoffIso
+          ? [input.spaceId, input.statusId, cutoffIso]
+          : [input.spaceId, input.statusId]),
+      ) as Array<{ id: string; title: string; version: number }>;
+
+    if (rows.length === 0) {
+      return { batchId: "", archivedCount: 0 };
+    }
+
+    const batchId = options.batchId ?? randomUUID();
+    const archivedAt = ctx.nowIso();
+    const targetIdSet = new Set(rows.map((r) => r.id));
+    const cascadedIds = new Set<string>();
+    let archivedCount = 0;
+
+    for (const row of rows) {
+      const perItemEffects: ItemUpdateEffects = {
+        affectedSubtasks: 0,
+        archivedBecauseNoCanceledStatus: false,
+        openSubtaskIds: [],
+        cascadedIds,
+      };
+      const updated = updateItemInternal(
+        ctx,
+        row.id,
+        { archivedAt, waitingOn: null },
+        {
+          ...options,
+          batchId,
+          eventSummary: `Archived "${row.title}"`,
+          itemEffects: perItemEffects,
+        },
+      );
+      if (updated.version !== row.version) {
+        archivedCount += 1;
+      }
+    }
+
+    const extraCascadedSubtasks = Array.from(cascadedIds).filter(
+      (sid) => !targetIdSet.has(sid),
+    ).length;
+
+    return {
+      batchId: archivedCount > 0 || extraCascadedSubtasks > 0 ? batchId : "",
+      archivedCount,
+      ...(extraCascadedSubtasks > 0 ? { affectedSubtasks: extraCascadedSubtasks } : {}),
+    };
+  });
+}
+
 export function bulkDeleteItems(
   ctx: CoreContext,
   input: BulkDeleteItemsInput,
@@ -3314,8 +3976,22 @@ export function bulkDeleteItems(
     const toDelete = Array.from(itemById.values()).sort(
       (a, b) => (depthById.get(b.id) ?? 0) - (depthById.get(a.id) ?? 0),
     );
+    const affectedCycleIds = new Set<string>();
+    if (!options.skipAutoFinalizeCycle) {
+      for (const item of toDelete) {
+        if (item.cycleId !== null) {
+          affectedCycleIds.add(item.cycleId);
+        }
+      }
+    }
     const batchId = options.batchId ?? randomUUID();
     const deletedAt = ctx.nowIso();
+
+    if (!options.skipAutoFinalizeCycle) {
+      for (const cid of affectedCycleIds) {
+        ctx.freezeAutoCompletedCycleIfNeeded(cid, { ...options, batchId });
+      }
+    }
 
     for (const item of toDelete) {
       applyItemFieldMap(ctx, item, { deletedAt });
@@ -3515,6 +4191,7 @@ export function duplicateItem(
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(source.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, source.spaceId, options);
     }
 
     let defaultOpenStatusId: string | null = null;
@@ -3586,8 +4263,9 @@ export function duplicateItem(
     // guardrails (`tainted=true`) are never bypassed by duplicating a synced external item!
     const parentSource = source.source === "sense" ? "sense" : defaultSource;
 
+    const sourceStartTime = readItemStartTime(source.meta);
     // 1. Create parent FIRST
-    const duplicatedParent = createItem(
+    const duplicatedParent = createItemInternal(
       ctx,
       {
         spaceId: source.spaceId,
@@ -3611,11 +4289,13 @@ export function duplicateItem(
         fields: targetFields,
         meta: {
           duplicatedFromItemId: source.id,
+          ...(sourceStartTime ? { startTime: sourceStartTime } : {}),
           ...(readItemLinks(source.meta).length > 0 ? { links: readItemLinks(source.meta) } : {}),
         },
         source: parentSource,
       },
       batchOpts,
+      { preserveExistingRepeatRule: true },
     );
 
     // 2. Create up to MAX_DUPLICATE_SUBTASKS (25) active non-archived direct subtasks SECOND
@@ -3632,7 +4312,7 @@ export function duplicateItem(
              AND i.deleted_at IS NULL
              AND i.archived_at IS NULL
              AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-           ORDER BY i.position ASC, i.created_at ASC`,
+           ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC`,
         )
         .all(source.id) as unknown as ItemRow[];
 
@@ -3746,9 +4426,17 @@ export function upsertExternalItem(
 
     const hasEstimatedMinutes =
       Object.hasOwn(input, "estimatedMinutes") && input.estimatedMinutes !== undefined;
+    const parsedIncomingSchedule =
+      input.scheduledFor !== undefined && input.scheduledFor !== null
+        ? parseScheduledForInput(input.scheduledFor)
+        : null;
+    const incomingScheduledFor =
+      input.scheduledFor === undefined || input.scheduledFor === null
+        ? null
+        : (parsedIncomingSchedule?.dateKey ?? input.scheduledFor);
     const reconciledIncoming = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
-      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+      { scheduledFor: incomingScheduledFor, waitingOn: input.waitingOn ?? null },
     );
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
@@ -3837,7 +4525,7 @@ export function upsertExternalItem(
       input.scheduledFor !== undefined &&
       shouldSyncField("scheduledFor", existing.scheduledFor)
     ) {
-      patch.scheduledFor = input.scheduledFor;
+      patch.scheduledFor = incomingScheduledFor;
       changed = true;
     }
     if (input.waitingOn !== undefined && shouldSyncField("waitingOn", existing.waitingOn)) {
@@ -3869,7 +4557,18 @@ export function upsertExternalItem(
         if (v !== undefined) incomingMetaClean[k] = v;
       }
     }
-    const nextMeta = { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot };
+    if (input.startTime !== undefined) {
+      incomingMetaClean.startTime = input.startTime;
+    } else if (parsedIncomingSchedule?.startTime) {
+      incomingMetaClean.startTime = parsedIncomingSchedule.startTime;
+    }
+    const nextMeta = normalizeItemMeta(
+      { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot },
+      {
+        allowAppSchemes: (options.actor?.type ?? "user") === "user",
+        existingLinks: readItemLinks(existing.meta),
+      },
+    );
     if (!deepEqual(nextMeta, existing.meta)) {
       patch.meta = nextMeta;
       changed = true;
@@ -4086,7 +4785,7 @@ export function applyItemFieldMap(
        SET space_id = ?, type = ?, title = ?, description = ?, status_id = ?, priority = ?,
            waiting_on = ?, waiting_note = ?, agent_ref = ?, repeat_rule_json = ?, cycle_id = ?,
            label_ids_json = ?, blocked_by_ids_json = ?, scheduled_for = ?, due_at = ?,
-           estimated_minutes = ?, day_slot = ?, parent_id = ?, position = ?,
+           estimated_minutes = ?, day_slot = ?, parent_id = ?, position = ?, sibling_position = ?,
            fields_json = ?, meta_json = ?, completed_at = ?, archived_at = ?, deleted_at = ?,
            version = ?, updated_at = ?
        WHERE id = ?`,
@@ -4111,6 +4810,7 @@ export function applyItemFieldMap(
       updated.daySlot,
       updated.parentId,
       updated.position,
+      updated.siblingPosition ?? null,
       JSON.stringify(updated.fields),
       JSON.stringify(updated.meta),
       updated.completedAt,
@@ -4344,4 +5044,430 @@ export function nextPositionInBucket(
           .get(spaceId, statusId)
   ) as { position: string } | undefined;
   return generateOrderKeyBetween(row?.position ?? null, null);
+}
+
+export function nextSiblingPosition(
+  ctx: CoreContext,
+  parentId: string,
+  excludeItemId?: string,
+): string {
+  const row = (
+    excludeItemId
+      ? ctx.conn.db
+          .prepare(
+            `SELECT sibling_position FROM items
+             WHERE parent_id = ? AND deleted_at IS NULL AND sibling_position IS NOT NULL AND id != ?
+             ORDER BY sibling_position DESC LIMIT 1`,
+          )
+          .get(parentId, excludeItemId)
+      : ctx.conn.db
+          .prepare(
+            `SELECT sibling_position FROM items
+             WHERE parent_id = ? AND deleted_at IS NULL AND sibling_position IS NOT NULL
+             ORDER BY sibling_position DESC LIMIT 1`,
+          )
+          .get(parentId)
+  ) as { sibling_position: string } | undefined;
+  return generateOrderKeyBetween(row?.sibling_position ?? null, null);
+}
+
+function updateCycleTrackingMeta(
+  meta: Record<string, unknown>,
+  previousCycleId: string | null,
+  nextCycleId: string | null,
+  todayKey: string,
+): Record<string, unknown> {
+  if (
+    previousCycleId === nextCycleId &&
+    (nextCycleId === null || typeof meta.cycleAddedOn === "string")
+  ) {
+    return meta;
+  }
+  const history: string[] = [];
+  if (Array.isArray(meta.cycleHistory)) {
+    for (const entry of meta.cycleHistory) {
+      if (typeof entry === "string" && entry.length > 0 && !history.includes(entry)) {
+        history.push(entry);
+      }
+    }
+  }
+  if (previousCycleId && !history.includes(previousCycleId)) {
+    history.push(previousCycleId);
+  }
+  if (nextCycleId) {
+    if (!history.includes(nextCycleId)) {
+      history.push(nextCycleId);
+    }
+    return {
+      ...meta,
+      cycleHistory: history,
+      cycleAddedOn:
+        previousCycleId === null && typeof meta.cycleAddedOn === "string"
+          ? meta.cycleAddedOn
+          : todayKey,
+    };
+  }
+  const { cycleAddedOn: _omitAddedOn, ...rest } = meta;
+  if (history.length > 0) {
+    return { ...rest, cycleHistory: history };
+  }
+  return rest;
+}
+
+/**
+ * Atomically creates an ordered multi-step plan of items and subtasks in one undoable batch.
+ * Supports internal `blockedByKeys` references between items created in the same plan (in any
+ * order, validated acyclic) while preserving exact plan display order via pre-allocated bucket
+ * position keys.
+ */
+export function createItemsPlan(
+  ctx: CoreContext,
+  rawInput: CreateItemsPlanInput,
+  options: MutationOptions = {},
+): CreateItemsPlanResult {
+  const input = CreateItemsPlanInputSchema.parse(rawInput);
+
+  interface PlanNode {
+    key: string;
+    isSubtask: boolean;
+    parentKey: string | null;
+    existingParentId: string | null;
+    spaceId: string | null;
+    type?: ItemType;
+    title: string;
+    description?: string;
+    statusId?: string | null;
+    priority?: CreateItemInput["priority"];
+    waitingOn?: CreateItemInput["waitingOn"];
+    waitingNote?: CreateItemInput["waitingNote"];
+    agentRef?: CreateItemInput["agentRef"];
+    repeatRule?: CreateItemInput["repeatRule"];
+    cycleId?: CreateItemInput["cycleId"];
+    labelIds?: string[];
+    blockedByIds?: string[];
+    blockedByKeys: string[];
+    scheduledFor?: string | null;
+    startTime?: string | null;
+    dueAt?: string | null;
+    estimatedMinutes?: number | null;
+    daySlot?: CreateItemInput["daySlot"];
+    fields?: Record<string, unknown>;
+    meta?: CreateItemInput["meta"];
+    orderIndex: number;
+  }
+
+  return ctx.conn.transaction(() => {
+    const nodes: PlanNode[] = [];
+    const nodeByKey = new Map<string, PlanNode>();
+    const subtaskKeysByParent = new Map<string, Set<string>>();
+
+    for (const rawItem of input.items) {
+      let existingParent: Item | null = null;
+      if (rawItem.parentId) {
+        existingParent = getItem(ctx, rawItem.parentId);
+        if (!existingParent) {
+          throw new B4WorkError("NOT_FOUND", `Parent item not found: ${rawItem.parentId}`);
+        }
+        if (rawItem.spaceId !== undefined && rawItem.spaceId !== existingParent.spaceId) {
+          throw crossSpaceSubtaskError(ctx, existingParent.spaceId);
+        }
+      }
+      const spaceId =
+        rawItem.spaceId !== undefined ? rawItem.spaceId : (existingParent?.spaceId ?? null);
+
+      const parentNode: PlanNode = {
+        key: rawItem.key,
+        isSubtask: Boolean(rawItem.parentId),
+        parentKey: null,
+        existingParentId: rawItem.parentId ?? null,
+        spaceId,
+        type: rawItem.type,
+        title: rawItem.title,
+        description: rawItem.description,
+        statusId: rawItem.statusId,
+        priority: rawItem.priority,
+        waitingOn: rawItem.waitingOn,
+        waitingNote: rawItem.waitingNote,
+        agentRef: rawItem.agentRef,
+        repeatRule: rawItem.repeatRule,
+        cycleId: rawItem.cycleId,
+        labelIds: rawItem.labelIds,
+        blockedByIds: rawItem.blockedByIds,
+        blockedByKeys: rawItem.blockedByKeys ?? [],
+        scheduledFor: rawItem.scheduledFor,
+        startTime: rawItem.startTime,
+        dueAt: rawItem.dueAt,
+        estimatedMinutes: rawItem.estimatedMinutes,
+        daySlot: rawItem.daySlot,
+        fields: rawItem.fields,
+        meta: rawItem.meta,
+        orderIndex: nodes.length,
+      };
+      nodes.push(parentNode);
+      nodeByKey.set(parentNode.key, parentNode);
+
+      const childKeys = new Set<string>();
+      subtaskKeysByParent.set(parentNode.key, childKeys);
+      for (const rawSub of rawItem.subtasks ?? []) {
+        childKeys.add(rawSub.key);
+        const subNode: PlanNode = {
+          key: rawSub.key,
+          isSubtask: true,
+          parentKey: parentNode.key,
+          existingParentId: null,
+          spaceId,
+          title: rawSub.title,
+          description: rawSub.description,
+          statusId: rawSub.statusId,
+          priority: rawSub.priority,
+          waitingOn: rawSub.waitingOn,
+          waitingNote: rawSub.waitingNote,
+          agentRef: rawSub.agentRef,
+          repeatRule: rawSub.repeatRule,
+          cycleId: rawSub.cycleId,
+          labelIds: rawSub.labelIds,
+          blockedByIds: rawSub.blockedByIds,
+          blockedByKeys: rawSub.blockedByKeys ?? [],
+          scheduledFor: rawSub.scheduledFor,
+          startTime: rawSub.startTime,
+          dueAt: rawSub.dueAt,
+          estimatedMinutes: rawSub.estimatedMinutes,
+          daySlot: rawSub.daySlot,
+          fields: rawSub.fields,
+          meta: rawSub.meta,
+          orderIndex: nodes.length,
+        };
+        nodes.push(subNode);
+        nodeByKey.set(subNode.key, subNode);
+      }
+    }
+
+    // Validate agent Space access, blocker key existence, self/subtask loops, and cycle freedom
+    for (const node of nodes) {
+      if (options.actor?.type === "agent" && !options.humanApproved) {
+        ctx.assertAgentsAllowedForAgent(node.spaceId);
+        if (node.blockedByIds) {
+          for (const bid of node.blockedByIds) {
+            const blocker = getItem(ctx, bid);
+            if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
+          }
+        }
+      }
+      if (node.spaceId !== null && !ctx.getSpace(node.spaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${node.spaceId}`);
+      }
+      const ownSubtasks = subtaskKeysByParent.get(node.key);
+      for (const depKey of node.blockedByKeys) {
+        if (depKey === node.key) {
+          throw new B4WorkError("VALIDATION", `"${node.title}" can't block itself.`);
+        }
+        if (!nodeByKey.has(depKey)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Item "${node.title}": there is no item with key "${depKey}" in this plan.`,
+          );
+        }
+        if (ownSubtasks?.has(depKey)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `"${node.title}" can't be blocked by its own subtask.`,
+          );
+        }
+      }
+    }
+
+    // Topological sort respecting both parent -> child and blocker -> blocked dependencies
+    const inDegree = new Map<string, number>();
+    const dependents = new Map<string, string[]>();
+    for (const node of nodes) {
+      const deps = new Set<string>(node.blockedByKeys);
+      if (node.parentKey) deps.add(node.parentKey);
+      inDegree.set(node.key, deps.size);
+      for (const dep of deps) {
+        const list = dependents.get(dep) ?? [];
+        list.push(node.key);
+        dependents.set(dep, list);
+      }
+    }
+
+    const ready: PlanNode[] = nodes.filter((n) => (inDegree.get(n.key) ?? 0) === 0);
+    const topoOrder: PlanNode[] = [];
+    while (ready.length > 0) {
+      // Keep deterministic plan order among currently ready nodes
+      ready.sort((a, b) => a.orderIndex - b.orderIndex);
+      const next = ready.shift();
+      if (!next) break;
+      topoOrder.push(next);
+      for (const depKey of dependents.get(next.key) ?? []) {
+        const remaining = (inDegree.get(depKey) ?? 1) - 1;
+        inDegree.set(depKey, remaining);
+        if (remaining === 0) {
+          const target = nodeByKey.get(depKey);
+          if (target) ready.push(target);
+        }
+      }
+    }
+    if (topoOrder.length !== nodes.length) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "That would make items in this plan block each other in a loop.",
+      );
+    }
+
+    // Pre-allocate positions in exact plan order per (spaceId, resolvedStatusId) bucket
+    const nodesByBucket = new Map<
+      string,
+      { spaceId: string | null; statusId: string | null; list: PlanNode[] }
+    >();
+    for (const node of nodes) {
+      const { statusId } = resolveStatusForSpace(
+        ctx,
+        node.spaceId,
+        node.statusId ?? null,
+        null,
+        false,
+        false,
+        node.isSubtask,
+      );
+      const bucketKey = `${node.spaceId ?? ""}::${statusId ?? ""}`;
+      let bucket = nodesByBucket.get(bucketKey);
+      if (!bucket) {
+        bucket = { spaceId: node.spaceId, statusId, list: [] };
+        nodesByBucket.set(bucketKey, bucket);
+      }
+      bucket.list.push(node);
+    }
+
+    const positionByKey = new Map<string, string>();
+    for (const bucket of nodesByBucket.values()) {
+      const row = ctx.conn.db
+        .prepare(
+          `SELECT position FROM items
+           WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL
+           ORDER BY position DESC LIMIT 1`,
+        )
+        .get(bucket.spaceId, bucket.statusId) as { position: string } | undefined;
+      const keys = generateOrderKeysBetween(row?.position ?? null, null, bucket.list.length);
+      for (let i = 0; i < bucket.list.length; i += 1) {
+        const node = bucket.list[i];
+        const pos = keys[i];
+        if (node && pos) positionByKey.set(node.key, pos);
+      }
+    }
+
+    // Pre-allocate siblingPosition keys in exact plan order per parent so subtasks keep plan order
+    const subtasksByParent = new Map<
+      string,
+      { existingParentId: string | null; list: PlanNode[] }
+    >();
+    for (const node of nodes) {
+      if (!node.isSubtask) continue;
+      const groupKey = node.parentKey
+        ? `key:${node.parentKey}`
+        : `id:${node.existingParentId ?? ""}`;
+      let group = subtasksByParent.get(groupKey);
+      if (!group) {
+        group = { existingParentId: node.parentKey ? null : node.existingParentId, list: [] };
+        subtasksByParent.set(groupKey, group);
+      }
+      group.list.push(node);
+    }
+    const siblingPositionByKey = new Map<string, string>();
+    for (const group of subtasksByParent.values()) {
+      const lastRow = group.existingParentId
+        ? (ctx.conn.db
+            .prepare(
+              `SELECT sibling_position FROM items
+               WHERE parent_id = ? AND deleted_at IS NULL AND sibling_position IS NOT NULL
+               ORDER BY sibling_position DESC LIMIT 1`,
+            )
+            .get(group.existingParentId) as { sibling_position: string } | undefined)
+        : undefined;
+      const keys = generateOrderKeysBetween(
+        lastRow?.sibling_position ?? null,
+        null,
+        group.list.length,
+      );
+      for (let i = 0; i < group.list.length; i += 1) {
+        const node = group.list[i];
+        const pos = keys[i];
+        if (node && pos) siblingPositionByKey.set(node.key, pos);
+      }
+    }
+
+    const batchId = options.batchId ?? randomUUID();
+    const batchOpts: MutationOptions = { ...options, batchId };
+    const createdByKey = new Map<string, Item>();
+
+    for (const node of topoOrder) {
+      const parentId = node.parentKey
+        ? (createdByKey.get(node.parentKey)?.id ?? null)
+        : node.existingParentId;
+      const resolvedBlockedByIds = Array.from(
+        new Set([
+          ...(node.blockedByIds ?? []),
+          ...node.blockedByKeys
+            .map((k) => createdByKey.get(k)?.id)
+            .filter((v): v is string => Boolean(v)),
+        ]),
+      );
+
+      const created = createItem(
+        ctx,
+        {
+          spaceId: node.spaceId,
+          type: node.type,
+          title: node.title,
+          description: node.description,
+          statusId: node.statusId,
+          priority: node.priority,
+          waitingOn: node.waitingOn,
+          waitingNote: node.waitingNote,
+          agentRef: node.agentRef,
+          repeatRule: node.repeatRule,
+          cycleId: node.cycleId,
+          labelIds: node.labelIds,
+          blockedByIds: resolvedBlockedByIds.length > 0 ? resolvedBlockedByIds : undefined,
+          scheduledFor: node.scheduledFor,
+          startTime: node.startTime,
+          dueAt: node.dueAt,
+          estimatedMinutes: node.estimatedMinutes,
+          daySlot: node.daySlot,
+          parentId,
+          position: positionByKey.get(node.key),
+          siblingPosition: siblingPositionByKey.get(node.key),
+          fields: node.fields,
+          meta: node.meta,
+        },
+        batchOpts,
+      );
+      createdByKey.set(node.key, created);
+    }
+
+    const items: Item[] = [];
+    const subtasks: Item[] = [];
+    const keyToId: Record<string, string> = {};
+    for (const rawItem of input.items) {
+      const created = createdByKey.get(rawItem.key);
+      if (created) {
+        items.push(created);
+        keyToId[rawItem.key] = created.id;
+      }
+      for (const rawSub of rawItem.subtasks ?? []) {
+        const createdSub = createdByKey.get(rawSub.key);
+        if (createdSub) {
+          subtasks.push(createdSub);
+          keyToId[rawSub.key] = createdSub.id;
+        }
+      }
+    }
+
+    return {
+      items,
+      subtasks,
+      totalCount: items.length + subtasks.length,
+      batchId,
+      createdByKey: keyToId,
+    };
+  });
 }

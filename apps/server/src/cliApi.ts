@@ -181,6 +181,7 @@ export interface CliApi {
   source: CliConnectionInfo["mode"];
   get<T>(path: string, query?: Record<string, string | undefined>): Promise<T>;
   post<T>(path: string, body: unknown): Promise<T>;
+  patch<T>(path: string, body: unknown): Promise<T>;
   close(): void;
 }
 
@@ -215,6 +216,7 @@ function createCliApi(conn: CliConnectionInfo, close: () => void): CliApi {
       return httpJson(conn, search.size > 0 ? `${path}?${search}` : path);
     },
     post: (path, body) => httpJson(conn, path, { method: "POST", body: JSON.stringify(body) }),
+    patch: (path, body) => httpJson(conn, path, { method: "PATCH", body: JSON.stringify(body) }),
     close,
   };
 }

@@ -22,6 +22,8 @@ export const queryKeys = {
   spaceRepo: (spaceId: string, path: string | null) => ["spaces", spaceId, "repo", path] as const,
   spaceDeleteInfo: (spaceId: string) => ["spaces", spaceId, "delete_info"] as const,
   spaceDeletedFields: (spaceId: string) => ["spaces", spaceId, "deleted_fields"] as const,
+  archiveDonePreview: (spaceId: string, statusId: string, dateKey: string) =>
+    ["items", "space", spaceId, "archive_done_preview", statusId, dateKey] as const,
   calendarDaysPrefix: ["items", "calendar", "days"] as const,
   calendarDays: (place: string, from: string, to: string) =>
     ["items", "calendar", "days", place, from, to] as const,
@@ -48,6 +50,7 @@ export const queryKeys = {
     ["habits", "page", dateKey, spaceId ?? "all"] as const,
   habitHistory: (habitId: string, dateKey: string) =>
     ["habits", "history", habitId, dateKey] as const,
+  habitNotes: (habitId: string) => ["habits", "notes", habitId] as const,
   pagesPrefix: ["pages"] as const,
   pagesListPrefix: ["pages", "list"] as const,
   pagesList: (filter: string) => ["pages", "list", filter] as const,
@@ -70,8 +73,8 @@ export const queryKeys = {
   search: (text: string, opts: object) => ["search", text, opts] as const,
   searchResults: (ids: readonly string[]) => ["search", "results", ids] as const,
   events: () => ["events"] as const,
-  history: (actorType: string, entityType: string, q: string) =>
-    ["events", "history", actorType, entityType, q] as const,
+  history: (actorType: string, entityType: string, q: string, threadId = "", batchId = "") =>
+    ["events", "history", actorType, entityType, q, threadId, batchId] as const,
   trashPrefix: ["trash"] as const,
   trash: (entityType: string, q: string) => ["trash", entityType, q] as const,
   batches: (actorType?: string) => ["batches", actorType ?? "all"] as const,

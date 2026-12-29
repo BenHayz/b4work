@@ -83,6 +83,30 @@ export interface DiffPart {
   isHidden: boolean;
 }
 
+/** One contiguous run of removed and/or added lines in a line diff. */
+export interface DiffHunk {
+  /** Stable key for this changed run within a diff. */
+  key: string;
+  /** Key of the first line (`${oldLine}-${newLine}`) for matching back to grouped parts. */
+  firstLineKey: string;
+  /** 0-based start line index in `oldText` (inclusive). */
+  oldStart: number;
+  /** 0-based end line index in `oldText` (exclusive). */
+  oldEnd: number;
+  /** 0-based start line index in `newText` (inclusive). */
+  newStart: number;
+  /** 0-based end line index in `newText` (exclusive). */
+  newEnd: number;
+  /** The contiguous removed and/or added lines in this hunk. */
+  lines: DiffLine[];
+  /** Replacement lines from `newText` to substitute for `oldText[oldStart..oldEnd]`. */
+  newLines: string[];
+}
+
+export type DiffPartSegment =
+  | { kind: "same"; key: string; lines: DiffLine[] }
+  | { kind: "hunk"; key: string; hunk: DiffHunk; lines: DiffLine[]; complete: boolean };
+
 function splitLines(text: string): string[] {
   return text ? text.replaceAll("\r\n", "\n").split("\n") : [];
 }
@@ -153,6 +177,124 @@ export function groupDiffParts(
   return parts;
 }
 
+const diffLineKey = (line: DiffLine) => `${line.oldLine}-${line.newLine}`;
+
+/** Extracts each contiguous changed run (hunk) from `computeLineDiff(oldText, newText).lines`. */
+export function extractDiffHunks(lines: readonly DiffLine[]): DiffHunk[] {
+  const hunks: DiffHunk[] = [];
+  let lastOldLine = 0;
+  let lastNewLine = 0;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] as DiffLine;
+    if (line.kind === "same") {
+      if (line.oldLine !== null) lastOldLine = line.oldLine;
+      if (line.newLine !== null) lastNewLine = line.newLine;
+      i += 1;
+      continue;
+    }
+
+    const hunkLines: DiffLine[] = [];
+    const newLines: string[] = [];
+    let firstOld: number | null = null;
+    let endOld: number | null = null;
+    let firstNew: number | null = null;
+    let endNew: number | null = null;
+
+    while (i < lines.length && lines[i]?.kind !== "same") {
+      const cur = lines[i] as DiffLine;
+      hunkLines.push(cur);
+      if (cur.kind === "remove" && cur.oldLine !== null) {
+        if (firstOld === null) firstOld = cur.oldLine;
+        endOld = cur.oldLine;
+        lastOldLine = cur.oldLine;
+      } else if (cur.kind === "add" && cur.newLine !== null) {
+        if (firstNew === null) firstNew = cur.newLine;
+        endNew = cur.newLine;
+        lastNewLine = cur.newLine;
+        newLines.push(cur.text);
+      }
+      i += 1;
+    }
+
+    const oldStart = firstOld !== null ? firstOld - 1 : lastOldLine;
+    const oldEnd = endOld !== null ? endOld : oldStart;
+    const newStart = firstNew !== null ? firstNew - 1 : lastNewLine;
+    const newEnd = endNew !== null ? endNew : newStart;
+    const first = hunkLines[0] as DiffLine;
+
+    hunks.push({
+      key: `${oldStart}-${oldEnd}-${newStart}-${newEnd}`,
+      firstLineKey: diffLineKey(first),
+      oldStart,
+      oldEnd,
+      newStart,
+      newEnd,
+      lines: hunkLines,
+      newLines,
+    });
+  }
+
+  return hunks;
+}
+
+/**
+ * Applies a single `DiffHunk` (computed from `computeLineDiff(oldText, newText)`) onto `oldText`,
+ * leaving every other part of `oldText` untouched.
+ */
+export function applyDiffHunk(oldText: string, hunk: DiffHunk): string {
+  const lines = splitLines(oldText);
+  const start = Math.max(0, Math.min(hunk.oldStart, lines.length));
+  const end = Math.max(start, Math.min(hunk.oldEnd, lines.length));
+  return [...lines.slice(0, start), ...hunk.newLines, ...lines.slice(end)].join("\n");
+}
+
+/** Splits a visible `DiffPart` into alternating unchanged stretches and actionable `DiffHunk`s. */
+export function splitDiffPartSegments(
+  lines: readonly DiffLine[],
+  hunksByFirstLineKey: ReadonlyMap<string, DiffHunk>,
+): DiffPartSegment[] {
+  const segments: DiffPartSegment[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] as DiffLine;
+    if (line.kind === "same") {
+      const sameLines: DiffLine[] = [];
+      while (i < lines.length && lines[i]?.kind === "same") {
+        sameLines.push(lines[i] as DiffLine);
+        i += 1;
+      }
+      const first = sameLines[0] as DiffLine;
+      segments.push({ kind: "same", key: `same-${diffLineKey(first)}`, lines: sameLines });
+      continue;
+    }
+
+    const changeLines: DiffLine[] = [];
+    while (i < lines.length && lines[i]?.kind !== "same") {
+      changeLines.push(lines[i] as DiffLine);
+      i += 1;
+    }
+    const first = changeLines[0] as DiffLine;
+    const firstKey = diffLineKey(first);
+    const hunk = hunksByFirstLineKey.get(firstKey);
+    if (hunk) {
+      segments.push({
+        kind: "hunk",
+        key: hunk.key,
+        hunk,
+        lines: changeLines,
+        complete: changeLines.length === hunk.lines.length,
+      });
+    } else {
+      segments.push({ kind: "same", key: `lines-${firstKey}`, lines: changeLines });
+    }
+  }
+
+  return segments;
+}
+
 /**
  * Plain-language summary of a line-by-line text change, e.g.:
  * "3 places changed, 85 lines removed, 2 added"
@@ -186,4 +328,114 @@ export function extractPureAppend(before: string, after: string): string | null 
   if (!/^[ \t]*\n/.test(tail)) return null;
   const added = tail.replace(/^(?:[ \t]*\n)+/, "").replace(/[ \t\n]+$/, "");
   return added.length > 0 ? added : null;
+}
+
+export interface FindReplaceInput {
+  find: string;
+  replaceWith: string;
+  everywhere?: boolean;
+}
+
+export type FindReplaceResult =
+  | {
+      ok: true;
+      content: string;
+      replacements: number;
+      /** Unique resulting full lines (in document order, up to 10) after applying the edit. */
+      lines: string[];
+    }
+  | {
+      ok: false;
+      reason: "empty_find" | "not_found" | "multiple_matches";
+      count: number;
+    };
+
+const MAX_REPORTED_LINES = 10;
+const MAX_REPORTED_LINE_CHARS = 300;
+
+function clipReportedLine(raw: string): string {
+  const clean = raw.replace(/\r$/, "");
+  if (clean.length <= MAX_REPORTED_LINE_CHARS) return clean;
+  return `${clean.slice(0, MAX_REPORTED_LINE_CHARS - 1)}…`;
+}
+
+/**
+ * Applies a literal substring replacement to `source` without regex or `$&` interpretation.
+ * Fails cleanly when `find` is missing or matches more than once without `everywhere: true`.
+ */
+export function applyFindReplace(source: string, edit: FindReplaceInput): FindReplaceResult {
+  let needle = edit.find;
+  let replacement = edit.replaceWith;
+  if (needle.length === 0) {
+    return { ok: false, reason: "empty_find", count: 0 };
+  }
+
+  // Match CRLF-stored texts cleanly when the caller passes LF newlines
+  if (!source.includes(needle) && source.includes("\r\n") && !needle.includes("\r")) {
+    const crlfNeedle = needle.replaceAll("\n", "\r\n");
+    if (source.includes(crlfNeedle)) {
+      needle = crlfNeedle;
+      replacement = replacement.replaceAll("\r\n", "\n").replaceAll("\n", "\r\n");
+    }
+  }
+
+  const positions: number[] = [];
+  let cursor = 0;
+  while (cursor <= source.length - needle.length) {
+    const idx = source.indexOf(needle, cursor);
+    if (idx === -1) break;
+    positions.push(idx);
+    cursor = idx + needle.length;
+  }
+
+  if (positions.length === 0) {
+    return { ok: false, reason: "not_found", count: 0 };
+  }
+  if (positions.length > 1 && !edit.everywhere) {
+    return { ok: false, reason: "multiple_matches", count: positions.length };
+  }
+
+  const parts: string[] = [];
+  const replacedSpans: Array<[number, number]> = [];
+  let srcOffset = 0;
+  let outOffset = 0;
+  for (const pos of positions) {
+    const unchanged = source.slice(srcOffset, pos);
+    parts.push(unchanged);
+    outOffset += unchanged.length;
+    parts.push(replacement);
+    replacedSpans.push([outOffset, outOffset + replacement.length]);
+    outOffset += replacement.length;
+    srcOffset = pos + needle.length;
+  }
+  parts.push(source.slice(srcOffset));
+  const content = parts.join("");
+
+  // Extract the resulting full line(s) containing each replacement, deduplicated by line start
+  const seenLineStarts = new Set<number>();
+  const lines: string[] = [];
+  for (const [start, end] of replacedSpans) {
+    if (lines.length >= MAX_REPORTED_LINES) break;
+    let lineStart = start === 0 ? 0 : content.lastIndexOf("\n", start - 1) + 1;
+    const endProbe = end > start ? end - 1 : start;
+    const rawEnd = content.indexOf("\n", endProbe);
+    const spanEnd = rawEnd === -1 ? content.length : rawEnd;
+    while (lineStart <= spanEnd && lines.length < MAX_REPORTED_LINES) {
+      const nextNl = content.indexOf("\n", lineStart);
+      const lineEnd = nextNl === -1 ? content.length : nextNl;
+      if (!seenLineStarts.has(lineStart)) {
+        seenLineStarts.add(lineStart);
+        lines.push(clipReportedLine(content.slice(lineStart, lineEnd)));
+      }
+      if (nextNl === -1 || nextNl >= spanEnd) break;
+      lineStart = nextNl + 1;
+    }
+  }
+
+  return {
+    ok: true,
+    content,
+    replacements: positions.length,
+    lines,
+  };
 }

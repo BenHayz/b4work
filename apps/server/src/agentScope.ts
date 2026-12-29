@@ -17,12 +17,34 @@ import type { AgentAccess, B4WorkCore } from "@b4work/core";
  */
 
 export function sanitizeItemForAgent(core: B4WorkCore, item: Item, access: AgentAccess): Item {
-  if (item.blockedByIds.length === 0) return item;
-  const visible = item.blockedByIds.filter((id) => {
-    const blocker = core.getItem(id);
-    return blocker !== null && access.canAccessSpace(blocker.spaceId);
-  });
-  return visible.length === item.blockedByIds.length ? item : { ...item, blockedByIds: visible };
+  let next = item;
+  if (item.blockedByIds.length > 0) {
+    const visible = item.blockedByIds.filter((id) => {
+      const blocker = core.getItem(id);
+      return blocker !== null && access.canAccessSpace(blocker.spaceId);
+    });
+    if (visible.length !== item.blockedByIds.length) {
+      next = { ...next, blockedByIds: visible };
+    }
+  }
+  const rawCycleHistory = item.meta?.cycleHistory;
+  if (Array.isArray(rawCycleHistory) && rawCycleHistory.length > 0) {
+    const visibleCycles = rawCycleHistory.filter((cid) => {
+      if (typeof cid !== "string") return false;
+      const cycle = core.getCycle(cid);
+      return cycle !== null && access.canAccessSpace(cycle.spaceId);
+    });
+    if (visibleCycles.length !== rawCycleHistory.length) {
+      const nextMeta = { ...next.meta };
+      if (visibleCycles.length > 0) {
+        nextMeta.cycleHistory = visibleCycles;
+      } else {
+        delete nextMeta.cycleHistory;
+      }
+      next = { ...next, meta: nextMeta };
+    }
+  }
+  return next;
 }
 
 export function sanitizeItemsForAgent(
@@ -38,8 +60,12 @@ export function sanitizeSpaceOverviewForAgent(
   overview: SpaceOverview,
   access: AgentAccess,
 ): SpaceOverview {
+  const approvalsWaiting = core
+    .listProposals({ spaceId: overview.space.id, status: "pending", limit: 200 })
+    .filter((proposal) => canAgentSeeProposal(core, proposal, access)).length;
   return {
     ...overview,
+    approvalsWaiting,
     needsMe: sanitizeItemsForAgent(core, overview.needsMe, access),
     upNext: sanitizeItemsForAgent(core, overview.upNext, access),
   };
@@ -215,6 +241,15 @@ export function filterBootstrapForAgent(
     agentSpaceScope: access.scope,
   });
 
+  const agentScope =
+    !isUnrestricted || access.globalLevel === "ask"
+      ? {
+          allowsGlobal: access.allowsGlobal,
+          closedSpaceCount: access.closedSpaceCount,
+          globalLevel: access.globalLevel,
+        }
+      : undefined;
+
   return {
     ...publicPayload,
     backupProblem: null,
@@ -232,6 +267,7 @@ export function filterBootstrapForAgent(
     activeFocusSession,
     ...(t3 !== undefined ? { t3 } : {}),
     ...(answeredByUser.length > 0 ? { answeredByUser } : {}),
+    ...(agentScope ? { agentScope } : {}),
     counts,
   };
 }

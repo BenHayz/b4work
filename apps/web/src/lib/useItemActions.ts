@@ -126,7 +126,13 @@ export function useItemActions() {
     change(
       item,
       { completedAt },
-      (res) => withOpenSubtasksHint(`Completed "${item.title}"`, res.openSubtaskIds),
+      (res) =>
+        withOpenSubtasksHint(
+          res.lastOccurrence
+            ? `Completed "${item.title}". That was the last time.`
+            : `Completed "${item.title}"`,
+          res.openSubtaskIds,
+        ),
       "completed",
     );
   }
@@ -217,10 +223,10 @@ export function useItemActions() {
       const subtasks = res.affectedSubtasks
         ? ` and ${countOf(res.affectedSubtasks, "subtask")}`
         : "";
-      const base = appendSentence(
-        `Moved "${item.title}"${subtasks} to ${status.name}`,
-        formatSingleEndedRepeatNote(res),
-      );
+      const repeatNote = res.lastOccurrence
+        ? "That was the last time."
+        : formatSingleEndedRepeatNote(res);
+      const base = appendSentence(`Moved "${item.title}"${subtasks} to ${status.name}`, repeatNote);
       return withOpenSubtasksHint(base, res.openSubtaskIds);
     });
   }

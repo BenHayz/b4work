@@ -6,9 +6,11 @@ import {
   formatPlainDuration,
   getLocalDateKey,
   type ItemPriority,
+  readItemStartTime,
   type SpaceWithMeta,
   shiftDateKey,
   shiftDateKeyMonths,
+  startTimeToMinutes,
 } from "@b4work/contracts";
 import { comingDates } from "@b4work/contracts/recurrence";
 import { readRequestFields } from "@b4work/contracts/requests";
@@ -150,6 +152,40 @@ function nextDayIcsDate(dateKey: string): string | null {
   return toIcsDate(next);
 }
 
+const DEFAULT_TIMED_EVENT_MINUTES = 30;
+
+function formatIcsLocalDateTime(dateKey: string, hour: number, minute: number): string | null {
+  const ymd = toIcsDate(dateKey);
+  if (!ymd) return null;
+  const hh = String(hour).padStart(2, "0");
+  const mm = String(minute).padStart(2, "0");
+  return `${ymd}T${hh}${mm}00`;
+}
+
+function computeTimedEventBounds(
+  dateKey: string,
+  startTime: string,
+  estimatedMinutes: number | null,
+): { dtstart: string; dtend: string } | null {
+  const startMinutes = startTimeToMinutes(startTime);
+  const startHour = Math.floor(startMinutes / 60);
+  const startMinute = startMinutes % 60;
+  const dtstart = formatIcsLocalDateTime(dateKey, startHour, startMinute);
+  if (!dtstart) return null;
+
+  const duration =
+    estimatedMinutes !== null && estimatedMinutes > 0
+      ? estimatedMinutes
+      : DEFAULT_TIMED_EVENT_MINUTES;
+  const totalEnd = startMinutes + duration;
+  const dayOverflow = Math.floor(totalEnd / (24 * 60));
+  const endInDay = totalEnd % (24 * 60);
+  const endDateKey = dayOverflow > 0 ? shiftDateKey(dateKey, dayOverflow) : dateKey;
+  const dtend = formatIcsLocalDateTime(endDateKey, Math.floor(endInDay / 60), endInDay % 60);
+  if (!dtend) return null;
+  return { dtstart, dtend };
+}
+
 function extractDueDateKey(dueAt: string | null): string | null {
   if (!dueAt || dueAt.length < 10) return null;
   const raw = dueAt.slice(0, 10);
@@ -174,10 +210,19 @@ function isImportedIcsItem(item: {
 }
 
 function isRepeatingRequestItem(
-  item: { repeatRule: { frequency: string } | null },
+  item: {
+    repeatRule: { frequency: string; monthWeekday?: unknown; monthLastDay?: boolean } | null;
+  },
   spaceEntry: SpaceWithMeta | null,
 ): boolean {
-  if (item.repeatRule?.frequency !== "monthly" || !spaceEntry) return false;
+  if (
+    item.repeatRule?.frequency !== "monthly" ||
+    item.repeatRule.monthWeekday !== undefined ||
+    item.repeatRule.monthLastDay === true ||
+    !spaceEntry
+  ) {
+    return false;
+  }
   const customFieldsOn = spaceEntry.modules.some(
     (m) => m.manifest.id === "custom_fields" && m.effectiveEnabled,
   );
@@ -235,7 +280,11 @@ export function exportCalendarIcs(
   } else {
     allowedSpaceIds = new Set(
       spacesWithMeta
-        .filter((s) => s.modules.some((m) => m.manifest.id === "calendar" && m.effectiveEnabled))
+        .filter(
+          (s) =>
+            s.space.archivedAt === null &&
+            s.modules.some((m) => m.manifest.id === "calendar" && m.effectiveEnabled),
+        )
         .map((s) => s.space.id),
     );
     includePersonal = calendarGlobalMode === "enabled";
@@ -351,6 +400,8 @@ export function exportCalendarIcs(
     if (item.estimatedMinutes !== null) {
       metaLines.push(`Estimate: ${formatPlainDuration(item.estimatedMinutes)}`);
     }
+    const startTime = readItemStartTime(item.meta);
+    if (startTime) metaLines.push(`Time: ${startTime}`);
     if (item.daySlot) metaLines.push(`Time of day: ${DAY_SLOT_LABELS[item.daySlot]}`);
     const body = markdownToPlainText(item.description, { resolveItemTitle, maxLength: 2000 });
     const sections: string[] = [];
@@ -360,10 +411,10 @@ export function exportCalendarIcs(
     return truncateUtf16Safe(sections.join("\n\n"), 2000);
   };
 
-  const emitDueAlarm = (title: string) => {
+  const emitDueAlarm = (title: string, trigger = reminderTrigger) => {
     lines.push("BEGIN:VALARM");
     lines.push("ACTION:DISPLAY");
-    lines.push(`TRIGGER:${reminderTrigger}`);
+    lines.push(`TRIGGER:${trigger}`);
     lines.push(`DESCRIPTION:${escapeIcsText(`Due today: ${title}`)}`);
     lines.push("END:VALARM");
   };
@@ -371,28 +422,39 @@ export function exportCalendarIcs(
   const emitItemEvent = (params: {
     uid: string;
     dateKey: string;
+    startTime?: string | null;
+    estimatedMinutes?: number | null;
     summary: string;
     itemUrl: string;
     spaceName: string | null;
     desc: string | null;
     alarmTitle: string | null;
   }) => {
-    const start = toIcsDate(params.dateKey);
-    const end = nextDayIcsDate(params.dateKey);
-    if (!start || !end) return;
+    const timedBounds = params.startTime
+      ? computeTimedEventBounds(params.dateKey, params.startTime, params.estimatedMinutes ?? null)
+      : null;
+    if (params.startTime && !timedBounds) return;
+    const allDayStart = timedBounds ? null : toIcsDate(params.dateKey);
+    const allDayEnd = timedBounds ? null : nextDayIcsDate(params.dateKey);
+    if (!timedBounds && (!allDayStart || !allDayEnd)) return;
     lines.push("BEGIN:VEVENT");
     lines.push(`UID:${params.uid}`);
     lines.push(`DTSTAMP:${dtstamp}`);
-    lines.push(`DTSTART;VALUE=DATE:${start}`);
-    lines.push(`DTEND;VALUE=DATE:${end}`);
+    if (timedBounds) {
+      lines.push(`DTSTART:${timedBounds.dtstart}`);
+      lines.push(`DTEND:${timedBounds.dtend}`);
+    } else {
+      lines.push(`DTSTART;VALUE=DATE:${allDayStart}`);
+      lines.push(`DTEND;VALUE=DATE:${allDayEnd}`);
+    }
     lines.push(`SUMMARY:${escapeIcsText(params.summary)}`);
     lines.push("STATUS:CONFIRMED");
-    lines.push("TRANSP:TRANSPARENT");
+    lines.push(timedBounds ? "TRANSP:OPAQUE" : "TRANSP:TRANSPARENT");
     lines.push(`URL:${params.itemUrl}`);
     if (params.spaceName) lines.push(`CATEGORIES:${escapeIcsText(params.spaceName)}`);
     if (params.desc) lines.push(`DESCRIPTION:${escapeIcsText(params.desc)}`);
     if (params.alarmTitle) {
-      emitDueAlarm(params.alarmTitle);
+      emitDueAlarm(params.alarmTitle, timedBounds ? "-PT10M" : reminderTrigger);
     }
     lines.push("END:VEVENT");
   };
@@ -406,12 +468,15 @@ export function exportCalendarIcs(
     const desc = emitItemDescription(item, spaceName);
     const itemUrl = buildItemCalendarUrl(baseOrigin, item.id);
     const dueKey = extractDueDateKey(item.dueAt);
+    const startTime = readItemStartTime(item.meta);
     const canRemindDue = includeReminders && !isClosed;
 
     if (item.scheduledFor) {
       emitItemEvent({
         uid: `b4work-item-${safeId}@local`,
         dateKey: item.scheduledFor,
+        startTime,
+        estimatedMinutes: item.estimatedMinutes,
         summary: `${donePrefix}${item.title}`,
         itemUrl,
         spaceName,
@@ -454,6 +519,8 @@ export function exportCalendarIcs(
         emitItemEvent({
           uid: `b4work-${uidKind}-${safeId}-repeat-${dateKey}@local`,
           dateKey,
+          startTime: isDueOnly ? null : startTime,
+          estimatedMinutes: isDueOnly ? null : item.estimatedMinutes,
           summary: `${projectedPrefix}${item.title}`,
           itemUrl,
           spaceName,

@@ -1,8 +1,9 @@
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { DesktopApp, DesktopSettings } from "@b4work/contracts/desktop";
+import { type DesktopApp, type DesktopSettings, parseB4WorkUrl } from "@b4work/contracts/desktop";
 import {
   app,
+  BrowserWindow,
   globalShortcut,
   type IpcMainInvokeEvent,
   ipcMain,
@@ -11,7 +12,7 @@ import {
 } from "electron";
 import { USUAL_DB_PATH } from "../../server/src/paths.ts";
 import { startDaemon } from "./daemon.ts";
-import { ask, tell } from "./dialogs.ts";
+import { ask, pickFolder, tell } from "./dialogs.ts";
 import { createAppMenu, createMenuBarIcon } from "./menus.ts";
 import { authenticateDesktopSession } from "./session.ts";
 import { openStore } from "./store.ts";
@@ -27,6 +28,16 @@ if (dbPath !== USUAL_DB_PATH) app.setPath("userData", join(dirname(dbPath), "des
 // A focus timer ends on time, also while the window is closed
 app.commandLine.appendSwitch("disable-background-timer-throttling");
 
+let pendingSchemeUrl: string | null = process.argv.find((arg) => /^b4work:/i.test(arg)) ?? null;
+let schemeUrlHandler: ((url: string) => void) | null = null;
+
+// macOS delivers `b4work://` links via `open-url`, which can fire before `whenReady()` resolves.
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  if (schemeUrlHandler) schemeUrlHandler(url);
+  else pendingSchemeUrl = url;
+});
+
 if (app.requestSingleInstanceLock()) void app.whenReady().then(run);
 else app.quit();
 
@@ -40,12 +51,34 @@ async function run(): Promise<void> {
     isShown: !isLogin && !process.argv.includes("--hidden"),
     onLost: () => void start(),
   });
-  createAppMenu(windows);
-  const icon = createMenuBarIcon(windows);
+  const appMenu = createAppMenu(windows);
+  const icon = createMenuBarIcon(windows, store.read().menuBarBadge);
   allowOnlyWhatB4WorkNeeds();
   useAddKeys(store.read().addKeys);
   app.on("activate", windows.showAny); // With a click in the Dock
-  app.on("second-instance", windows.showMain);
+  app.on("second-instance", (_event, argv) => {
+    const schemeArg = argv.find((arg) => /^b4work:/i.test(arg));
+    if (schemeArg) {
+      if (schemeUrlHandler) schemeUrlHandler(schemeArg);
+      else pendingSchemeUrl = schemeArg;
+      return;
+    }
+    windows.showMain();
+  });
+
+  function dispatchSchemeUrl(rawUrl: string): void {
+    const action = parseB4WorkUrl(rawUrl);
+    if (!action) return;
+    if (action.kind === "add") {
+      windows.openAddWith(action.draft);
+    } else if (action.kind === "item") {
+      windows.send({ item: action.itemId });
+    } else if (action.kind === "navigate") {
+      windows.send({ navigate: { path: action.path } });
+    } else {
+      windows.showMain();
+    }
+  }
 
   interface StartOptions {
     /** Leaves the page as it is, because someone may be writing something there. */
@@ -77,6 +110,14 @@ async function run(): Promise<void> {
       });
       clearTimeout(waiting);
       if (!isOpen || !windows.isAt(url)) await windows.load(url);
+      if (!schemeUrlHandler) {
+        schemeUrlHandler = dispatchSchemeUrl;
+        if (pendingSchemeUrl) {
+          const queued = pendingSchemeUrl;
+          pendingSchemeUrl = null;
+          dispatchSchemeUrl(queued);
+        }
+      }
       if (problem) await tell("The new version of B4Work doesn't work", problem);
     } catch (err) {
       clearTimeout(waiting);
@@ -102,15 +143,16 @@ async function run(): Promise<void> {
 
   function readSettings(): DesktopSettings {
     const { status } = app.getLoginItemSettings();
-    const { addKeys } = store.read();
+    const { addKeys, menuBarBadge } = store.read();
     return {
       atLogin: status === "enabled" ? "on" : status === "requires-approval" ? "blocked" : "off",
       addKeys,
       areAddKeysTaken: addKeys !== null && !globalShortcut.isRegistered(addKeys),
+      menuBarBadge,
     };
   }
 
-  type Questions = Omit<DesktopApp, "onCommand" | "onFindResult">;
+  type Questions = Required<Omit<DesktopApp, "onCommand" | "onFindResult">>;
   /** Answers pages of B4Work, and nothing else that loads in a window. */
   function answer<Name extends keyof Questions>(
     name: Name,
@@ -127,6 +169,10 @@ async function run(): Promise<void> {
   }
   answer("showWindow", windows.showWindowOf);
   answer("showCount", (_event, count) => icon.showCount(count));
+  answer("updateMenuBar", (_event, state) => {
+    icon.updateState(state);
+    appMenu.updatePlaces(state.places);
+  });
   answer("setTheme", (_event, theme) => {
     nativeTheme.themeSource = theme;
     store.change({ theme });
@@ -142,11 +188,15 @@ async function run(): Promise<void> {
       : false,
   );
   answer("readSettings", readSettings);
-  answer("changeSettings", (_event, { opensAtLogin, addKeys }) => {
+  answer("changeSettings", (_event, { opensAtLogin, addKeys, menuBarBadge }) => {
     if (opensAtLogin !== undefined) app.setLoginItemSettings({ openAtLogin: opensAtLogin });
     if (addKeys !== undefined) {
       store.change({ addKeys });
       useAddKeys(addKeys);
+    }
+    if (menuBarBadge !== undefined) {
+      store.change({ menuBarBadge });
+      icon.setBadgeMode(menuBarBadge);
     }
     return readSettings();
   });
@@ -154,6 +204,9 @@ async function run(): Promise<void> {
   answer("openItem", (_event, item) => windows.send({ item }));
   answer("findInPage", windows.findInPage);
   answer("stopFindInPage", windows.stopFindInPage);
+  answer("pickFolder", (event, mode) =>
+    pickFolder(BrowserWindow.fromWebContents(event.sender), mode === "browse" ? "browse" : "copy"),
+  );
 
   await start({ isLogin });
 }

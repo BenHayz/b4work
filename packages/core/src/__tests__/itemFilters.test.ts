@@ -269,15 +269,14 @@ describe("Filtering items", () => {
         [st.in_progress as string]: 1,
         [st.done as string]: 2,
       });
-      expect(all.groupCounts.priority).toEqual({ urgent: 1, high: 2, low: 1, none: 2 });
-      expect(all.groupCounts.waitingOn).toEqual({ me: 1, agent: 1, none: 4 });
+      expect(all.groupCounts.priority).toEqual({ urgent: 1, high: 2, low: 1, done: 2 });
+      expect(all.groupCounts.waitingOn).toEqual({ me: 1, agent: 1, none: 2, done: 2 });
       expect(all.groupCounts.schedule).toEqual({
         earlier: 1,
         today: 1,
         tomorrow: 1,
         upcoming: 1,
-        done: 1,
-        none: 1,
+        done: 2,
       });
 
       const openOnly = timed.countItemGroups({
@@ -297,8 +296,7 @@ describe("Filtering items", () => {
         earlier: 2, // 2026-12-20 and 2026-12-22 are now earlier
         today: 1, // 2026-12-23 is now today
         upcoming: 1, // 2026-12-30 stays upcoming
-        done: 1,
-        none: 1,
+        done: 2,
       });
     } finally {
       timed.close();

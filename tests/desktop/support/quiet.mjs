@@ -8,6 +8,8 @@ global.asked = [];
 global.opened = [];
 /** What the user says, as the number of the button. The first one is 0. */
 global.answer = 0;
+/** Folder path returned by mocked open-folder dialogs, or null when canceled. */
+global.pickedFolder = null;
 
 function note({ message, detail }) {
   global.asked.push(`${message}: ${detail}`);
@@ -19,6 +21,17 @@ function note({ message, detail }) {
 dialog.showMessageBox = async (...input) => ({ response: note(input.at(-1)) });
 dialog.showMessageBoxSync = (...input) => note(input.at(-1));
 dialog.showErrorBox = (message, detail) => void note({ message, detail }); // Mistakes in the app
+dialog.showOpenDialog = async (...input) => {
+  const opts = input.at(-1) ?? {};
+  note({ message: "Choose folder", detail: opts.message ?? opts.title ?? "" });
+  const picked = global.pickedFolder;
+  return picked ? { canceled: false, filePaths: [picked] } : { canceled: true, filePaths: [] };
+};
+dialog.showOpenDialogSync = (...input) => {
+  const opts = input.at(-1) ?? {};
+  note({ message: "Choose folder", detail: opts.message ?? opts.title ?? "" });
+  return global.pickedFolder ? [global.pickedFolder] : undefined;
+};
 shell.openExternal = async (address) => void global.opened.push(address);
 app.on("session-created", (session) => {
   session.on("will-download", (event) => event.preventDefault()); // Or it asks where to save it

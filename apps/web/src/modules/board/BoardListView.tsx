@@ -1,16 +1,18 @@
-import type { ItemGroupCounts, ItemPriority, WaitingOnFilter } from "@b4work/contracts";
-import { ChevronRight, Plus } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import type { ItemGroupCounts, ItemPriority, Status, WaitingOnFilter } from "@b4work/contracts";
+import { Archive, ChevronRight, Plus } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import type { ItemSection } from "../../lib/itemSections.ts";
 import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { Menu } from "../../ui/Menu.tsx";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
 import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
 import { groupItems, LIST_GROUPINGS, type ListGrouping } from "./listGroups.ts";
+import { OlderDoneLine } from "./OlderDoneLine.tsx";
 import { SpaceItemRow } from "./SpaceItemRow.tsx";
 import { useAddItem } from "./useAddItem.ts";
 import { type SpaceList, useSpaceList } from "./useSpaceList.ts";
@@ -44,6 +46,8 @@ function sectionTotal(
     serverCount = groupCounts.waitingOn[section.key.slice("waiting:".length)] ?? 0;
   } else if (grouping === "schedule") {
     serverCount = groupCounts.schedule[section.key.slice("schedule:".length)] ?? 0;
+  } else if (grouping === "cycle") {
+    serverCount = groupCounts.cycle?.[section.key.slice("cycle:".length)] ?? 0;
   }
   return serverCount !== undefined ? Math.max(loaded, serverCount) : loaded;
 }
@@ -56,10 +60,19 @@ function sectionFilter(
     return section.key === "no-status" ? undefined : { statusId: [section.key] };
   }
   if (grouping === "priority") {
-    return { priority: [section.key.slice("priority:".length) as ItemPriority] };
+    const key = section.key.slice("priority:".length);
+    if (key === "done" || key === "canceled") return { statusGroup: [key] };
+    return { priority: [key as ItemPriority], includeCompleted: false };
   }
   if (grouping === "waitingOn") {
-    return { waitingOn: [section.key.slice("waiting:".length) as WaitingOnFilter] };
+    const key = section.key.slice("waiting:".length);
+    if (key === "done" || key === "canceled") return { statusGroup: [key] };
+    return { waitingOn: [key as WaitingOnFilter], includeCompleted: false };
+  }
+  if (grouping === "cycle") {
+    const key = section.key.slice("cycle:".length);
+    if (key === "done" || key === "canceled") return { statusGroup: [key] };
+    return { cycleId: key === "none" ? null : key, includeCompleted: false };
   }
   return undefined;
 }
@@ -67,7 +80,12 @@ function sectionFilter(
 export default function BoardListView(props: SpaceViewProps) {
   const { space, statuses } = props.space;
   const todayKey = useTodayDateKey();
-  const [grouping, setGrouping] = useStoredState(`b4work-list-groupby:${space.id}`, readGrouping);
+  const [storedGrouping, setGrouping] = useStoredState(
+    `b4work-list-groupby:${space.id}`,
+    readGrouping,
+  );
+  const grouping: ListGrouping =
+    storedGrouping === "cycle" && !props.cyclesEnabled ? "status" : storedGrouping;
   const [collapsed, setCollapsed] = useStoredState(
     `b4work-list-collapsed:${space.id}`,
     readCollapsed,
@@ -76,19 +94,44 @@ export default function BoardListView(props: SpaceViewProps) {
   const isCollapsed = (section: ItemSection) =>
     collapsed[section.key] ?? (Boolean(section.startsCollapsed) && !isFiltering);
 
+  const statusById = useMemo(() => new Map(statuses.map((st) => [st.id, st])), [statuses]);
+  const hiddenCount = props.hiddenCompletedCount ?? 0;
+  const hiddenForSection = (section: ItemSection): number => {
+    if (grouping === "status") return props.hiddenCompletedByStatus?.[section.key] ?? 0;
+    if (
+      section.key === "schedule:done" ||
+      section.key === "priority:done" ||
+      section.key === "waiting:done" ||
+      section.key === "cycle:done"
+    ) {
+      return hiddenCount;
+    }
+    return 0;
+  };
+
   const allSections = useMemo(
-    () => groupItems(props.items, grouping, statuses, todayKey),
-    [props.items, grouping, statuses, todayKey],
+    () => groupItems(props.items, grouping, statuses, todayKey, props.cycles ?? []),
+    [props.items, grouping, statuses, todayKey, props.cycles],
   );
   const sections = allSections
-    .map((section) => ({ section, total: sectionTotal(section, grouping, props.groupCounts) }))
-    .filter(({ section, total }) => total > 0 || (section.showsEmpty && !isFiltering));
+    .map((section) => ({
+      section,
+      total: sectionTotal(section, grouping, props.groupCounts),
+      hidden: hiddenForSection(section),
+    }))
+    .filter(
+      ({ section, total, hidden }) => total + hidden > 0 || (section.showsEmpty && !isFiltering),
+    );
   const visibleItems = sections.flatMap(({ section }) =>
     isCollapsed(section) ? [] : section.items,
   );
 
   const list = useSpaceList(props, visibleItems);
   const { selection } = list;
+
+  const groupingOptions = Object.entries(LIST_GROUPINGS).filter(
+    ([value]) => value !== "cycle" || Boolean(props.cyclesEnabled),
+  );
 
   return (
     <div className={`space-y-3 ${selection.selectedCount > 0 ? "pb-20" : ""}`}>
@@ -100,7 +143,7 @@ export default function BoardListView(props: SpaceViewProps) {
             onChange={(e) => setGrouping(e.target.value as ListGrouping)}
             className="rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary"
           >
-            {Object.entries(LIST_GROUPINGS).map(([value, label]) => (
+            {groupingOptions.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -110,9 +153,13 @@ export default function BoardListView(props: SpaceViewProps) {
         <SelectToggle selection={selection} />
       </ViewOptions>
 
-      {isFiltering && props.items.length === 0 && (
+      {isFiltering && props.items.length === 0 && hiddenCount === 0 && (
         <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-center text-sm text-ink-secondary">
-          <p>No items match these filters.</p>
+          <p>
+            {props.filtering?.missingRefs.hasMissing
+              ? "No items match because a filter in this view was deleted."
+              : "No items match these filters."}
+          </p>
           <button
             type="button"
             onClick={props.filtering?.showEverything}
@@ -123,20 +170,30 @@ export default function BoardListView(props: SpaceViewProps) {
         </div>
       )}
 
-      {sections.map(({ section, total }) => {
+      {sections.map(({ section, total, hidden }) => {
         const groupKey = `${grouping}:${section.key}`;
         const filter = sectionFilter(section, grouping);
         const missing = Math.max(0, total - section.items.length);
         const isSectionCollapsed = isCollapsed(section);
+        const sectionStatus = grouping === "status" ? statusById.get(section.key) : undefined;
+        const doneStatus = sectionStatus?.group === "done" ? sectionStatus : undefined;
         return (
           <Section
             key={section.key}
             view={props}
             section={section}
             total={total}
+            hidden={hidden}
+            doneStatus={doneStatus}
+            todayKey={todayKey}
             groupKey={groupKey}
             groupFilter={filter}
             collapsed={isSectionCollapsed}
+            onExpand={() => {
+              if (isSectionCollapsed) {
+                setCollapsed({ ...collapsed, [section.key]: false });
+              }
+            }}
             onToggleCollapsed={() => {
               const nextCollapsed = !isSectionCollapsed;
               setCollapsed({ ...collapsed, [section.key]: nextCollapsed });
@@ -145,6 +202,7 @@ export default function BoardListView(props: SpaceViewProps) {
               }
             }}
             showsStatus={grouping !== "status"}
+            showsCycle={grouping !== "cycle"}
             list={list}
           />
         );
@@ -159,15 +217,22 @@ function Section(props: {
   view: SpaceViewProps;
   section: ItemSection;
   total: number;
+  hidden: number;
+  doneStatus?: Status;
+  todayKey: string;
   groupKey: string;
   groupFilter?: Partial<ListItemsParams>;
   collapsed: boolean;
+  onExpand: () => void;
   onToggleCollapsed: () => void;
   /** Grouped by status, the section says it already. */
   showsStatus: boolean;
+  /** Grouped by cycle, the section says it already. */
+  showsCycle: boolean;
   list: SpaceList;
 }) {
-  const { view, section, total, groupKey, groupFilter, collapsed } = props;
+  const { view, section, total, hidden, doneStatus, todayKey, groupKey, groupFilter, collapsed } =
+    props;
   const [isAdding, setIsAdding] = useState(false);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const itemIds = useMemo(() => section.items.map((item) => item.id), [section.items]);
@@ -178,9 +243,34 @@ function Section(props: {
   });
   const loaded = section.items.length;
   const missing = Math.max(0, total - loaded);
+  const displayTotal = total + hidden;
   const isLoadingGroup = groupFilter
     ? (view.loadingGroupKeys?.has(groupKey) ?? false)
     : (view.isLoadingMore ?? false);
+
+  useEffect(() => {
+    if (
+      view.showOlderCompleted &&
+      !collapsed &&
+      loaded === 0 &&
+      missing > 0 &&
+      groupFilter &&
+      !isLoadingGroup &&
+      !view.hasLoadError
+    ) {
+      view.onLoadGroupMore?.({ key: groupKey, filter: groupFilter });
+    }
+  }, [
+    view.showOlderCompleted,
+    collapsed,
+    loaded,
+    missing,
+    groupFilter,
+    isLoadingGroup,
+    view.hasLoadError,
+    view.onLoadGroupMore,
+    groupKey,
+  ]);
 
   return (
     <section
@@ -206,11 +296,27 @@ function Section(props: {
               style={{ backgroundColor: section.color }}
             />
             <span className="b4-bidi truncate">{section.label}</span>
-            <span className="font-normal text-ink-muted">
-              {loaded < total ? `${loaded} of ${total}` : total}
+            <span className="font-normal text-ink-muted tabular-nums">
+              {loaded < total ? `${loaded} of ${displayTotal}` : displayTotal}
             </span>
           </button>
         </h2>
+        {doneStatus && view.onArchiveDone && (
+          <Menu
+            label={`Actions for ${section.label}`}
+            groups={[
+              {
+                entries: [
+                  {
+                    label: "Archive what is done…",
+                    icon: Archive,
+                    onSelect: () => view.onArchiveDone?.(doneStatus),
+                  },
+                ],
+              },
+            ]}
+          />
+        )}
         {section.newItem && (
           <button
             type="button"
@@ -225,9 +331,16 @@ function Section(props: {
         )}
       </header>
 
-      {isAdding && <InlineAdd view={view} section={section} onClose={() => setIsAdding(false)} />}
+      {isAdding && (
+        <InlineAdd
+          view={view}
+          section={section}
+          onAdded={props.onExpand}
+          onClose={() => setIsAdding(false)}
+        />
+      )}
 
-      {!collapsed && (loaded > 0 || missing > 0) && (
+      {!collapsed && (loaded > 0 || missing > 0 || hidden > 0) && (
         <div
           ref={rowFocus.containerRef}
           onFocusCapture={rowFocus.onFocusCapture}
@@ -240,6 +353,7 @@ function Section(props: {
               list={props.list}
               item={item}
               showsStatus={props.showsStatus}
+              showsCycle={props.showsCycle}
             />
           ))}
           {missing > 0 && view.onLoadGroupMore && (
@@ -254,13 +368,27 @@ function Section(props: {
               </button>
             </div>
           )}
+          {hidden > 0 && view.recentCompletedCutoff && (
+            <OlderDoneLine
+              count={hidden}
+              cutoffDateKey={view.recentCompletedCutoff}
+              todayKey={todayKey}
+              onShow={view.onShowOlderCompleted}
+              className="px-3 py-2"
+            />
+          )}
         </div>
       )}
     </section>
   );
 }
 
-function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose: () => void }) {
+function InlineAdd(props: {
+  view: SpaceViewProps;
+  section: ItemSection;
+  onAdded: () => void;
+  onClose: () => void;
+}) {
   const { section } = props;
   const addItem = useAddItem(props.view.space, { filtering: props.view.filtering });
   const [title, setTitle] = useState("");
@@ -271,6 +399,7 @@ function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose:
         const typed = title.trim();
         if (!typed || addItem.isPending) return;
         setTitle("");
+        props.onAdded();
         addItem.mutate(
           { title: typed, ...section.newItem },
           { onError: () => setTitle((now) => now || typed) },

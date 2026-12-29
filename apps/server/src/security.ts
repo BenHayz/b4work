@@ -76,6 +76,12 @@ export function readPrivateFile(filePath: string): string | null {
   return readFileSync(filePath, "utf8");
 }
 
+const TOKEN_PREFIX = "b4w_";
+
+function generateToken(): string {
+  return `${TOKEN_PREFIX}${randomBytes(32).toString("hex")}`;
+}
+
 function loadOrCreateNamedToken(
   dbPath: string,
   filename: string,
@@ -91,7 +97,7 @@ function loadOrCreateNamedToken(
   }
 
   if (dbPath === ":memory:") {
-    return { token: randomBytes(32).toString("hex"), tokenPath: null };
+    return { token: generateToken(), tokenPath: null };
   }
 
   const dir = dirname(dbPath);
@@ -101,7 +107,7 @@ function loadOrCreateNamedToken(
   const existing = readPrivateFile(tokenPath)?.trim() ?? "";
   if (existing.length >= minLength) return { token: existing, tokenPath };
 
-  const generated = randomBytes(32).toString("hex");
+  const generated = generateToken();
   writePrivateFile(tokenPath, `${generated}\n`);
   return { token: generated, tokenPath };
 }
@@ -136,7 +142,7 @@ export function loadOrCreateCalendarToken(
 }
 
 export function rotateCalendarToken(dbPath: string): { token: string; tokenPath: string | null } {
-  const generated = randomBytes(32).toString("hex");
+  const generated = generateToken();
   if (dbPath === ":memory:") {
     return { token: generated, tokenPath: null };
   }
@@ -183,11 +189,21 @@ export interface AllowedOriginOptions {
   hostHeader?: string;
   /** Explicitly configured full origins, e.g. `https://b4work.example.com`. */
   allowedOrigins?: readonly string[];
-  /** Accept the local Vite dev server (`http://localhost:5173` / `http://127.0.0.1:5173`). */
+  /** Accept the local Vite dev server (`http://localhost:<devVitePort>`). */
   allowDevViteOrigin?: boolean;
+  /** Port of the local Vite dev server to trust when `allowDevViteOrigin` is true (default 5173). */
+  devVitePort?: number | string;
 }
 
-const DEV_VITE_PORT = "5173";
+const DEFAULT_DEV_VITE_PORT = "5173";
+
+function resolveDevVitePort(port: number | string | undefined): string {
+  if (port === undefined) return DEFAULT_DEV_VITE_PORT;
+  const trimmed = String(port).trim();
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_DEV_VITE_PORT;
+  const num = Number(trimmed);
+  return Number.isInteger(num) && num >= 1 && num <= 65_535 ? String(num) : DEFAULT_DEV_VITE_PORT;
+}
 
 /** True when `origin` is exactly the origin the request's own `Host` header names (host AND port). */
 function isOwnHostOrigin(origin: string, hostHeader: string | undefined): boolean {
@@ -210,9 +226,10 @@ export function isAllowedOrigin(origin: string, options: AllowedOriginOptions = 
   if (options.allowedOrigins?.includes(origin)) return true;
   if (isOwnHostOrigin(origin, options.hostHeader)) return true;
   if (!options.allowDevViteOrigin) return false;
+  const expectedPort = resolveDevVitePort(options.devVitePort);
   try {
     const url = new URL(origin);
-    return url.protocol === "http:" && url.port === DEV_VITE_PORT && isLoopbackHost(url.hostname);
+    return url.protocol === "http:" && url.port === expectedPort && isLoopbackHost(url.hostname);
   } catch {
     return false;
   }

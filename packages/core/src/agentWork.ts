@@ -44,6 +44,7 @@ import {
 } from "./itemOwnership.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
 import { formatModuleDisabledMessage, getAgentAccess } from "./modules.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
 
@@ -101,7 +102,7 @@ export function getItemForAgent(ctx: CoreContext, itemId: string): Item {
   const item = getExistingItem(ctx, itemId);
   assertAgentsAllowedForItem(ctx, item.spaceId);
   assertOpen(ctx, item);
-  const openBlockers = listOpenBlockers(ctx, item);
+  const openBlockers = listOpenBlockers(ctx, item).map(({ id, title }) => ({ id, title }));
   if (openBlockers.length > 0) {
     const titles = openBlockers.map(({ title }) => `"${title}"`).join(", ");
     throw new B4WorkError("CONFLICT", `"${item.title}" is blocked by ${titles}.`, {
@@ -199,34 +200,37 @@ export function startAgentWork(
     const actor = options.actor ?? DEFAULT_ACTOR;
     if (actor.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
     } else {
       assertAgentsAllowedForItem(ctx, existing.spaceId);
     }
     assertOpen(ctx, existing);
 
-    const openBlockers = listOpenBlockers(ctx, existing);
-    if (openBlockers.length > 0 && !input.allowBlocked) {
-      if (actor.type === "agent" && !options.humanApproved) {
-        const access = getAgentAccess(ctx);
-        const visible = openBlockers.filter((b) => access.canAccessSpace(b.spaceId));
-        const hiddenCount = openBlockers.length - visible.length;
-        const names = visible.slice(0, 5).map(({ id, title }) => `"${title}" (${id})`);
-        if (visible.length > 5) names.push(`${visible.length - 5} more`);
-        if (hiddenCount > 0) {
-          names.push(hiddenCount === 1 ? "another item" : `${hiddenCount} other items`);
-        }
-        throw new B4WorkError(
-          "CONFLICT",
-          `"${existing.title}" is blocked by ${names.join(", ")}. Pass allowBlocked: true only if the user wants you to start anyway.`,
-          { openBlockers: visible.map(({ id, title }) => ({ id, title })) },
+    const rawOpenBlockers = listOpenBlockers(ctx, existing);
+    const agentAccess =
+      actor.type === "agent" && !options.humanApproved ? getAgentAccess(ctx) : null;
+    const visibleBlockers = agentAccess
+      ? rawOpenBlockers.filter((b) => agentAccess.canAccessSpace(b.spaceId))
+      : rawOpenBlockers;
+    const hiddenBlockerCount = rawOpenBlockers.length - visibleBlockers.length;
+    const openBlockers = visibleBlockers.map(({ id, title }) => ({ id, title }));
+    if (rawOpenBlockers.length > 0 && !input.allowBlocked) {
+      const parts = openBlockers.slice(0, 5).map(({ id, title }) => `"${title}" (${id})`);
+      if (openBlockers.length > 5) parts.push(`${openBlockers.length - 5} more`);
+      if (hiddenBlockerCount > 0) {
+        parts.push(
+          hiddenBlockerCount === 1
+            ? "an item that agents can't see"
+            : `${hiddenBlockerCount} items that agents can't see`,
         );
       }
-      const names = openBlockers.slice(0, 5).map(({ id, title }) => `"${title}" (${id})`);
-      if (openBlockers.length > 5) names.push(`${openBlockers.length - 5} more`);
       throw new B4WorkError(
         "CONFLICT",
-        `"${existing.title}" is blocked by ${names.join(", ")}. Pass allowBlocked: true only if the user wants you to start anyway.`,
-        { openBlockers: openBlockers.map(({ id, title }) => ({ id, title })) },
+        `"${existing.title}" is blocked by ${parts.join(", ")}. Pass allowBlocked: true only if the user wants you to start anyway.`,
+        {
+          openBlockers,
+          ...(hiddenBlockerCount > 0 ? { hiddenBlockerCount } : {}),
+        },
       );
     }
 
@@ -342,6 +346,7 @@ export function askHuman(
       const existing = getExistingItem(ctx, input.itemId);
       if (actor.type === "agent" && !options.humanApproved) {
         ctx.assertAgentsAllowedForAgent(existing.spaceId);
+        assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
       }
       assertOpen(ctx, existing);
       if (actor.type === "agent") {
@@ -395,6 +400,7 @@ export function askHuman(
     } else {
       if (actor.type === "agent" && !options.humanApproved) {
         ctx.assertAgentsAllowedForAgent(input.spaceId ?? null);
+        assertSpaceNotArchivedForAgent(ctx, input.spaceId ?? null, options);
       }
       item = createItem(
         ctx,
@@ -513,6 +519,7 @@ export function finishAgentWork(
     const actor = options.actor ?? DEFAULT_ACTOR;
     if (actor.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
     }
     const agentRef = input.agentRef?.trim() || null;
     if (actor.type === "agent") {

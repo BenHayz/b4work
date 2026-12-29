@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { shiftClock } from "../setup/clock.mts";
 import { startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows, waitUntil } from "./support/lists.mjs";
 
 test("the app has an icon and can be installed", async (t) => {
   const { baseUrl, page } = await startApp(t, { preset: "custom" });
@@ -42,19 +42,19 @@ test("the theme follows the computer until you choose one, and so does the title
     });
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(`${baseUrl}/settings/general`);
-  assert.equal(await colors(), "light default #ffffff");
+  await shows(colors, "light default #ffffff");
   await page.emulateMedia({ colorScheme: "dark" });
-  await waitUntil(colors, (now) => now === "dark default #111111");
+  await shows(colors, "dark default #111111");
 
   await page.getByRole("radio", { name: "Grove" }).click();
-  assert.equal(await colors(), "dark grove #0f1512");
+  await shows(colors, "dark grove #0f1512");
   await page.reload();
-  assert.equal(await colors(), "dark grove #0f1512");
+  await shows(colors, "dark grove #0f1512");
 
   await page.getByRole("radio", { name: "Light" }).click();
-  assert.equal(await colors(), "light grove #ffffff");
+  await shows(colors, "light grove #ffffff");
   await page.reload();
-  assert.equal(await colors(), "light grove #ffffff");
+  await shows(colors, "light grove #ffffff");
 });
 
 test("browsers from when everything was dark stay dark", async (t) => {
@@ -70,7 +70,7 @@ test("a link can start a capture, which saves nothing until Enter", async (t) =>
   await page.goto(`${baseUrl}/?capture=${encodeURIComponent("Call the plumber !high")}`);
   const input = page.getByRole("combobox");
   await input.waitFor();
-  assert.equal(await input.inputValue(), "Call the plumber !high");
+  await shows(() => input.inputValue(), "Call the plumber !high");
   await page.waitForURL(`${baseUrl}/today`);
   assert.equal((await api("GET", "/api/items")).total, 0);
 
@@ -89,7 +89,7 @@ test("a link can start a capture, which saves nothing until Enter", async (t) =>
   assert.equal(await page.getByRole("combobox").count(), 0);
   await page.keyboard.press("c");
   await input.waitFor();
-  assert.equal(await input.inputValue(), "");
+  await shows(() => input.inputValue(), "");
 });
 
 test("closing a window gives the keyboard back to where it was", async (t) => {
@@ -102,7 +102,7 @@ test("closing a window gives the keyboard back to where it was", async (t) => {
   await window.waitFor();
   await page.keyboard.press("Escape");
   await window.waitFor({ state: "detached" });
-  assert.equal(await opener.evaluate((button) => button === document.activeElement), true);
+  await shows(() => opener.evaluate((button) => button === document.activeElement), true);
 });
 
 test("a tab left open overnight shows the next day, and keeps your place in a text", async (t) => {

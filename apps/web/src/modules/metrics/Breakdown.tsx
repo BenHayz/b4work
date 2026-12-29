@@ -46,9 +46,19 @@ export function EachHabit(props: {
       bars={props.habits.map(({ id, title, color, daysDone, daysPlanned }) => ({
         key: id,
         name: <WithDot color={color} name={title} />,
-        parts: [{ value: Math.min(daysDone, daysPlanned), color: "bg-accent" }],
-        full: daysPlanned,
-        text: `${daysDone} of ${countOf(daysPlanned, "day")}`,
+        parts: [
+          {
+            value: daysPlanned > 0 ? Math.min(daysDone, daysPlanned) : daysDone,
+            color: "bg-accent",
+          },
+        ],
+        full: Math.max(daysPlanned, daysDone),
+        text:
+          daysPlanned === 0 && daysDone === 0
+            ? "On break"
+            : daysPlanned === 0
+              ? countOf(daysDone, "day")
+              : `${daysDone} of ${countOf(daysPlanned, "day")}`,
       }))}
     />
   );
@@ -94,7 +104,14 @@ export function BySpace(props: {
       title="By Space"
       bars={rows.map(({ space, values, total }) => ({
         key: space?.id ?? "",
-        name: space ? <WithDot color={space.color} name={space.name} /> : "No Space",
+        name: space ? (
+          <>
+            <WithDot color={space.color} name={space.name} />
+            {space.archivedAt && <span className="ml-1.5 text-2xs text-ink-muted">(archived)</span>}
+          </>
+        ) : (
+          "No Space"
+        ),
         parts: toParts(series, values),
         text: wording.short(total),
       }))}

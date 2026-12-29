@@ -173,7 +173,7 @@ export function listOldLaterItems(
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
-         AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (s.deleted_at IS NULL AND s.archived_at IS NULL))
          AND ${IS_OPEN_SQL}
          AND i.waiting_on = 'date'
          AND i.scheduled_for IS NULL
@@ -265,7 +265,7 @@ function listStuckItems(
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
-         AND s.deleted_at IS NULL
+         AND (i.space_id IS NULL OR (s.deleted_at IS NULL AND s.archived_at IS NULL))
          AND ${IS_OPEN_SQL}
          AND (i.waiting_on IN ('agent', 'other')
            OR (i.waiting_on IS NULL AND st."group" = 'in_progress'))
@@ -438,17 +438,37 @@ function describeWeek(ctx: CoreContext, week: Week): string[] {
     ...section("Done", listDone(ctx, doneItems, total.itemsDone)),
     ...section(
       "Habits",
-      habits.map(
-        ({ title, daysDone, daysPlanned }) =>
-          `- **${toMarkdown(title)}:** ${daysDone} of ${daysPlanned} days`,
-      ),
+      habits.map(({ title, daysDone, daysPlanned }) => {
+        if (daysPlanned === 0 && daysDone === 0) return `- **${toMarkdown(title)}:** on break`;
+        if (daysPlanned === 0) {
+          return `- **${toMarkdown(title)}:** ${daysDone} ${daysDone === 1 ? "day" : "days"}`;
+        }
+        return `- **${toMarkdown(title)}:** ${daysDone} of ${daysPlanned} days`;
+      }),
     ),
     ...section(
       "Cycles",
-      cycles.map(({ spaceName, name, completedItems, totalItems }) => {
-        const progress = totalItems === 0 ? "no items" : `${completedItems} of ${totalItems} done`;
-        return `- **${toMarkdown(`${spaceName} · ${name}`)}:** ${progress}`;
-      }),
+      cycles.map(
+        ({ spaceName, name, completedItems, totalItems, canceledItems, finishedSummary }) => {
+          const parts: string[] = [];
+          if (totalItems === 0 && !(canceledItems && canceledItems > 0)) {
+            parts.push("no items");
+          } else {
+            if (totalItems > 0) parts.push(`${completedItems} of ${totalItems} done`);
+            if (canceledItems && canceledItems > 0) parts.push(`${canceledItems} canceled`);
+            if (finishedSummary && finishedSummary.movedItems > 0) {
+              parts.push(
+                finishedSummary.movedToCycleName
+                  ? `${finishedSummary.movedItems} moved to ${finishedSummary.movedToCycleName}`
+                  : finishedSummary.tookOut
+                    ? `${finishedSummary.movedItems} taken out`
+                    : `${finishedSummary.movedItems} moved on`,
+              );
+            }
+          }
+          return `- **${toMarkdown(`${spaceName} · ${name}`)}:** ${parts.join(" · ")}`;
+        },
+      ),
     ),
   ];
 }

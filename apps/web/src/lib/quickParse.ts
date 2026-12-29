@@ -1,5 +1,6 @@
 export {
   type ParsedQuickCapture,
+  type ParsedQuickLink,
   parseQuickCapture,
   type QuickParseLabelLike,
   type QuickParseSpaceLike,

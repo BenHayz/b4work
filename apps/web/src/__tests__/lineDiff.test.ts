@@ -1,9 +1,18 @@
 import {
+  applyDiffHunk,
   computeLineDiff,
+  extractDiffHunks,
   extractPureAppend,
   formatLineDiffSummary,
   groupDiffParts,
+  splitDiffPartSegments,
 } from "@b4work/contracts/textDiff";
+import {
+  countMarkdownWords,
+  countWords,
+  formatSelectedWordCount,
+  formatWordCount,
+} from "@b4work/contracts/words";
 import { describe, expect, it } from "vitest";
 
 describe("computeLineDiff", () => {
@@ -87,5 +96,111 @@ describe("computeLineDiff", () => {
     expect(res.places).toBe(1);
     expect(res.removed).toBe(600);
     expect(res.added).toBe(600);
+  });
+
+  it("extracts independent hunks and applies a single hunk without touching other parts", () => {
+    const now = [
+      "## First",
+      "Updated intro today.",
+      "",
+      "## Second",
+      "Today's rushed rewrite.",
+      "",
+      "## Third",
+      "Closing notes.",
+    ].join("\n");
+    const yesterday = [
+      "## First",
+      "Original intro.",
+      "",
+      "## Second",
+      "Yesterday's stronger paragraph.",
+      "With a second sentence.",
+      "",
+      "## Third",
+      "Closing notes.",
+    ].join("\n");
+
+    const diff = computeLineDiff(now, yesterday);
+    const hunks = extractDiffHunks(diff.lines);
+    expect(hunks).toHaveLength(2);
+
+    // Take back ONLY the second section: the updated intro stays intact
+    const afterSecond = applyDiffHunk(now, hunks[1] as (typeof hunks)[number]);
+    expect(afterSecond).toBe(
+      [
+        "## First",
+        "Updated intro today.",
+        "",
+        "## Second",
+        "Yesterday's stronger paragraph.",
+        "With a second sentence.",
+        "",
+        "## Third",
+        "Closing notes.",
+      ].join("\n"),
+    );
+
+    // Taking back a pure insertion at the top and a pure deletion in the middle
+    const deletedDiff = computeLineDiff("Middle\nTail", "Top\nMiddle\nInserted\nTail");
+    const deletedHunks = extractDiffHunks(deletedDiff.lines);
+    expect(deletedHunks).toHaveLength(2);
+    expect(applyDiffHunk("Middle\nTail", deletedHunks[0] as (typeof deletedHunks)[number])).toBe(
+      "Top\nMiddle\nTail",
+    );
+    expect(applyDiffHunk("Middle\nTail", deletedHunks[1] as (typeof deletedHunks)[number])).toBe(
+      "Middle\nInserted\nTail",
+    );
+
+    // Splitting grouped diff parts preserves exact hunk attribution
+    const parts = groupDiffParts(diff.lines);
+    const byFirstKey = new Map(hunks.map((h) => [h.firstLineKey, h] as const));
+    const segments = parts.flatMap((part) => splitDiffPartSegments(part.lines, byFirstKey));
+    expect(segments.filter((s) => s.kind === "hunk")).toHaveLength(2);
+  });
+});
+
+describe("word counting for pages (#149)", () => {
+  it("counts visible Markdown words without formatting markers, URLs, images, or comments", () => {
+    const md = [
+      "<!-- b4work:summary:start -->",
+      "# The Wild Bees",
+      "",
+      "Visit [our guide](https://example.com/bees/info) or [[Hive Notes|notes about hives]].",
+      "- [x] Check the smoker [Inspect hive](b4work://item/1234abcd-0000-4000-8000-000000000000)",
+      "![Hive photo](/files/abc123/hive.png)",
+      "",
+      "| Hive | Count |",
+      "| --- | --: |",
+      "| North | 1,624 |",
+      "",
+      "> [!TIP] Keep calm",
+      "> Smoke gently.",
+      "",
+      "---",
+      "",
+      "```ts",
+      "const jars = 12;",
+      "```",
+    ].join("\n");
+
+    // Words: The Wild Bees (3) + Visit our guide or notes about hives (7) +
+    // Check the smoker Inspect hive (5) + Hive Count North 1,624 (4) +
+    // Keep calm Smoke gently (4) + const jars 12 (3) = 26 words
+    const counts = countMarkdownWords(md);
+    expect(counts.words).toBe(26);
+    expect(counts.characters).toBeGreaterThan(100);
+    expect(countMarkdownWords("").words).toBe(0);
+    expect(countMarkdownWords("---\n\n<!-- comment -->").words).toBe(0);
+  });
+
+  it("handles contractions, Unicode scripts, and formatted labels cleanly", () => {
+    expect(countWords("Don't stop counting 1,624 words")).toBe(5);
+    expect(countWords("Купить краску для дома")).toBe(4);
+    expect(countWords("שלום עולם")).toBe(2);
+    expect(formatWordCount(0)).toBe("0 words");
+    expect(formatWordCount(1)).toBe("1 word");
+    expect(formatWordCount(1624)).toBe("1,624 words");
+    expect(formatSelectedWordCount(42, 1624)).toBe("42 of 1,624 words");
   });
 });

@@ -104,7 +104,7 @@ describe("the search window", () => {
 
     await openSearch();
     type("blue");
-    const found = await group("Items and pages");
+    const found = await group("Items, pages and habits");
     await within(found).findByText("Blueprint");
     const options = within(found).getAllByRole("option");
     const read = (option: HTMLElement) => option.textContent?.trim().replaceAll(/\s+/g, " ");
@@ -176,7 +176,7 @@ describe("the search window", () => {
     };
     type("change"); // Undo the last change
     press("Enter");
-    await screen.findByText("No items or pages with these words.");
+    await screen.findByText("No items, pages or habits with these words.");
     expect(await listItems()).toEqual([]);
     field();
   });
@@ -220,7 +220,7 @@ describe("the search window", () => {
     type("is:done");
     await found("Paint the door");
     type("is:done in:none");
-    await screen.findByText("There are no items or pages like that.");
+    await screen.findByText("There are no items, pages or habits like that.");
   });
 
   it('searches a Space called "Personal" with in:personal, and unspaced items with in:none', async () => {
@@ -308,7 +308,9 @@ describe("the search window", () => {
     const { id } = await addItem("Paint the fence", { spaceId: website });
     await api.updateItem(id, { waitingOn: "agent" });
     rememberOpened((await api.listPages()).pages[0]?.id ?? "");
-    for (const module of ["pages", "agents", "today", "intake"] as const) await switchOff(module);
+    for (const module of ["pages", "habits", "agents", "today", "intake"] as const) {
+      await switchOff(module);
+    }
 
     await openFrame("/views");
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
@@ -324,6 +326,7 @@ describe("the search window", () => {
     // These are only words now
     await screen.findByText("No items with these words.");
     expect(screen.queryByRole("radio", { name: "Pages" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Habits" })).toBeNull();
     type("paint");
     await screen.findByRole("option", { name: /^Paint the fence/ });
     expect(names(await group("Items"))).toEqual(["Paint the fence"]);
@@ -341,7 +344,7 @@ describe("the search window", () => {
     const { where } = await openSearch();
     expect(screen.queryByRole("option", { name: /^New page/ })).toBeNull();
     type("journal");
-    await screen.findByText("No items or pages with these words.");
+    await screen.findByText("No items, pages or habits with these words.");
     type("paint colors");
     press("Enter");
     await isClosed();
@@ -624,16 +627,44 @@ describe("doing something from the search", () => {
 
     await openSearch();
     type("#phone");
-    const allFound = await group("Items and pages");
+    const allFound = await group("Items, pages and habits");
     await within(allFound).findByText("Call baker");
     expect(names(allFound).sort()).toEqual(["Call baker", "Call plumber", "Call roofer"]);
 
     type("in:home #phone");
     await waitFor(() =>
-      expect(names(screen.getByRole("group", { name: "Items and pages" })).sort()).toEqual([
+      expect(names(screen.getByRole("group", { name: "Items, pages and habits" })).sort()).toEqual([
         "Call plumber",
         "Call roofer",
       ]),
     );
+  });
+
+  it("finds habits by name and daily note, filters by Habits, and opens the habit at that exact day (#126)", async () => {
+    const { habit: run } = await api.createHabit({
+      title: "Morning run",
+      targetPerWeek: 3,
+      dailyTarget: 5,
+      unit: "km",
+    });
+    await api.logHabit({
+      habitId: run.id,
+      dateKey: "2026-10-14",
+      completed: true,
+      value: 5,
+      note: "Foggy canal path",
+    });
+
+    const { where } = await openSearch();
+    type("foggy");
+    const found = await group("Items, pages and habits");
+    await within(found).findByText("Morning run");
+    expect(within(found).getByText(/Oct 14:/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Habits" }));
+    await group("Habits");
+    press("Enter");
+    await isClosed();
+    expect(where()).toBe(`/habits?habit=${run.id}&habitDate=2026-10-14`);
   });
 });

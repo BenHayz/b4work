@@ -1,5 +1,7 @@
 import { formatDuration } from "@b4work/contracts/date";
+import { shortAddress } from "@b4work/contracts/itemLinks";
 import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { Link2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { dayInWords, useTodayDateKey } from "../lib/date.ts";
 import type { ParsedQuickCapture } from "../lib/quickParse.ts";
@@ -30,6 +32,9 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
       content: `Scheduled: ${dayInWords(parsed.scheduledFor, todayKey)}`,
     });
   }
+  if (parsed.startTime) {
+    details.push({ key: `time:${parsed.startTime}`, content: `At ${parsed.startTime}` });
+  }
   if (parsed.daySlot) {
     details.push({ key: `slot:${parsed.daySlot}`, content: `In the ${parsed.daySlot}` });
   }
@@ -46,7 +51,9 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
     });
   }
   if (parsed.repeatRule) {
-    const label = formatRepeatRuleLabel(parsed.repeatRule);
+    const label = formatRepeatRuleLabel(parsed.repeatRule, {
+      refYear: Number(todayKey.slice(0, 4)),
+    });
     details.push({ key: `repeat:${label}`, content: `Repeat: ${label}` });
   }
   if (parsed.waitingOn) {
@@ -69,6 +76,17 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
         <>
           #<Bidi className="b4-bidi">{name}</Bidi>
         </>
+      ),
+    });
+  }
+  for (const link of parsed.links) {
+    details.push({
+      key: `link:${link.url}`,
+      content: (
+        <span className="inline-flex items-center gap-1" title={link.url}>
+          <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <Bidi className="b4-bidi">{shortAddress(link.url)}</Bidi>
+        </span>
       ),
     });
   }

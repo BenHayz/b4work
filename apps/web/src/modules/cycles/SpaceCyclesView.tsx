@@ -1,4 +1,5 @@
 import type { Cycle, CycleStatus, CycleWithProgress } from "@b4work/contracts";
+import { describeRecentCyclePace } from "@b4work/contracts/cycles";
 import { shiftDateKey } from "@b4work/contracts/date";
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
@@ -44,6 +45,13 @@ export default function SpaceCyclesView(props: SpaceViewProps) {
   const entries = data?.cycles ?? [];
   const having = (status: CycleStatus) => entries.filter(({ cycle }) => cycle.status === status);
   const finished = having("completed");
+  const recentPace = describeRecentCyclePace(
+    finished.map(({ cycle, totalItems, completedItems }) => ({
+      status: cycle.status,
+      totalItems,
+      completedItems,
+    })),
+  );
 
   // The one that runs now, until someone opens another one or closes it
   const [picked, setPicked] = useState<string | null | undefined>(wantedId);
@@ -106,9 +114,12 @@ export default function SpaceCyclesView(props: SpaceViewProps) {
   return (
     <div className="space-y-6 has-data-bulk-bar:pb-28">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-ink-secondary">
-          A cycle is a stretch of time to finish something in, such as the next two weeks.
-        </p>
+        <div className="space-y-1">
+          <p className="text-sm text-ink-secondary">
+            A cycle is a stretch of time to finish something in, such as the next two weeks.
+          </p>
+          {recentPace && <p className="text-xs text-ink-muted">{recentPace}</p>}
+        </div>
         <button
           type="button"
           disabled={!data}
@@ -173,6 +184,7 @@ export default function SpaceCyclesView(props: SpaceViewProps) {
         <CycleDialog
           spaceId={spaceId}
           {...form}
+          paceHint={!form.id ? recentPace : null}
           onSaved={setPicked}
           onClose={() => setForm(null)}
         />
@@ -181,6 +193,7 @@ export default function SpaceCyclesView(props: SpaceViewProps) {
         <FinishCycleDialog
           cycle={finishing.cycle}
           openItems={finishing.totalItems - finishing.completedItems}
+          paceHint={recentPace}
           onFinished={setPicked}
           onClose={() => setFinishing(null)}
         />

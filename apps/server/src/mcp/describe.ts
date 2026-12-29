@@ -1,10 +1,14 @@
 import {
+  ASK_FIRST_SPACE_ACCESS_MESSAGE,
+  agentAccessLevel,
   agentName,
   cleanLine,
   cleanText,
   extractItemMentions,
   type FieldChange,
   formatItemMention,
+  formatRepeatRuleDescription,
+  formatScheduledWithTime,
   getLocalTime,
   type Item,
   type ItemBacklink,
@@ -13,6 +17,7 @@ import {
   type LinkedPageSummary,
   type RepeatRule,
   readItemLinks,
+  readItemStartTime,
   readOpenQuestions,
   readSpaceAgentInstructions,
   rewriteItemMentions,
@@ -167,11 +172,18 @@ export const WAITING_ON = {
   date: "later",
 } as const satisfies Record<WaitingOn, string>;
 
-function describeRepeatRule({ frequency, interval, from }: RepeatRule) {
+function describeRepeatRule(rule: RepeatRule) {
   return {
-    frequency,
-    interval: interval === 1 ? undefined : interval,
-    from: from === "scheduled" ? undefined : from,
+    inWords: formatRepeatRuleDescription(rule),
+    frequency: rule.frequency,
+    interval: rule.interval === 1 ? undefined : rule.interval,
+    from: rule.from === "scheduled" ? undefined : rule.from,
+    weekdays: rule.weekdays,
+    monthWeekday: rule.monthWeekday,
+    monthLastDay: rule.monthLastDay || undefined,
+    until: rule.until,
+    count: rule.count,
+    breaks: rule.breaks,
   };
 }
 
@@ -223,6 +235,7 @@ export function describeItem(
 ) {
   const subtasks = counts.subtaskCounts?.[item.id];
   const openQuestions = readOpenQuestions(item);
+  const startTime = readItemStartTime(item.meta);
   return {
     id: shortId(item.id),
     title: cleanLine(item.title),
@@ -249,7 +262,8 @@ export function describeItem(
           }))
         : undefined,
     agentRef: cleanOptionalLine(item.agentRef),
-    scheduledFor: item.scheduledFor,
+    scheduledFor: formatScheduledWithTime(item.scheduledFor, startTime),
+    ...(startTime && !item.scheduledFor ? { startTime } : {}),
     daySlot: item.daySlot,
     dueOn: item.dueAt?.slice(0, 10),
     estimatedMinutes: item.estimatedMinutes,
@@ -275,6 +289,7 @@ export interface ItemDetail {
   parent: Item | null;
   subtasks: Item[];
   blockedBy: Item[];
+  hiddenOpenBlockers?: number;
   blocking: Item[];
   /** The newest ones, the last one last. */
   comments: ItemComment[];
@@ -322,6 +337,12 @@ export function describeItemDetail(
       return rest;
     }),
     blockedBy: detail.blockedBy.map(describeRelated),
+    blockedByHiddenItems:
+      detail.hiddenOpenBlockers && detail.hiddenOpenBlockers > 0
+        ? detail.hiddenOpenBlockers === 1
+          ? "Blocked by an item that agents can't see"
+          : `Blocked by ${detail.hiddenOpenBlockers} items that agents can't see`
+        : undefined,
     blocking: detail.blocking.map(describeRelated),
     pages: detail.linkedPages.map(({ id, title }) => ({
       id: shortId(id),
@@ -395,9 +416,14 @@ export function describeHistory(entries: readonly ItemTimelineEntry[]) {
 /** What an agent has to know about a Space to work in it. */
 export function describeSpace(entry: SpaceWithMeta, names: Names) {
   const { space, statuses } = entry;
+  const agentsMod = entry.modules.find((mod) => mod.manifest.id === "agents");
+  const access = agentAccessLevel(agentsMod);
   return {
     name: cleanOptionalLine(names.spaceName(space.id)),
     description: cleanText(space.description),
+    archived: space.archivedAt !== null || undefined,
+    archivedAt: toLocalTime(space.archivedAt),
+    access: access === "ask" ? ASK_FIRST_SPACE_ACCESS_MESSAGE : undefined,
     instructions: isOn(entry, "agents") ? readSpaceAgentInstructions(space.settings) : null,
     openItems: entry.itemCount,
     statuses: statuses.map(({ name }) => cleanLine(name)),

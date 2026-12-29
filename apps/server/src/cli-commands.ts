@@ -63,6 +63,7 @@ import {
   type ReplyToItemResult,
   type RestoreTrashResult,
   readItemLinks,
+  readItemStartTime,
   readOpenQuestions,
   readSuggestedAnswers,
   type SearchEntityFilter,
@@ -71,6 +72,7 @@ import {
   type SearchWaitingFilter,
   type SpaceWithMeta,
   type StatusGroup,
+  shortAddress,
   type T3Delivery,
   type TodaySummary,
   type TrashEntityType,
@@ -89,6 +91,7 @@ import {
   type FilesHealthReport,
   formatModuleDisabledMessage,
   getFilesDir,
+  inspectBackupKeyFilePermissions,
   inspectFilesHealth,
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
@@ -98,6 +101,7 @@ import {
   listPartialBackupFiles,
   parseBackupOffsiteConfig,
   readBackupStatus,
+  verifySqliteBackup,
 } from "@b4work/core";
 import {
   type CliConnectionArgs,
@@ -402,10 +406,16 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
     for (const it of summary.scheduledItems) {
       const mark = it.completedAt ? "x" : " ";
       const estTag = it.estimatedMinutes !== null ? ` [~${it.estimatedMinutes}m]` : "";
-      const slotTag = it.daySlot ? ` [${it.daySlot}]` : "";
+      const startTime = readItemStartTime(it.meta);
+      const timeTag =
+        startTime && !it.title.includes(startTime)
+          ? ` [${startTime}]`
+          : it.daySlot
+            ? ` [${it.daySlot}]`
+            : "";
       const waitTag = it.waitingOn ? ` [${formatWaitingLabel(it.waitingOn)}]` : "";
       lines.push(
-        `  - [${mark}] [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${estTag}${slotTag}${waitTag}`,
+        `  - [${mark}] [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${estTag}${timeTag}${waitTag}`,
       );
     }
     pushMore(summary.scheduledItems.length, summary.scheduledTotal);
@@ -506,7 +516,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
   const todayKey = args.todayKeyOverride ?? getLocalDateKey(new Date());
 
   const runWithSpaces = async (
-    spaces: Array<{ id: string; slug: string; name: string }>,
+    spaces: Array<{ id: string; slug: string; name: string; archivedAt: string | null }>,
     labels: Array<{ id: string; name: string; spaceId: string | null }>,
     allowAgent: boolean,
     createFn: (payload: {
@@ -515,14 +525,18 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       spaceId: string | null;
       labelIds?: string[];
       scheduledFor: string | null;
+      startTime?: string | null;
       dueAt?: string | null;
       estimatedMinutes?: number | null;
       daySlot?: "morning" | "afternoon" | "evening" | null;
       repeatRule?: RepeatRule | null;
       priority: ItemPriority;
       waitingOn: "me" | "agent" | "other" | "date" | null;
+      waitingNote?: string | null;
+      meta?: Record<string, unknown>;
     }) => Promise<Item>,
   ): Promise<number> => {
+    const activeSpaces = spaces.filter((s) => s.archivedAt === null);
     let explicitSpace: { id: string; slug: string; name: string } | null = null;
     let explicitNoSpace = false;
     if (args.spaceFlag !== undefined) {
@@ -535,11 +549,15 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
           s.id === trimmedFlag,
       );
       if (matched) {
+        if (matched.archivedAt !== null) {
+          io.stderr(`The Space "${matched.name}" is archived. Unarchive it first.\n`);
+          return 1;
+        }
         explicitSpace = matched;
       } else if (needle === "none") {
         explicitNoSpace = true;
       } else {
-        io.stderr(`${formatSpaceNotFound(args.spaceFlag, spaces, { allowNone: true })}\n`);
+        io.stderr(`${formatSpaceNotFound(args.spaceFlag, activeSpaces, { allowNone: true })}\n`);
         return 1;
       }
     }
@@ -550,7 +568,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
         ? labels.filter((l) => l.spaceId === null || l.spaceId === explicitSpace.id)
         : labels;
 
-    const parsed = parseQuickCapture(rawText, todayKey, spaces, scopedLabels, {
+    const parsed = parseQuickCapture(rawText, todayKey, activeSpaces, scopedLabels, {
       allowAgent,
       defaultSpaceId: explicitSpace?.id ?? null,
     });
@@ -572,6 +590,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       .filter((n): n is string => Boolean(n));
 
     const scheduledFor = args.todayFlag ? todayKey : (parsed.scheduledFor ?? null);
+    const startTime = parsed.startTime ?? null;
     const dueAt = parsed.dueAt ?? null;
     const estimatedMinutes = parsed.estimatedMinutes ?? null;
     const daySlot = parsed.daySlot ?? null;
@@ -579,6 +598,17 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const priority: ItemPriority = explicitPriority ?? parsed.priority ?? "none";
     const waitingOn = parsed.waitingOn ?? null;
     const waitingNote = parsed.waitingNote ?? null;
+    const meta =
+      parsed.links.length > 0
+        ? {
+            links: parsed.links.map((link) => ({
+              id: randomUUID().slice(0, 12),
+              url: link.url,
+              title: link.title,
+              kind: link.kind,
+            })),
+          }
+        : undefined;
     const type: "task" | "intake" = spaceId || scheduledFor ? "task" : "intake";
 
     const payload = {
@@ -587,6 +617,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       spaceId,
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
+      ...(startTime ? { startTime } : {}),
       ...(dueAt ? { dueAt } : {}),
       ...(estimatedMinutes !== null ? { estimatedMinutes } : {}),
       ...(daySlot ? { daySlot } : {}),
@@ -594,6 +625,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       priority,
       waitingOn,
       ...(waitingNote ? { waitingNote } : {}),
+      ...(meta ? { meta } : {}),
     };
     const checked = CreateItemInputSchema.safeParse(payload);
     if (!checked.success) {
@@ -608,6 +640,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       spaceId,
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
+      ...(startTime ? { startTime } : {}),
       ...(dueAt ? { dueAt } : {}),
       ...(estimatedMinutes !== null ? { estimatedMinutes } : {}),
       ...(daySlot ? { daySlot } : {}),
@@ -615,6 +648,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       priority,
       waitingOn,
       ...(waitingNote ? { waitingNote } : {}),
+      ...(meta ? { meta } : {}),
     });
 
     if (args.json) {
@@ -624,8 +658,13 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
 
     const dest = spaceName ?? (type === "intake" ? "Intake" : "No Space");
     const extras: string[] = [dest];
+    const savedStartTime = readItemStartTime(item.meta);
     for (const ln of labelNames) extras.push(`#${ln}`);
-    if (item.scheduledFor) extras.push(item.scheduledFor);
+    if (item.scheduledFor) {
+      extras.push(savedStartTime ? `${item.scheduledFor} ${savedStartTime}` : item.scheduledFor);
+    } else if (savedStartTime) {
+      extras.push(`at ${savedStartTime}`);
+    }
     if (item.dueAt) extras.push(`due:${item.dueAt.slice(0, 10)}`);
     if (item.estimatedMinutes !== null) extras.push(`~${item.estimatedMinutes}m`);
     if (item.daySlot) extras.push(`@${item.daySlot}`);
@@ -637,6 +676,9 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
           ? `waiting for ${item.waitingNote}`
           : `@${item.waitingOn}`,
       );
+    }
+    for (const link of readItemLinks(item.meta)) {
+      extras.push(shortAddress(link.url));
     }
     io.stdout(`Added [${item.id.slice(0, 6)}] "${item.title}" [${extras.join(" · ")}]\n`);
     for (const warning of parsed.warnings) {
@@ -661,6 +703,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
         id: s.space.id,
         slug: s.space.slug,
         name: s.space.name,
+        archivedAt: s.space.archivedAt,
       }));
       const allowAgent = conn.nonDisabledModules
         ? conn.nonDisabledModules.includes("agents")
@@ -681,7 +724,9 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
   const core = openCoreForCli(conn.dbPath, io);
   if (!core) return 1;
   try {
-    const spaces = core.listSpaces().map((s) => ({ id: s.id, slug: s.slug, name: s.name }));
+    const spaces = core
+      .listSpaces()
+      .map((s) => ({ id: s.id, slug: s.slug, name: s.name, archivedAt: s.archivedAt }));
     const labels = core.listLabels().map((l) => ({ id: l.id, name: l.name, spaceId: l.spaceId }));
     const allowAgent = core.isModuleEnabled("agents");
     return await runWithSpaces(spaces, labels, allowAgent, async (payload) =>
@@ -873,8 +918,13 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
   let explicitEntityType: SearchEntityFilter | undefined;
   if (args.entityType !== undefined) {
     const lowerType = args.entityType.trim().toLowerCase();
-    if (lowerType !== "all" && lowerType !== "item" && lowerType !== "page") {
-      io.stderr(`Invalid --type "${args.entityType}". Expected: item or page.\n`);
+    if (
+      lowerType !== "all" &&
+      lowerType !== "item" &&
+      lowerType !== "page" &&
+      lowerType !== "habit"
+    ) {
+      io.stderr(`Invalid --type "${args.entityType}". Expected: item, page, or habit.\n`);
       return 1;
     }
     explicitEntityType = lowerType;
@@ -919,7 +969,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
 
   if (!rawQuery && !hasCliFilter) {
     io.stderr(
-      'Usage: b4work search ["<query>"] [--space <name|none>] [--type item|page] [--open|--done] [--priority urgent|high|medium|low|none] [--waiting me|agent|other|date|any|none] [--limit N] [--json]\n',
+      'Usage: b4work search ["<query>"] [--space <name|none>] [--type item|page|habit] [--open|--done] [--priority urgent|high|medium|low|none] [--waiting me|agent|other|date|any|none] [--limit N] [--json]\n',
     );
     return 1;
   }
@@ -983,6 +1033,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
     labels: ReadonlyArray<{ id: string; name: string; spaceId: string | null }>,
     allowAgent: boolean,
     allowPages: boolean,
+    allowHabits: boolean,
   ): boolean => {
     for (const s of spaces) spaceNameById.set(s.id, s.name);
     for (const l of labels) labelNameById.set(l.id, l.name);
@@ -999,6 +1050,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
     const parsed = parseSearchQuery(rawQuery, spaces, scopedLabels, {
       allowAgent,
       allowPages,
+      allowHabits,
     });
 
     textQuery = parsed.textQuery;
@@ -1042,8 +1094,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         ? conn.nonDisabledModules.includes("agents")
         : true;
       const allowPages = conn.nonDisabledModules ? conn.nonDisabledModules.includes("pages") : true;
+      const allowHabits = conn.nonDisabledModules
+        ? conn.nonDisabledModules.includes("habits")
+        : true;
 
-      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages)) {
+      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages, allowHabits)) {
         return 1;
       }
 
@@ -1091,8 +1146,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
       const allowPages =
         (effectiveMods.find((m) => m.manifest.id === "pages")?.globalMode ?? "disabled") !==
         "disabled";
+      const allowHabits =
+        (effectiveMods.find((m) => m.manifest.id === "habits")?.globalMode ?? "disabled") !==
+        "disabled";
 
-      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages)) {
+      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages, allowHabits)) {
         return 1;
       }
 
@@ -1166,8 +1224,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         ? `"${textQuery}"`
         : `[${activeFilterTags.join(" · ")}]`;
 
-  const fmtSpace = (spaceId: string | null) =>
-    spaceId ? ` (${spaceNameById.get(spaceId) ?? spaceId.slice(0, 8)})` : "";
+  const fmtSpace = (spaceId: string | null, spaceArchived?: boolean) => {
+    if (!spaceId) return "";
+    const name = spaceNameById.get(spaceId) ?? spaceId.slice(0, 8);
+    return spaceArchived ? ` (${name}, archived)` : ` (${name})`;
+  };
   const lines: string[] = [];
   lines.push(`B4Work Search — ${headerScope} (${countOf(results.length, "result")})`);
   if (results.length === 0) {
@@ -1180,13 +1241,24 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         const waitTag = r.waitingOn ? ` [${formatWaitingLabel(r.waitingOn)}]` : "";
         const titleWithParent = r.parentTitle ? `${r.title} · ${r.parentTitle}` : r.title;
         lines.push(
-          `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${titleWithParent}${fmtSpace(r.spaceId)}${waitTag}`,
+          `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${titleWithParent}${fmtSpace(r.spaceId, r.spaceArchived)}${waitTag}`,
         );
+      } else if (r.entityType === "habit") {
+        const archTag = r.archived ? " [archived]" : "";
+        lines.push(`  - [${r.id.slice(0, 6)}] [habit] ${r.title}${fmtSpace(r.spaceId)}${archTag}`);
       } else {
-        lines.push(`  - [${r.id.slice(0, 6)}] [page] ${r.title}${fmtSpace(r.spaceId)}`);
+        lines.push(
+          `  - [${r.id.slice(0, 6)}] [page] ${r.title}${fmtSpace(r.spaceId, r.spaceArchived)}`,
+        );
       }
       if (r.snippet) {
-        lines.push(`      ${r.matchSource === "comment" ? "In a comment: " : ""}${r.snippet}`);
+        const prefix =
+          r.matchSource === "comment"
+            ? "In a comment: "
+            : r.matchSource === "habit_note" && r.dateKey
+              ? `${formatHumanDateKey(r.dateKey)}: `
+              : "";
+        lines.push(`      ${prefix}${r.snippet}`);
       }
     }
   }
@@ -1383,6 +1455,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
   let updatedItem: Item;
   let changed = true;
   let nextOccurrence: { id: string; scheduledFor: string | null; dueAt: string | null } | undefined;
+  let lastOccurrence = false;
 
   if (conn.mode === "http") {
     try {
@@ -1421,6 +1494,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         const res = await httpJson<{
           item: Item;
           nextOccurrence?: { id: string; scheduledFor: string | null; dueAt: string | null };
+          lastOccurrence?: boolean;
         }>(conn, `/api/items/${encodeURIComponent(target.id)}`, {
           method: "PATCH",
           body: JSON.stringify({
@@ -1431,6 +1505,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         });
         updatedItem = res.item;
         nextOccurrence = res.nextOccurrence;
+        lastOccurrence = Boolean(res.lastOccurrence);
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1480,6 +1555,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
           { actor: { type: "user", id: "cli" }, itemEffects },
         );
         nextOccurrence = itemEffects.nextOccurrence;
+        lastOccurrence = Boolean(itemEffects.lastOccurrence);
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1496,6 +1572,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
       source: conn.mode,
       item: updatedItem,
       ...(nextOccurrence ? { nextOccurrence } : {}),
+      ...(lastOccurrence ? { lastOccurrence: true } : {}),
     });
     return 0;
   }
@@ -1511,6 +1588,12 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
     const when = nextDay ? `for ${formatHumanDateKey(nextDay)}` : "ready";
     io.stdout(
       `Completed [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}". Next one is ${when} [${nextOccurrence.id.slice(0, 6)}].\n`,
+    );
+    return 0;
+  }
+  if (!reopen && lastOccurrence) {
+    io.stdout(
+      `Completed [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}". That was the last time.\n`,
     );
     return 0;
   }
@@ -2409,6 +2492,86 @@ export function inspectWorkspaceHealth(
         });
       }
     }
+
+    if (offsiteConfig.encrypt) {
+      const keyCheck = inspectBackupKeyFilePermissions(absDb);
+      if (!keyCheck.exists) {
+        checks.push({
+          id: "backup_offsite_encryption",
+          label: "Encrypted backup copies",
+          status: "fail",
+          detail: "Backup encryption is on, but the encryption key (backup.key) is missing",
+          remediation: "Open Settings → Backups to set your password again or turn encryption off",
+        });
+      } else if (!keyCheck.valid) {
+        checks.push({
+          id: "backup_offsite_encryption",
+          label: "Encrypted backup copies",
+          status: "fail",
+          detail: keyCheck.error ?? "The backup encryption key (backup.key) is unreadable",
+          remediation: "Open Settings → Backups to set your password again or turn encryption off",
+        });
+      } else if (keyCheck.tooPermissive) {
+        const modeStr = keyCheck.mode !== null ? keyCheck.mode.toString(8).padStart(4, "0") : "";
+        checks.push({
+          id: "backup_offsite_encryption",
+          label: "Encrypted backup copies",
+          status: "warn",
+          detail: `backup.key has permissions ${modeStr} (expected 0600)`,
+          remediation: keyCheck.path ? `Run chmod 600 ${keyCheck.path}` : undefined,
+        });
+      } else if (health?.accessible) {
+        const offsiteBackups = listBackups(absDb, offsiteConfig.dir, {
+          includeSubfolders: true,
+          source: "offsite",
+        }).filter((b) => b.encrypted && !isDamagedBackupFilename(b.filename));
+        const preferredComputer = offsiteConfig.computerName ?? null;
+        const latestEncrypted =
+          (preferredComputer
+            ? offsiteBackups.find((b) => b.computerName === preferredComputer)
+            : undefined) ?? offsiteBackups[0];
+
+        if (!latestEncrypted) {
+          checks.push({
+            id: "backup_offsite_encryption",
+            label: "Encrypted backup copies",
+            status: "ok",
+            detail: "Encryption is on (no encrypted copies in the folder yet)",
+          });
+        } else {
+          const latestPath = latestEncrypted.computerName
+            ? join(offsiteConfig.dir, latestEncrypted.computerName, latestEncrypted.filename)
+            : join(offsiteConfig.dir, latestEncrypted.filename);
+          const report = verifySqliteBackup(latestPath, { dbPath: absDb });
+          if (report.ok) {
+            checks.push({
+              id: "backup_offsite_encryption",
+              label: "Encrypted backup copies",
+              status: "ok",
+              detail: `Encryption is on; latest copy (${latestEncrypted.filename}) verified`,
+            });
+          } else if (report.passwordRequired) {
+            checks.push({
+              id: "backup_offsite_encryption",
+              label: "Encrypted backup copies",
+              status: "warn",
+              detail: `Latest encrypted copy (${latestEncrypted.filename}) uses a different password than this computer's key`,
+              remediation:
+                "Open Settings → Backups to check your backup password or run `b4work backup verify` with your password",
+            });
+          } else {
+            checks.push({
+              id: "backup_offsite_encryption",
+              label: "Encrypted backup copies",
+              status: "fail",
+              detail: `Latest encrypted copy (${latestEncrypted.filename}) failed verification: ${report.errors.join("; ")}`,
+              remediation:
+                "Open Settings → Backups and copy a fresh backup, or check the backup folder",
+            });
+          }
+        }
+      }
+    }
   }
 
   const ok = !checks.some((c) => c.status === "fail");
@@ -2962,7 +3125,8 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     const isBulkCommand =
       res.proposal.commandId === "items.bulk_update" ||
       res.proposal.commandId === "today.welcome_back_clear" ||
-      res.proposal.commandId === "board.reorder_items";
+      res.proposal.commandId === "board.reorder_items" ||
+      res.proposal.commandId === "items.reorder_subtasks";
     const resultObj =
       res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
     const bulkTotal =
@@ -3482,11 +3646,17 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
     ].filter(Boolean);
     lines.push(`  ${parts.join(" · ")}`);
   }
+  const startTime = readItemStartTime(item.meta);
   if (item.priority !== "none") lines.push(`  Priority:  ${item.priority}`);
-  if (item.scheduledFor) lines.push(`  Scheduled: ${formatHumanDateKey(item.scheduledFor)}`);
+  if (item.scheduledFor) {
+    lines.push(
+      `  Scheduled: ${formatHumanDateKey(item.scheduledFor)}${startTime ? ` at ${startTime}` : ""}`,
+    );
+  }
   if (item.dueAt) lines.push(`  Due:       ${formatHumanDateKey(item.dueAt.slice(0, 10))}`);
   if (item.estimatedMinutes !== null) lines.push(`  Estimate:  ~${item.estimatedMinutes}m`);
   if (item.daySlot) lines.push(`  Time:      ${item.daySlot}`);
+  else if (startTime && !item.scheduledFor) lines.push(`  Time:      ${startTime}`);
   if (item.waitingOn) {
     const waitingLabel = formatWaitingLabel(item.waitingOn);
     const openQuestions = readOpenQuestions(item);

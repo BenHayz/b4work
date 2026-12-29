@@ -109,7 +109,13 @@ export function completeOnboarding(
 
 export function getBootstrap(
   ctx: CoreContext,
-  options: { dateKey?: string; activeCommands?: CommandDescriptor[]; backupHomeDir?: string } = {},
+  options: {
+    dateKey?: string;
+    activeCommands?: CommandDescriptor[];
+    backupHomeDir?: string;
+    /** Set false in HTTP `/api/bootstrap` so opening the app never blocks on off-site folder I/O. */
+    checkOffsiteFilesystem?: boolean;
+  } = {},
 ): BootstrapPayload {
   const todayDateKey = options.dateKey ?? ctx.todayDateKey();
   const spacesWithMeta = listSpacesWithMeta(ctx);
@@ -131,7 +137,7 @@ export function getBootstrap(
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))`,
     )
     .get(todayDateKey, todayDateKey, todayDateKey, todayDateKey) as {
@@ -214,7 +220,9 @@ export function getBootstrap(
       Number.isNaN(syncedAtMs) ||
       now.getTime() - syncedAtMs >= OFFSITE_FAILURE_ALERT_MS;
     const checkFilesystem =
-      ctx.conn.dbPath !== ":memory:" && (offsiteConfig.lastError !== null || staleSync);
+      options.checkOffsiteFilesystem !== false &&
+      ctx.conn.dbPath !== ":memory:" &&
+      (offsiteConfig.lastError !== null || staleSync);
     const localBackupNames = checkFilesystem
       ? listBackups(ctx.conn.dbPath)
           .filter((entry) => !entry.invalidReason && !isDamagedBackupFilename(entry.filename))

@@ -7,13 +7,15 @@ import type {
   SubtaskCount,
   WaitingOn,
 } from "@b4work/contracts";
+import { itemCycleCount, ordinal } from "@b4work/contracts/cycles";
 import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
 import { statusKind, subtaskStatusGroup, subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize } from "@b4work/contracts/words";
-import { Calendar, ListChecks, Lock, type LucideIcon, Repeat } from "lucide-react";
+import { Calendar, ListChecks, Lock, type LucideIcon, RefreshCw, Repeat } from "lucide-react";
 import type { ReactNode } from "react";
 import { dayInWords, formatHumanDateKey } from "../lib/date.ts";
 import { formatNumberDisplay } from "../lib/numbers.ts";
+import { startTimeOf } from "../lib/timeOfDay.ts";
 import { Bidi } from "./BidiText.tsx";
 import { DueBadge } from "./DueBadge.tsx";
 import { LabelPill } from "./LabelPill.tsx";
@@ -174,6 +176,10 @@ export function ItemBadges(props: {
   space?: Pick<Space, "name" | "color">;
   /** For a list that shows no other sign of it. */
   status?: Pick<Status, "name" | "color"> & { group?: Status["group"] };
+  /** The cycle this item belongs to, if any. */
+  cycleName?: string;
+  /** Hide the cycle name badge (e.g. inside a cycle's own list or when grouped by Cycle). */
+  hideCycle?: boolean;
   /** For a list of one day. */
   hideDay?: boolean;
   /** For a list that only has items in Later. */
@@ -201,7 +207,10 @@ export function ItemBadges(props: {
         }
       : props.status;
   const day = !props.hideDay && item.scheduledFor && dayInWords(item.scheduledFor, todayKey);
+  const rawStartTime = !props.hideDay ? startTimeOf(item) : null;
+  const visibleStartTime = rawStartTime && !item.title.includes(rawStartTime) ? rawStartTime : null;
   const labels = item.labelIds.flatMap((id) => props.labelById.get(id) ?? []);
+  const cycleCount = itemCycleCount(item);
   return (
     <>
       {(
@@ -239,6 +248,16 @@ export function ItemBadges(props: {
           hideNote={props.hideWaitingNote}
         />
       )}
+      {!props.hideCycle && props.cycleName && (
+        <Badge icon={RefreshCw} maxWidth="max-w-[min(11rem,100%)]" title={props.cycleName}>
+          <Bidi className="b4-bidi">{props.cycleName}</Bidi>
+        </Badge>
+      )}
+      {!closed && cycleCount >= 3 && (
+        <Badge tone="amber" title={`This item has been in ${cycleCount} cycles`}>
+          In its {ordinal(cycleCount)} cycle
+        </Badge>
+      )}
       {labels.slice(0, 3).map((label) => (
         <LabelPill key={label.id} label={label} compact />
       ))}
@@ -252,10 +271,14 @@ export function ItemBadges(props: {
           {props.subtaskCount?.completed}/{props.subtaskCount?.total}
         </Badge>
       )}
-      {item.repeatRule && <Badge icon={Repeat}>{formatRepeatRuleLabel(item.repeatRule)}</Badge>}
+      {item.repeatRule && (
+        <Badge icon={Repeat}>
+          {formatRepeatRuleLabel(item.repeatRule, { refYear: Number(todayKey.slice(0, 4)) })}
+        </Badge>
+      )}
       {day && !closed && (
         <Badge icon={Calendar} title={item.waitingOn === "other" ? "Ask again on" : "Scheduled"}>
-          {capitalize(day)}
+          {visibleStartTime ? `${capitalize(day)}, ${visibleStartTime}` : capitalize(day)}
         </Badge>
       )}
       {!closed && <DueBadge dueAt={item.dueAt} todayKey={todayKey} />}

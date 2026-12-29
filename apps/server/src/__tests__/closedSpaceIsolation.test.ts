@@ -643,7 +643,27 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
   core.togglePin({ entityType: "page", id: personalPage.id });
   core.togglePin({ entityType: "smart_view", id: personalView.id });
 
-  // Proposals (pending, rejected, failed, multi-Space bulk, and moved-item)
+  const multiSpacePropFile = addFile(core, {
+    name: `${CANARY}-multi-prop.txt`,
+    content: Buffer.from(`secret ${CANARY} multi-space proposal file`),
+  });
+  const archivedClosed = core.createSpace({
+    name: "ArchivedClosed",
+    template: "project",
+    description: `Archived closed ${CANARY} space`,
+  }).space;
+  core.createItem({
+    spaceId: archivedClosed.id,
+    title: `Archived closed ${CANARY} item`,
+  });
+  core.createPage({
+    spaceId: archivedClosed.id,
+    title: `Archived closed ${CANARY} page`,
+    contentMd: `Archived closed ${CANARY} text`,
+  });
+  core.updateSpace(archivedClosed.id, { archivedAt: "2026-12-20T10:00:00.000Z" });
+
+  // Proposals (pending, rejected, failed, multi-Space bulk, multi-Space plan, and basedOn)
   const openProposal = core.createProposal({
     spaceId: open.id,
     kind: "action",
@@ -670,8 +690,20 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     spaceId: null,
     kind: "action",
     commandId: "items.bulk_update",
-    title: `Multi-space ${CANARY} bulk proposal`,
+    title: `Multi-space ${CANARY} bulk proposal ![mp](${multiSpacePropFile.address})`,
     payload: { ids: [openItem.id, closedItem.id], patch: { priority: "high" } },
+  });
+  const multiSpacePlanProposal = core.createProposal({
+    spaceId: null,
+    kind: "action",
+    commandId: "items.create_plan",
+    title: `Multi-space ${CANARY} plan proposal`,
+    payload: {
+      items: [
+        { key: "open-step", spaceId: open.id, title: "Open step" },
+        { key: "closed-step", spaceId: closed.id, title: `Closed ${CANARY} step` },
+      ],
+    },
   });
   const basedOnClosedProposal = core.createProposal({
     spaceId: open.id,
@@ -741,6 +773,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     localUploadPath,
     open,
     closed,
+    archivedClosed,
     openTodo,
     closedTodo,
     globalLabel,
@@ -801,12 +834,13 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     closedProposal,
     closedRejectedProposal,
     multiSpaceProposal,
+    multiSpacePlanProposal,
     basedOnClosedProposal,
     personalProposal,
     personalRejectedProposal,
     closedAgentBatchId,
     personalAgentBatchId,
-    files: { openFile, closedFile, personalFile, trashedFile, oldRevFile },
+    files: { openFile, closedFile, personalFile, trashedFile, oldRevFile, multiSpacePropFile },
   };
 }
 
@@ -846,11 +880,13 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       env.core.setModuleConfig("agents", { globalMode: "enabled" });
       env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
       env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
+      env.core.setModuleConfig("agents", { spaceId: env.archivedClosed.id, enabled: false });
       return;
     }
     env.core.setModuleConfig("agents", { globalMode: "per_space" });
     env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
     env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
+    env.core.setModuleConfig("agents", { spaceId: env.archivedClosed.id, enabled: false });
   }
 
   function buildReadProbes(): Record<
@@ -858,8 +894,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
     Array<{
       path: string;
       expectClosedRefusal?: boolean;
+      expectGenericClosedRefusal?: boolean;
+      expectHiddenIdRefusal?: boolean;
       expectNoSpaceRefusalInPerSpace?: boolean;
-      expectHidden404?: boolean;
+      expectFileRefusal?: boolean;
+      expectFileRefusalInPerSpace?: boolean;
     }>
   > {
     return {
@@ -875,9 +914,14 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       ],
       "GET /api/spaces": [
         { path: "/api/spaces" },
+        { path: "/api/spaces?archived=true" },
         { path: "/api/spaces?name=Closed", expectClosedRefusal: true },
         { path: `/api/spaces?name=${env.closed.slug}`, expectClosedRefusal: true },
-        { path: `/api/spaces?name=${env.closed.id.slice(0, 8)}`, expectClosedRefusal: true },
+        { path: `/api/spaces?name=${env.closed.id.slice(0, 8)}`, expectGenericClosedRefusal: true },
+        {
+          path: `/api/spaces?archived=true&name=${env.archivedClosed.id.slice(0, 8)}`,
+          expectGenericClosedRefusal: true,
+        },
       ],
       "GET /api/spaces/:id/overview": [
         { path: `/api/spaces/${env.open.id}/overview` },
@@ -903,9 +947,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: "/api/items?includeCompleted=true&includeArchived=true&includeCounts=true" },
         {
           path: `/api/items?idPrefix=${env.closedItem.id.slice(0, 8)}&includeCompleted=true&includeArchived=true`,
+          expectHiddenIdRefusal: true,
         },
         {
           path: `/api/items?idPrefix=${env.personalItem.id.slice(0, 8)}&includeCompleted=true&includeArchived=true`,
+          expectNoSpaceRefusalInPerSpace: true,
         },
         { path: `/api/items?titleContains=${CANARY}&includeCompleted=true&includeArchived=true` },
         {
@@ -952,7 +998,10 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       "GET /api/pages": [
         { path: "/api/pages?includeContent=true" },
         { path: `/api/pages?q=${CANARY}&includeContent=true` },
-        { path: `/api/pages?idPrefix=${env.closedPage.id.slice(0, 8)}&includeContent=true` },
+        {
+          path: `/api/pages?idPrefix=${env.closedPage.id.slice(0, 8)}&includeContent=true`,
+          expectHiddenIdRefusal: true,
+        },
         {
           path: `/api/pages?spaceId=${env.closed.id}&includeContent=true`,
           expectClosedRefusal: true,
@@ -1041,10 +1090,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       ],
       "GET /files/:id/:name": [
         { path: env.files.openFile.address },
-        { path: env.files.closedFile.address, expectClosedRefusal: true },
-        { path: env.files.trashedFile.address, expectHidden404: true },
-        { path: env.files.oldRevFile.address, expectHidden404: true },
-        { path: env.files.personalFile.address, expectNoSpaceRefusalInPerSpace: true },
+        { path: env.files.closedFile.address, expectFileRefusal: true },
+        { path: env.files.multiSpacePropFile.address, expectFileRefusal: true },
+        { path: env.files.trashedFile.address, expectFileRefusal: true },
+        { path: env.files.oldRevFile.address, expectFileRefusal: true },
+        { path: env.files.personalFile.address, expectFileRefusalInPerSpace: true },
       ],
     };
   }
@@ -1106,19 +1156,40 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               code: "MODULE_DISABLED",
               error: "Agents are switched off in Closed.",
             });
+          } else if (probe.expectGenericClosedRefusal) {
+            expect(res.status, `${mode} ${probe.path}`).toBe(403);
+            expect(JSON.parse(body), `${mode} ${probe.path}`).toMatchObject({
+              code: "MODULE_DISABLED",
+              error: "Agents are switched off in this Space.",
+            });
+          } else if (probe.expectHiddenIdRefusal) {
+            expect(res.status, `${mode} ${probe.path}`).toBe(403);
+            const parsedErr = JSON.parse(body) as { code?: string; error?: string };
+            expect(parsedErr.code, `${mode} ${probe.path}`).toBe("MODULE_DISABLED");
+            expect(parsedErr.error, `${mode} ${probe.path}`).toContain("Agents are switched off");
+            expect(body, `${mode} ${probe.path}`).not.toContain("Closed");
           } else if (probe.expectNoSpaceRefusalInPerSpace && mode === "per_space") {
             expect(res.status, `${mode} ${probe.path}`).toBe(403);
             expect(JSON.parse(body), `${mode} ${probe.path}`).toMatchObject({
               code: "MODULE_DISABLED",
               error: "Agents are only turned on in chosen Spaces, not outside of Spaces.",
             });
-          } else if (probe.expectHidden404) {
-            expect(res.status, `${mode} ${probe.path}`).toBe(404);
+          } else if (
+            probe.expectFileRefusal ||
+            (probe.expectFileRefusalInPerSpace && mode === "per_space")
+          ) {
+            expect(res.status, `${mode} ${probe.path}`).toBe(403);
+            expect(JSON.parse(body), `${mode} ${probe.path}`).toMatchObject({
+              code: "MODULE_DISABLED",
+              error: "Agents can't read this file.",
+            });
+            expect(body).not.toContain("Closed");
           } else {
             expect(res.status, `${mode} ${probe.path}`).toBe(200);
             // No closed Space ID or closed entity IDs leak in any 200 answer
             for (const hiddenId of [
               env.closed.id,
+              env.archivedClosed.id,
               env.closedItem.id,
               env.closedBlockedByOpen.id,
               env.closedPage.id,
@@ -1130,6 +1201,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               env.closedLabelView.id,
               env.closedProposal.id,
               env.multiSpaceProposal.id,
+              env.multiSpacePlanProposal.id,
               env.basedOnClosedProposal.id,
             ]) {
               expect(body, `${mode} ${probe.path} leaked ${hiddenId}`).not.toContain(hiddenId);
@@ -1191,7 +1263,9 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         `/api/batches/${env.closedAgentBatchId}/undo-preview`,
         "/api/focus?date=2026-12-24",
         `/api/habits/${env.closedHabit.id}/history`,
+        `/api/habits/${env.closedHabit.id}/notes`,
         `/api/spaces/${env.closed.id}/item-templates`,
+        `/api/spaces/${env.closed.id}/archive-done/preview?statusId=${env.closedTodo.id}&olderThan=all`,
         `/api/spaces/${env.closed.id}/fields/deleted`,
         `/api/spaces/${env.closed.id}/cycles`,
         `/api/spaces/${env.closed.id}/delete-info`,
@@ -1202,6 +1276,12 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         "/api/export?format=json",
         "/api/export?format=markdown",
         "/api/files/storage",
+        "/api/backups",
+        "/api/backups/offsite",
+        "/api/auth/settings",
+        "/api/reminders/settings",
+        "/api/settings/daily-capacity",
+        "/api/about",
         "/api/calendar.ics?summaryOnly=false",
         "/api/stream",
       ];
@@ -1252,6 +1332,77 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           commandId: "items.create",
           routeKey: "POST /api/commands/:commandId",
           body: { spaceId: env.closed.id, title: "Sneaky" },
+          expectedError: closedErr,
+        },
+        {
+          name: "items.create in ArchivedClosed (never reveals archived status)",
+          method: "POST",
+          path: "/api/commands/items.create",
+          commandId: "items.create",
+          routeKey: "POST /api/commands/:commandId",
+          body: { spaceId: env.archivedClosed.id, title: "Probe archived" },
+          expectedError:
+            mode === "disabled"
+              ? "Agents are switched off in B4Work."
+              : "Agents are switched off in ArchivedClosed.",
+        },
+        {
+          name: "items.create_plan touching Closed Space",
+          method: "POST",
+          path: "/api/commands/items.create_plan",
+          commandId: "items.create_plan",
+          routeKey: "POST /api/commands/:commandId",
+          body: {
+            items: [
+              { key: "open-1", spaceId: env.open.id, title: "Open step" },
+              { key: "closed-1", spaceId: env.closed.id, title: "Closed step" },
+            ],
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "items.create_plan Open item referencing Closed label",
+          method: "POST",
+          path: "/api/commands/items.create_plan",
+          commandId: "items.create_plan",
+          routeKey: "POST /api/commands/:commandId",
+          body: {
+            items: [
+              {
+                key: "open-1",
+                spaceId: env.open.id,
+                title: "Open step",
+                labelIds: [env.closedLabel.id],
+              },
+            ],
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "items.update targeted find/replace on Closed item",
+          method: "POST",
+          path: "/api/commands/items.update",
+          commandId: "items.update",
+          routeKey: "POST /api/commands/:commandId",
+          body: { id: env.closedItem.id, find: CANARY, replaceWith: "x" },
+          expectedError: closedErr,
+        },
+        {
+          name: "pages.update targeted find/replace on Closed page",
+          method: "POST",
+          path: "/api/commands/pages.update",
+          commandId: "pages.update",
+          routeKey: "POST /api/commands/:commandId",
+          body: { id: env.closedPage.id, find: CANARY, replaceWith: "x" },
+          expectedError: closedErr,
+        },
+        {
+          name: "habits.log on Closed habit",
+          method: "POST",
+          path: "/api/commands/habits.log",
+          commandId: "habits.log",
+          routeKey: "POST /api/commands/:commandId",
+          body: { habitId: env.closedHabit.id, dateKey: "2026-12-24", completed: true },
           expectedError: closedErr,
         },
         {
@@ -1925,22 +2076,59 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         }
       }
 
-      // Human-only focus timer routes & commands (including pause/resume/check-in from #115) MUST
-      // refuse with 403 and zero leakage or mutations.
+      // Human-only mutation routes & commands (focus pause/resume/check-in, encrypted off-site
+      // backups, Space reorder/archive-done, habit reorder/breaks, subtask reorder) MUST refuse
+      // with 403 and zero leakage or mutations.
       for (const req of [
-        { path: `/api/focus/${env.closedActiveFocus.id}/pause`, body: {} },
-        { path: `/api/focus/${env.closedActiveFocus.id}/resume`, body: {} },
-        { path: `/api/focus/${env.closedActiveFocus.id}/check-in`, body: {} },
-        { path: "/api/commands/focus.pause", body: { id: env.closedActiveFocus.id } },
-        { path: "/api/commands/focus.resume", body: { id: env.closedActiveFocus.id } },
-        { path: "/api/commands/focus.check_in", body: { id: env.closedActiveFocus.id } },
+        { method: "POST" as const, path: `/api/focus/${env.closedActiveFocus.id}/pause`, body: {} },
+        { method: "POST" as const, path: `/api/focus/${env.closedActiveFocus.id}/resume`, body: {} },
+        { method: "POST" as const, path: `/api/focus/${env.closedActiveFocus.id}/check-in`, body: {} },
+        { method: "POST" as const, path: "/api/commands/focus.pause", body: { id: env.closedActiveFocus.id } },
+        { method: "POST" as const, path: "/api/commands/focus.resume", body: { id: env.closedActiveFocus.id } },
+        { method: "POST" as const, path: "/api/commands/focus.check_in", body: { id: env.closedActiveFocus.id } },
+        { method: "POST" as const, path: "/api/backups/offsite/encryption/inspect", body: {} },
+        { method: "POST" as const, path: "/api/backups/offsite/encryption", body: { password: "x" } },
+        { method: "DELETE" as const, path: "/api/backups/offsite/encryption", body: undefined },
+        { method: "POST" as const, path: "/api/spaces/reorder", body: { spaceIds: [env.open.id, env.closed.id] } },
+        {
+          method: "POST" as const,
+          path: `/api/spaces/${env.closed.id}/archive-done`,
+          body: { statusId: env.closedTodo.id, olderThan: "all" },
+        },
+        { method: "POST" as const, path: "/api/habits/reorder", body: { habitIds: [env.closedHabit.id] } },
+        { method: "POST" as const, path: "/api/habits/break", body: { habitId: env.closedHabit.id, until: "2026-12-30" } },
+        { method: "POST" as const, path: "/api/commands/spaces.reorder", body: { spaceIds: [env.open.id, env.closed.id] } },
+        {
+          method: "POST" as const,
+          path: "/api/commands/items.archive_done",
+          body: { spaceId: env.closed.id, statusId: env.closedTodo.id, olderThan: "all" },
+        },
+        {
+          method: "POST" as const,
+          path: "/api/commands/items.reorder_subtasks",
+          body: { moves: [{ id: env.closedSubtask.id, siblingPosition: "a0" }] },
+        },
+        { method: "POST" as const, path: "/api/commands/habits.reorder", body: { habitIds: [env.closedHabit.id] } },
+        {
+          method: "POST" as const,
+          path: "/api/commands/habits.set_break",
+          body: { habitId: env.closedHabit.id, until: "2026-12-30" },
+        },
       ]) {
-        const res = await agentRequest(env, "POST", req.path, req.body);
+        const res = await agentRequest(env, req.method, req.path, req.body);
         const text = await res.text();
-        expect(res.status, `${mode} human-only ${req.path}`).toBe(403);
-        expect(text.toLowerCase(), `${mode} human-only ${req.path}`).not.toContain(CANARY);
+        expect(res.status, `${mode} human-only ${req.method} ${req.path}`).toBe(403);
+        expect(text.toLowerCase(), `${mode} human-only ${req.method} ${req.path}`).not.toContain(CANARY);
       }
-      for (const cmd of ["focus.pause", "focus.resume", "focus.check_in"] as const) {
+      for (const cmd of [
+        "focus.pause",
+        "focus.resume",
+        "focus.check_in",
+        "spaces.reorder",
+        "items.archive_done",
+        "habits.reorder",
+        "habits.set_break",
+      ] as const) {
         const res = await agentRequest(env, "POST", "/api/proposals", {
           commandId: cmd,
           title: `Propose ${cmd}`,
@@ -1976,6 +2164,35 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       // Compare EVERY SQLite table AFTER the write sweep: ZERO mutations allowed!
       const after = snapshotAllTables(env.core);
       expect(after).toEqual(before);
+
+      // Under global ask-first mode ("Look, and ask before changing"), Closed Space STILL refuses
+      // directly with 403 MODULE_DISABLED instead of turning into a queued proposal!
+      if (mode === "enabled_one_off") {
+        env.core.setModuleConfig("agents", {
+          globalMode: "enabled",
+          settings: { access: "ask" },
+        });
+        const beforeAsk = snapshotAllTables(env.core);
+        try {
+          const askClosedRes = await agentRequest(env, "POST", "/api/commands/items.create", {
+            spaceId: env.closed.id,
+            title: "Should never queue",
+          });
+          const askClosedText = await askClosedRes.text();
+          expect(askClosedRes.status).toBe(403);
+          expect(JSON.parse(askClosedText)).toMatchObject({
+            code: "MODULE_DISABLED",
+            error: "Agents are switched off in Closed.",
+          });
+          expect(askClosedText.toLowerCase()).not.toContain(CANARY);
+          expect(snapshotAllTables(env.core)).toEqual(beforeAsk);
+        } finally {
+          env.core.setModuleConfig("agents", {
+            globalMode: "enabled",
+            settings: { access: "change" },
+          });
+        }
+      }
 
       // Also verify POST /api/files refuses under per_space when ALL Spaces are closed
       if (mode === "per_space") {
@@ -2095,11 +2312,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           await use("get_item", { itemId: env.openBlockedByClosed.id, history: true });
           await use("get_item", { itemId: env.movedFromClosedToOpen.id, history: true });
           expect(await fail("get_item", { itemId: env.closedItem.id })).toContain(
-            "There is no item",
+            "Agents are switched off",
           );
           if (mode === "per_space") {
             expect(await fail("get_item", { itemId: env.personalItem.id })).toContain(
-              "There is no item",
+              "outside of Spaces",
             );
           }
 
@@ -2109,11 +2326,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           );
           await use("get_page", { pageId: env.openPage.id });
           expect(await fail("get_page", { pageId: env.closedPage.id })).toContain(
-            "There is no page",
+            "Agents are switched off",
           );
           if (mode === "per_space") {
             expect(await fail("get_page", { dailyLog: "2026-12-24" })).toContain(
-              "There is no daily log",
+              "outside of Spaces",
             );
           }
 
@@ -2126,20 +2343,21 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           await use("list_proposals", { status: "waiting" });
           await use("list_proposals", { status: "rejected" });
 
-          // File reads: open works; closed, trashed, old-rev fail; personal fails under per_space
+          // File reads: open works; closed, multi-Space proposal, trashed, old-rev fail without naming Closed
           await use("get_file", { address: env.files.openFile.address });
-          expect(await fail("get_file", { address: env.files.closedFile.address })).toContain(
-            "Agents are switched off in Closed.",
-          );
-          expect(await fail("get_file", { address: env.files.trashedFile.address })).toContain(
-            "This file isn't on this computer.",
-          );
-          expect(await fail("get_file", { address: env.files.oldRevFile.address })).toContain(
-            "This file isn't on this computer.",
-          );
+          for (const hiddenAddr of [
+            env.files.closedFile.address,
+            env.files.multiSpacePropFile.address,
+            env.files.trashedFile.address,
+            env.files.oldRevFile.address,
+          ]) {
+            const err = await fail("get_file", { address: hiddenAddr });
+            expect(err).toContain("Agents can't read this file.");
+            expect(err).not.toContain("Closed");
+          }
           if (mode === "per_space") {
             expect(await fail("get_file", { address: env.files.personalFile.address })).toContain(
-              "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+              "Agents can't read this file.",
             );
           }
 
@@ -2149,36 +2367,65 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           expect(await fail("create_item", { space: "Closed", title: "Sneaky" })).toContain(
             "Agents are switched off in Closed.",
           );
+          expect(
+            await fail("create_item", {
+              items: [
+                { key: "open-1", space: "Open", title: "Open step" },
+                { key: "closed-1", space: "Closed", title: "Closed step" },
+              ],
+            }),
+          ).toContain("Agents are switched off in Closed.");
           expect(await fail("create_item", { copyOf: env.closedItem.id })).toContain(
-            "There is no item",
+            "Agents are switched off",
           );
           expect(
             await fail("update_item", { itemIds: [env.openItem.id], space: "Closed" }),
           ).toContain("Agents are switched off in Closed.");
           expect(
             await fail("update_item", { itemIds: [env.closedItem.id], priority: "low" }),
-          ).toContain("There is no item");
+          ).toContain("Agents are switched off");
+          expect(
+            await fail("update_item", {
+              itemIds: [env.closedItem.id],
+              find: CANARY,
+              replaceWith: "x",
+            }),
+          ).toContain("Agents are switched off");
           expect(
             await fail("add_comment", { itemId: env.closedItem.id, text: "Sneaky comment" }),
-          ).toContain("There is no item");
+          ).toContain("Agents are switched off");
           expect(await fail("start_work", { itemId: env.closedItem.id })).toContain(
-            "There is no item",
+            "Agents are switched off",
           );
           expect(await fail("start_work", { itemId: env.openBlockedByClosed.id })).toContain(
-            "another item",
+            "an item that agents can't see",
           );
           expect(
             await fail("ask_human", { space: "Closed", title: "Sneaky", question: "Peek?" }),
           ).toContain("Agents are switched off in Closed.");
           expect(
             await fail("finish_work", { itemId: env.closedItem.id, summary: "Done" }),
-          ).toContain("There is no item");
+          ).toContain("Agents are switched off");
           expect(
             await fail("write_page", { space: "Closed", title: "Sneaky page", text: "x" }),
           ).toContain("Agents are switched off in Closed.");
           expect(await fail("write_page", { pageId: env.openPage.id, space: "Closed" })).toContain(
             "Agents are switched off in Closed.",
           );
+          expect(
+            await fail("write_page", {
+              pageId: env.closedPage.id,
+              find: CANARY,
+              replaceWith: "x",
+            }),
+          ).toContain("Agents are switched off");
+          expect(
+            await fail("log_habit", {
+              habitId: env.closedHabit.title,
+              date: "2026-12-24",
+              done: true,
+            }),
+          ).toContain("Agents are switched off in Closed.");
           expect(
             await fail("propose_action", {
               action: "delete_space",
@@ -2193,7 +2440,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               title: "Delete open based on closed",
               basedOn: env.closedItem.id,
             }),
-          ).toContain("There is no item");
+          ).toContain("Agents are switched off");
           expect(
             await fail("propose_action", {
               action: "log_habit",
@@ -2269,11 +2516,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           ).rejects.toThrow("Agents are switched off in Closed.");
           await expect(
             agent.client.readResource({ uri: `b4work://items/${env.closedItem.id}` }),
-          ).rejects.toThrow("There is no item");
+          ).rejects.toThrow("Agents are switched off");
           if (mode === "per_space") {
             await expect(
               agent.client.readResource({ uri: `b4work://items/${env.personalItem.id}` }),
-            ).rejects.toThrow("There is no item");
+            ).rejects.toThrow("outside of Spaces");
           }
         } finally {
           await agent.close();

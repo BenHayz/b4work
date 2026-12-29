@@ -9,7 +9,7 @@ import {
   type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
-import { subtaskStatusName } from "@b4work/contracts/statuses";
+import { isOpenGroup, subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import { compareNames } from "./collation.ts";
@@ -18,6 +18,7 @@ import { getCycle, listOpenItemIds } from "./cycles.ts";
 import { hasLiveRepeat } from "./items.ts";
 import { findMatchingLabelForSpace, getLabel } from "./labels.ts";
 import { listRawModuleConfigs } from "./modules.ts";
+import { getStatus, listStatuses } from "./statuses.ts";
 import { getTodaySummary } from "./today.ts";
 
 /** The most IDs one bulk command accepts, so every item a proposal names gets listed. */
@@ -979,7 +980,7 @@ export function describeProposalNotes(
     return notes;
   }
 
-  if (commandId === "board.reorder_items") {
+  if (commandId === "board.reorder_items" || commandId === "items.reorder_subtasks") {
     const moves = (Array.isArray(payload.moves) ? payload.moves : []) as Array<{
       id?: unknown;
       statusId?: unknown;
@@ -1015,6 +1016,20 @@ export function describeProposalNotes(
         .prepare("SELECT COUNT(*) AS cnt FROM habit_entries WHERE habit_id = ? AND completed = 1")
         .get(payload.id) as { cnt: number };
       notes.push(cnt > 0 ? `Also deletes ${countOf(cnt, "ticked day")}` : "No ticked days yet");
+    }
+    return notes;
+  }
+
+  if (commandId === "pages.update" && payload.refactorWikiLinks === true) {
+    const id = typeof payload.id === "string" ? payload.id : "";
+    const existing = id ? ctx.getPage(id) : null;
+    if (
+      existing &&
+      typeof payload.title === "string" &&
+      payload.title.trim().length > 0 &&
+      payload.title.trim() !== existing.title.trim()
+    ) {
+      notes.push("Updates links to this page too");
     }
     return notes;
   }
@@ -1084,9 +1099,29 @@ export function describeAffectedItems(
     case "items.bulk_update":
       return describeBulkUpdate(ctx, payload);
     case "board.reorder_items":
+    case "items.reorder_subtasks":
       return describeReorder(ctx, payload);
     case "today.welcome_back_clear":
       return describeWelcomeBackClear(ctx, payload);
+    case "statuses.delete": {
+      const existing = id ? getStatus(ctx, id) : null;
+      if (!existing) return undefined;
+      const others = listStatuses(ctx, existing.spaceId).filter((s) => s.id !== existing.id);
+      const fallbackId =
+        typeof payload.fallbackStatusId === "string" ? payload.fallbackStatusId : null;
+      const fallback =
+        (fallbackId ? others.find((s) => s.id === fallbackId) : undefined) ??
+        others.find((s) => s.group === existing.group) ??
+        others.find((s) => s.isDefault) ??
+        others.find((s) => isOpenGroup(s.group));
+      return describeReach(ctx, liveItems("i.status_id = ?", id), (total) =>
+        total > 0
+          ? fallback
+            ? `Moves ${countOf(total, "item")} to ${fallback.name}`
+            : `Reassigns ${countOf(total, "item")}`
+          : "No items have this status",
+      );
+    }
     case "labels.delete":
       return describeReach(
         ctx,

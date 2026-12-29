@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addFile, B4WorkCore, CommandRegistry } from "../index.ts";
+import { addFile, B4WorkCore, CommandRegistry, isFileReadableByAgent } from "../index.ts";
 
 const CANARY = "zanzibar";
 const PERSONAL_CANARY = "timbuktu";
@@ -413,7 +413,22 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     },
   });
 
-  // Proposals created BEFORE Closed was switched off (including a cross-Space bulk proposal!)
+  const multiSpacePropFile = addFile(core, {
+    name: `${CANARY}-multi-prop.txt`,
+    content: Buffer.from(`secret ${CANARY} multi-space proposal file`),
+  });
+  const archivedClosed = core.createSpace({
+    name: "ArchivedClosed",
+    template: "project",
+    description: `Archived closed ${CANARY} space`,
+  }).space;
+  core.createItem({
+    spaceId: archivedClosed.id,
+    title: `Archived closed ${CANARY} item`,
+  });
+  core.updateSpace(archivedClosed.id, { archivedAt: "2026-12-20T10:00:00.000Z" });
+
+  // Proposals created BEFORE Closed was switched off (including cross-Space bulk & plan proposals!)
   const closedProposal = core.createProposal({
     spaceId: closed.id,
     kind: "action",
@@ -425,8 +440,20 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     spaceId: null,
     kind: "action",
     commandId: "items.bulk_update",
-    title: "Cross-space priority bump",
+    title: `Cross-space priority bump ![mp](${multiSpacePropFile.address})`,
     payload: { ids: [openItem.id, closedItem.id], patch: { priority: "high" } },
+  });
+  const multiSpacePlanProposal = core.createProposal({
+    spaceId: null,
+    kind: "action",
+    commandId: "items.create_plan",
+    title: `Cross-space plan ${CANARY}`,
+    payload: {
+      items: [
+        { spaceId: open.id, title: "Open step" },
+        { spaceId: closed.id, title: `Closed ${CANARY} step` },
+      ],
+    },
   });
   const basedOnClosedProposal = core.createProposal({
     spaceId: open.id,
@@ -474,6 +501,7 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     core,
     open,
     closed,
+    archivedClosed,
     openTodo,
     closedTodo,
     globalLabel,
@@ -517,6 +545,7 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     crossSpaceView,
     closedProposal,
     multiSpaceProposal,
+    multiSpacePlanProposal,
     basedOnClosedProposal,
     personalProposal,
     closedBatchId,
@@ -530,6 +559,7 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
       trashedFile,
       oldRevFile,
       unreferencedFile,
+      multiSpacePropFile,
     },
   };
 }
@@ -558,6 +588,7 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       env.core.setModuleConfig("agents", { globalMode: mode });
       env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
       env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
+      env.core.setModuleConfig("agents", { spaceId: env.archivedClosed.id, enabled: false });
     });
 
     it("enforces assertAgentsAllowedForAgent directly on every core mutation method", () => {
@@ -868,7 +899,7 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
         message: (blockedErr as Error).message,
         details: (blockedErr as { details?: unknown }).details,
       });
-      expect(blockedText).toContain("another item");
+      expect(blockedText).toContain("an item that agents can't see");
       expect(blockedText.toLowerCase()).not.toContain(CANARY);
       expect(blockedText).not.toContain(env.closedItem.id);
 
@@ -941,6 +972,118 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
           ),
         "CommandRegistry.validateProposalCommand closed addLabelIds",
       );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "items.create_plan",
+            {
+              items: [
+                { key: "open-step", spaceId: env.open.id, title: "Open step" },
+                { key: "closed-step", spaceId: env.closed.id, title: "Closed step" },
+              ],
+            },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute items.create_plan closed item",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "items.create_plan",
+            {
+              items: [
+                {
+                  key: "open-step",
+                  spaceId: env.open.id,
+                  title: "Open step",
+                  labelIds: [env.closedLabel.id],
+                },
+              ],
+            },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute items.create_plan closed labelId",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "items.create_plan",
+            {
+              items: [
+                {
+                  key: "open-step",
+                  spaceId: env.open.id,
+                  title: "Open step",
+                  subtasks: [{ key: "sub-1", title: "Sub", labelIds: [env.closedLabel.id] }],
+                },
+              ],
+            },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute items.create_plan subtask closed labelId",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "items.reorder_subtasks",
+            { moves: [{ id: env.closedSubtask.id, siblingPosition: "a0" }] },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute items.reorder_subtasks closed subtask",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "items.archive_done",
+            { spaceId: env.closed.id, statusId: env.closedTodo.id, olderThan: "all" },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute items.archive_done closed space",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "habits.log",
+            { habitId: env.closedHabit.id, dateKey: "2026-12-24", completed: true },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute habits.log closed habit",
+      );
+      expectClosedRefusal(
+        () => registry.execute("habits.reorder", { ids: [env.closedHabit.id] }, AGENT_OPTS),
+        "CommandRegistry.execute habits.reorder closed habit",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "habits.set_break",
+            { habitIds: [env.closedHabit.id], action: "start", to: "2026-12-30" },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute habits.set_break closed habit",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "pages.update",
+            { id: env.closedPage.id, find: CANARY, replaceWith: "x" },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute pages.update targeted find/replace on closed page",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "items.update",
+            { id: env.closedItem.id, find: CANARY, replaceWith: "x" },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute items.update targeted find/replace on closed item",
+      );
+      // Archived AND closed Space MUST refuse with closed-Space MODULE_DISABLED (never reveal archived status!)
+      expect(() =>
+        env.core.createItem({ spaceId: env.archivedClosed.id, title: "Probe" }, AGENT_OPTS),
+      ).toThrow("Agents are switched off in ArchivedClosed.");
       expectClosedRefusal(
         () =>
           registry.validateProposalCommand(
@@ -1052,30 +1195,35 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
         ).toThrow("Agents are only turned on in chosen Spaces, not outside of Spaces.");
       }
 
-      // Proposals space resolution
+      // Proposals space resolution (including multi-Space bulk, plan, and basedOnItemId)
       expect(env.core.resolveProposalSpaceIds(env.closedProposal)).toContain(env.closed.id);
       expect(env.core.resolveProposalSpaceIds(env.multiSpaceProposal).sort()).toEqual(
+        [env.closed.id, env.open.id].sort(),
+      );
+      expect(env.core.resolveProposalSpaceIds(env.multiSpacePlanProposal).sort()).toEqual(
         [env.closed.id, env.open.id].sort(),
       );
       expect(env.core.resolveProposalSpaceIds(env.basedOnClosedProposal).sort()).toEqual(
         [env.closed.id, env.open.id].sort(),
       );
 
-      // File access gating
-      expect(env.core.checkAgentFileAccess(env.files.openFile.address)).toBe("allow");
-      expect(env.core.checkAgentFileAccess(env.files.sharedFile.address)).toBe("allow");
-      expect(env.core.checkAgentFileAccess(env.files.unreferencedFile.address)).toBe("allow");
-      expect(() => env.core.checkAgentFileAccess(env.files.closedFile.address)).toThrow(
-        "Agents are switched off in Closed.",
+      // File access gating via unified isFileReadableByAgent
+      expect(isFileReadableByAgent(env.core, env.files.openFile.address, access)).toBe(true);
+      expect(isFileReadableByAgent(env.core, env.files.sharedFile.address, access)).toBe(true);
+      expect(isFileReadableByAgent(env.core, env.files.closedFile.address, access)).toBe(false);
+      expect(isFileReadableByAgent(env.core, env.files.multiSpacePropFile.address, access)).toBe(
+        false,
       );
-      expect(env.core.checkAgentFileAccess(env.files.trashedFile.address)).toBe("hidden");
-      expect(env.core.checkAgentFileAccess(env.files.oldRevFile.address)).toBe("hidden");
+      expect(isFileReadableByAgent(env.core, env.files.trashedFile.address, access)).toBe(false);
+      expect(isFileReadableByAgent(env.core, env.files.oldRevFile.address, access)).toBe(false);
+      // Under partial access (closed Space or per_space), unreferenced files fail closed too
+      expect(isFileReadableByAgent(env.core, env.files.unreferencedFile.address, access)).toBe(
+        false,
+      );
       if (mode === "per_space") {
-        expect(() => env.core.checkAgentFileAccess(env.files.personalFile.address)).toThrow(
-          "Agents are only turned on in chosen Spaces, not outside of Spaces.",
-        );
+        expect(isFileReadableByAgent(env.core, env.files.personalFile.address, access)).toBe(false);
       } else {
-        expect(env.core.checkAgentFileAccess(env.files.personalFile.address)).toBe("allow");
+        expect(isFileReadableByAgent(env.core, env.files.personalFile.address, access)).toBe(true);
       }
     });
   });
@@ -1197,8 +1345,8 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     expect(() =>
       env.core.createItem({ spaceId: env.open.id, title: "Blocked" }, AGENT_OPTS),
     ).toThrow("Agents are switched off in B4Work.");
-    expect(() => env.core.checkAgentFileAccess(env.files.openFile.address)).toThrow(
-      "Agents are not turned on in any Space.",
-    );
+    expect(
+      isFileReadableByAgent(env.core, env.files.openFile.address, env.core.getAgentAccess()),
+    ).toBe(false);
   });
 });

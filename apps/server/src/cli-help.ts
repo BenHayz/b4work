@@ -72,11 +72,11 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       options: { "--later": "What you put off until later", ...JSON_OUTPUT },
     },
     search: {
-      summary: "Find items, comments and pages",
+      summary: "Find items, comments, pages and habits",
       usage: ['["<text>"]'],
       options: {
         "--space <name|none>": 'Only this Space, or "none" for items in No Space',
-        "--type item|page": "Only items or only pages",
+        "--type item|page|habit": "Only items, pages or habits",
         "--open, --done": "Only what is open, or only what is done",
         "--priority <level>": "urgent, high, medium, low or none",
         "--waiting <who>": "me (Needs me), agent, other, date (Later), any or none",
@@ -103,6 +103,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       summary: "Your habits this week, and checking them off",
       usage: ["", "log <name or ID>"],
       options: {
+        "--amount <number>": "Log a daily amount (for habits with a daily goal)",
         "--uncheck": "Take a check back",
         '--note "<text>"': "Say something about it",
         ...DATE,
@@ -134,7 +135,11 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     space: {
       summary: "How a Space is doing, and what is next in it",
       usage: ["<name>"],
-      options: JSON_OUTPUT,
+      options: {
+        "--archive": "Put this Space away (keeps its work in Metrics and search)",
+        "--unarchive": "Bring an archived Space back to the sidebar",
+        ...JSON_OUTPUT,
+      },
     },
     cycles: {
       summary: "Your cycles, and how far each one is",
@@ -250,7 +255,13 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     backup: {
       summary: "Make, list, check and restore backups",
       usage: ["", "list", "verify <file>", "restore <file>"],
-      options: { "--force": "Restore although B4Work seems to be running", ...JSON_OUTPUT },
+      options: {
+        "--password-file <file>":
+          "A file with the backup password, when checking or restoring an encrypted copy",
+        "--password-stdin": "Read the backup password from standard input",
+        "--force": "Restore although B4Work seems to be running",
+        ...JSON_OUTPUT,
+      },
     },
     export: {
       summary: "Save everything as JSON or Markdown",

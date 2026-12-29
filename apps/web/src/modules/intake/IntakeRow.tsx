@@ -3,6 +3,7 @@ import { CalendarCheck } from "lucide-react";
 import type { ComponentProps } from "react";
 import { formatSinceDate, getLocalDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import type { ItemActions } from "../../lib/useItemActions.ts";
 import type { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { ActionPicker } from "../../ui/ActionPicker.tsx";
@@ -84,14 +85,14 @@ export function IntakeRow(props: {
         onSelectDate={(dateKey) => actions.schedule(item, dateKey)}
         onSelectLater={isAlreadyInLater ? undefined : () => actions.moveToLater(item)}
       />
-      {!item.spaceId && bootstrap.spaces.length > 0 && (
+      {!item.spaceId && activeSpaces(bootstrap.spaces).length > 0 && (
         <ActionPicker
           label={`Move "${item.title}" to Space`}
           placeholder="Move to…"
           searchPlaceholder="Filter spaces…"
           align="right"
           className="w-28"
-          options={bootstrap.spaces.map(({ space }) => ({
+          options={activeSpaces(bootstrap.spaces).map(({ space }) => ({
             value: space.id,
             label: space.name,
             color: space.color,

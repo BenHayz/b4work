@@ -1,10 +1,10 @@
 import {
   BUILTIN_SMART_VIEWS,
+  type CreateItemsPlanResult,
   cleanLine,
   cleanText,
   formatBulkEndedRepeatNote,
   formatSingleEndedRepeatNote,
-  type HabitWithProgress,
   type Item,
   type ItemBacklinksResponse,
   type ItemFocusSummary,
@@ -13,7 +13,6 @@ import {
   type SearchResult,
   type SmartView,
 } from "@b4work/contracts";
-import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import { z } from "zod";
 import { type AgentApi, orIfOff, path, type Query } from "./api.ts";
 import {
@@ -25,7 +24,7 @@ import {
   type ItemDetail,
   resolveMentionedItems,
 } from "./describe.ts";
-import { findItemId, isId, shortId } from "./ids.ts";
+import { findItemId, shortId } from "./ids.ts";
 import {
   createItemInput,
   priority,
@@ -35,7 +34,8 @@ import {
   updateItemInput,
   waitingOn,
 } from "./itemInput.ts";
-import { isNamed, isOn, Names, notFound } from "./names.ts";
+import { isNamed, Names, notFound } from "./names.ts";
+import { formatTextEditFeedback } from "./pageTools.ts";
 import {
   day,
   defineTool,
@@ -235,8 +235,10 @@ interface SearchHit {
   parentId?: string;
   partOf?: string;
   space?: string;
+  date?: string;
   done?: boolean;
   archived?: boolean;
+  spaceArchived?: boolean;
   text?: string;
 }
 
@@ -247,7 +249,7 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
     name: "b4work_search",
     title: "Search",
     about: withHabits
-      ? "Finds items (including archived ones, listed last), comments, pages and habits by the words in them."
+      ? "Finds items (including archived ones, listed last), comments, pages, habits and habit daily notes by the words in them."
       : "Finds items (including archived ones, listed last), comments and pages by the words in them.",
     effect: "reads",
     input: {
@@ -255,114 +257,54 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
       space: name().nullable().optional().describe("null: only outside of Spaces"),
       kind: z.enum(kinds).optional(),
       onlyOpen: z.boolean().optional().describe("Without done, canceled and archived items"),
-      limit: z.number().int().min(1).max(50).optional().describe("20 unless you say otherwise"),
+      limit: z.number().int().min(1).max(100).optional().describe("20 unless you say otherwise"),
+      offset: z.number().int().min(0).optional(),
     },
-    async run({ query, space, kind, onlyOpen, limit = 20 }, { api }) {
+    async run({ query, space, kind, onlyOpen, limit = 20, offset = 0 }, { api }) {
       const names = await Names.load(api);
       const spaceEntry = space ? await names.findSpace(space) : undefined;
       const spaceId = spaceEntry ? spaceEntry.space.id : space;
-      const wantsSearch = kind !== "habit";
-      const wantsHabits =
-        withHabits &&
-        (kind === "habit" || (kind === undefined && !onlyOpen)) &&
-        !(spaceEntry && !isOn(spaceEntry, "habits") && kind !== "habit");
-      const searchLimit = onlyOpen ? limit : Math.min(100, Math.max(limit, 50));
+      const searchRes = await api.get<{
+        results: SearchResult[];
+        total?: number;
+        inTrash?: number;
+      }>("/api/search", {
+        q: query,
+        spaceId,
+        entityType: kind,
+        status: onlyOpen ? "open" : undefined,
+        includeArchived: !onlyOpen,
+        archivedLast: true,
+        includeTrashCount: true,
+        limit,
+        offset,
+      });
 
-      const [searchRes, habitsRes] = await Promise.all([
-        wantsSearch
-          ? api.get<{ results: SearchResult[]; inTrash?: number }>("/api/search", {
-              q: query,
-              spaceId,
-              entityType: kind === "item" || kind === "page" ? kind : undefined,
-              status: onlyOpen ? "open" : undefined,
-              includeArchived: true,
-              includeTrashCount: true,
-              limit: searchLimit,
-            })
-          : Promise.resolve({ results: [] as SearchResult[], inTrash: undefined }),
-        wantsHabits
-          ? api
-              .get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId })
-              .catch(orIfOff<{ habits: HabitWithProgress[] }>({ habits: [] }, "habits"))
-          : Promise.resolve({ habits: [] as HabitWithProgress[] }),
-      ]);
-
-      const itemAndPageEntries = searchRes.results.map((result) => {
+      const results: SearchHit[] = searchRes.results.map((result) => {
         const spaceName = names.spaceName(result.spaceId);
-        const hit: SearchHit = {
+        return {
           kind: result.entityType,
           id: shortId(result.id),
           title: cleanLine(result.title),
           parentId: result.parentId ? shortId(result.parentId) : undefined,
           partOf: result.parentTitle ? cleanLine(result.parentTitle) : undefined,
           space: spaceName ? cleanLine(spaceName) : undefined,
+          date: result.dateKey ?? undefined,
           done: result.completed || undefined,
           archived: result.archived || undefined,
+          spaceArchived: result.spaceArchived || undefined,
           text: result.snippet ? cleanText(result.snippet) : undefined,
         };
-        return { hit, exactId: isId(result.id, query) };
       });
 
-      const words = searchWords(query);
-      const habitEntries = habitsRes.habits
-        .filter(({ habit }) => {
-          if (isId(habit.id, query)) return true;
-          if (words.length === 0) return false;
-          return hasWords(`${habit.title} ${habit.description}`, words);
-        })
-        .map(({ habit }) => {
-          const spaceName = names.spaceName(habit.spaceId);
-          const hit: SearchHit = {
-            kind: "habit",
-            id: shortId(habit.id),
-            title: cleanLine(habit.title),
-            space: spaceName ? cleanLine(spaceName) : undefined,
-            text:
-              habit.description && !hasWords(habit.title, words)
-                ? cleanText(habit.description)
-                : undefined,
-          };
-          return { hit, exactId: isId(habit.id, query) };
-        });
-
-      const combined =
-        habitEntries.length === 0
-          ? itemAndPageEntries
-              .map((entry, index) => ({
-                ...entry,
-                index,
-                archived: entry.hit.archived ? 1 : 0,
-              }))
-              .sort(
-                (a, b) =>
-                  Number(b.exactId) - Number(a.exactId) ||
-                  a.archived - b.archived ||
-                  a.index - b.index,
-              )
-              .map(({ hit }) => hit)
-              .slice(0, limit)
-          : [...itemAndPageEntries, ...habitEntries]
-              .map((entry, index) => ({
-                ...entry,
-                index,
-                archived: entry.hit.archived ? 1 : 0,
-                rank: entry.exactId ? -1 : fitOf(entry.hit.title, query),
-              }))
-              .sort(
-                (a, b) =>
-                  Number(b.exactId) - Number(a.exactId) ||
-                  a.archived - b.archived ||
-                  a.rank - b.rank ||
-                  a.index - b.index,
-              )
-              .map(({ hit }) => hit)
-              .slice(0, limit);
-
+      const total = searchRes.total ?? results.length;
+      const next = offset + results.length;
       const inTrash = searchRes.inTrash ?? 0;
       return {
-        found: combined.length,
-        results: combined,
-        ...(combined.length === 0 && inTrash > 0 ? { inTrash } : {}),
+        found: total,
+        results,
+        nextOffset: next < total ? next : undefined,
+        ...(total === 0 && inTrash > 0 ? { inTrash } : {}),
       };
     },
   });
@@ -427,14 +369,71 @@ export const createItem = defineTool({
   name: "b4work_create_item",
   title: "Add an item",
   about:
-    "Adds an item. Without a Space or a day it goes to Intake, where the user decides about it later.",
+    "Adds one item (optionally with `subtasks`), or an ordered list of related items via `items` (up to 25 total including subtasks; use `b4work_propose_action` for plans or larger batches up to 200). Items in `items` can reference each other by `key` in `blockedBy`. Without a Space or a day an item goes to Intake.",
   effect: "adds",
-  input: createItemInput,
+  input: createItemInput(25),
   async run(input, { api, changes }) {
     const names = await Names.load(api);
-    const command = await toCreateCommand(input, names, api);
-    const { result, batchId } = await changes.run<Item | WithSubtasks>(command);
+    const command = await toCreateCommand(input, names, api, 25);
+    const change = await changes.run<Item | WithSubtasks | CreateItemsPlanResult>(command);
+    if (change.queued) {
+      return {
+        id: change.requestId,
+        status: change.status,
+        message: "Waits for approval.",
+      };
+    }
+    const { result, batchId } = change;
     if ("id" in result) return { ...describeItem(result, names), batchId };
+    if ("totalCount" in result) {
+      if (input.items === undefined && result.items.length === 1 && result.items[0]) {
+        return {
+          ...describeItem(result.items[0], names),
+          subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),
+          batchId,
+        };
+      }
+      const subtasksByParent = new Map<string, Item[]>();
+      for (const sub of result.subtasks) {
+        if (!sub.parentId) continue;
+        const list = subtasksByParent.get(sub.parentId) ?? [];
+        list.push(sub);
+        subtasksByParent.set(sub.parentId, list);
+      }
+      const keyById = new Map<string, string>(
+        Object.entries(result.createdByKey).map(([k, id]) => [id, k]),
+      );
+      const explicitKeys = new Set<string>(
+        (input.items ?? []).flatMap((item) => [
+          ...(item.key ? [item.key] : []),
+          ...(item.subtasks ?? []).flatMap((s) => (typeof s === "object" && s.key ? [s.key] : [])),
+        ]),
+      );
+      return {
+        created: result.totalCount,
+        items: result.items.map((item) => {
+          const k = keyById.get(item.id);
+          const subs = subtasksByParent.get(item.id) ?? [];
+          return {
+            ...(k && explicitKeys.has(k) ? { key: k } : {}),
+            ...describeItem(item, names),
+            ...(subs.length > 0
+              ? {
+                  subtasks: subs.map((s) => {
+                    const sk = keyById.get(s.id);
+                    return {
+                      ...(sk && explicitKeys.has(sk) ? { key: sk } : {}),
+                      id: shortId(s.id),
+                      title: cleanLine(s.title),
+                    };
+                  }),
+                }
+              : {}),
+          };
+        }),
+        batchId,
+      };
+    }
     return {
       ...describeItem(result.item, names),
       subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),
@@ -448,7 +447,7 @@ export const updateItem = defineTool({
   name: "b4work_update_item",
   title: "Change items",
   about:
-    "Changes one item, or up to 25 in the same way. Leave out what stays as it is; null empties a field. To report progress, add a comment instead of changing the description.",
+    "Changes one item, or up to 25 in the same way. Leave out what stays as it is; null empties a field. Use find and replaceWith to edit part of a description. To report progress, add a comment instead of changing the description.",
   effect: "changes",
   input: updateItemInput(25),
   async run(input, { api, changes }) {
@@ -457,38 +456,54 @@ export const updateItem = defineTool({
     let batchId: string | undefined;
     let updated = 0;
     let endedRepeatCount = 0;
+    const queuedRequestIds: string[] = [];
     for (const command of commands) {
       const change = await changes.run<Item | { updatedCount: number; endedRepeatCount?: number }>(
         command,
       );
+      if (change.queued) {
+        queuedRequestIds.push(change.requestId);
+        continue;
+      }
       batchId = change.batchId;
       if ("id" in change.result) {
         const effects = change.effects;
         const singleNote = effects ? formatSingleEndedRepeatNote(effects) : null;
+        const note = effects?.lastOccurrence
+          ? "That was the last time."
+          : singleNote
+            ? `${singleNote.replace(/\.$/, "")}; no next occurrence was made.`
+            : undefined;
         return {
           ...describeItem(change.result, names),
+          ...formatTextEditFeedback(effects?.textEdit),
           ...(effects?.endedRepeat ? { endedRepeat: true } : {}),
           ...((effects?.endedRepeatCount ?? 0) > 1
             ? { endedRepeatCount: effects?.endedRepeatCount }
             : !effects?.endedRepeat && (effects?.endedRepeatCount ?? 0) > 0
               ? { endedRepeatCount: effects?.endedRepeatCount }
               : {}),
-          ...(singleNote
-            ? {
-                note: `${singleNote.replace(/\.$/, "")}; no next occurrence was made.`,
-              }
-            : {}),
+          ...(effects?.lastOccurrence ? { lastOccurrence: true } : {}),
+          ...(note ? { note } : {}),
           batchId,
         };
       }
       updated += change.result.updatedCount;
       endedRepeatCount += change.result.endedRepeatCount ?? 0;
     }
+    if (updated === 0 && queuedRequestIds.length > 0) {
+      return queuedRequestIds.length === 1
+        ? { id: queuedRequestIds[0], status: "waiting", message: "Waits for approval." }
+        : { requestIds: queuedRequestIds, status: "waiting", message: "Waits for approval." };
+    }
     const bulkNote = formatBulkEndedRepeatNote(endedRepeatCount, updated);
     return {
       updated,
       ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
       ...(bulkNote ? { note: `${bulkNote.replace(/\.$/, "")}; no next occurrence was made.` } : {}),
+      ...(queuedRequestIds.length > 0
+        ? { waitingApproval: queuedRequestIds, status: "waiting" }
+        : {}),
       batchId,
     };
   },
@@ -505,8 +520,11 @@ export const addComment = defineTool({
   },
   async run(input, { api, changes }) {
     const payload = { itemId: await findItemId(api, input.itemId), body: input.text };
-    const { batchId } = await changes.run({ commandId: "items.add_comment", payload });
-    return { added: true, batchId };
+    const change = await changes.run({ commandId: "items.add_comment", payload });
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    return { added: true, batchId: change.batchId };
   },
 });
 

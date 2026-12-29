@@ -1,8 +1,13 @@
 import type { BootstrapPayload } from "@b4work/contracts";
+import {
+  shortAddress,
+  stripTrackingParams,
+  validateItemLinkUrl,
+} from "@b4work/contracts/itemLinks";
 import { searchWords } from "@b4work/contracts/searchWords";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { useNavigate } from "@tanstack/react-router";
-import { ChevronDown, Plus, Search, X } from "lucide-react";
+import { ChevronDown, Link2, Plus, Search, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { explainError } from "../../lib/api.ts";
 import { isModuleOnAnywhere } from "../../lib/modules.ts";
@@ -54,6 +59,10 @@ export function SearchWindow(props: {
   mode: SearchMode;
   /** What the text field starts with. */
   text?: string;
+  /** Optional external URL attached via `/?capture=…&url=…` or `b4work://add?url=…`. */
+  initialUrl?: string;
+  /** Optional notes/selected text attached via `/?capture=…&notes=…` or `b4work://add?notes=…`. */
+  initialNotes?: string;
   /** Token from `markInputOpening` so letters typed while opening land in the field. */
   openingToken?: number;
   /** In the small window of the desktop app, where there is no page behind it. */
@@ -71,11 +80,23 @@ export function SearchWindow(props: {
   const listId = useId();
   const [isAdding, setIsAdding] = useState(props.mode === "add");
   const [text, setText] = useState(props.text ?? "");
+  const [attachedUrl, setAttachedUrl] = useState<string | undefined>(() => {
+    if (!props.initialUrl) return undefined;
+    const checked = validateItemLinkUrl(stripTrackingParams(props.initialUrl));
+    return checked.ok ? checked.url : undefined;
+  });
+  const [notes, setNotes] = useState(props.initialNotes ?? "");
+  const [showNotesBox, setShowNotesBox] = useState(() => Boolean(props.initialNotes?.trim()));
   const [lastAdded, setLastAdded] = useState<AddedItemNotice | null>(null);
   const safeUndo = useSafeUndo();
   const pendingCursorRef = useRef<number | null>(null);
-  // Pre-filled link captures (/?capture=...) and the floating /add window confirm one item and close.
-  const stayOpenOnAdd = isAdding && !props.isWholeWindow && !props.text?.trim();
+  // Pre-filled link captures (/?capture=...&url=...&notes=...) and the floating /add window confirm one item and close.
+  const stayOpenOnAdd =
+    isAdding &&
+    !props.isWholeWindow &&
+    !props.text?.trim() &&
+    !props.initialUrl &&
+    !props.initialNotes?.trim();
 
   useLayoutEffect(() => {
     if (props.openingToken === undefined) return;
@@ -134,6 +155,8 @@ export function SearchWindow(props: {
     here,
     rawText: text,
     typed,
+    attachedUrl: isAdding ? attachedUrl : undefined,
+    notes: isAdding ? notes : undefined,
     stayOpen: stayOpenOnAdd,
     onAdded: (added, { close }) => {
       if (close) {
@@ -157,9 +180,18 @@ export function SearchWindow(props: {
   const readSearch = useReadSearch(bootstrap);
   const { chips, textQuery, ...filtersInText } = readSearch(isAdding ? "" : typed);
   const hasPages = isModuleOnAnywhere(bootstrap, "pages");
+  const hasHabits = isModuleOnAnywhere(bootstrap, "habits");
   const type = filters.type === "all" ? filtersInText.entityType : filters.type;
   const kinds =
-    type === "item" || !hasPages ? ["items"] : type === "page" ? ["pages"] : ["items", "pages"];
+    type === "item"
+      ? ["items"]
+      : type === "page"
+        ? ["pages"]
+        : type === "habit"
+          ? ["habits"]
+          : ["items", ...(hasPages ? ["pages"] : []), ...(hasHabits ? ["habits"] : [])];
+  const joinKinds = (list: readonly string[], word: "and" | "or") =>
+    list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} ${word} ${list.at(-1)}`;
   const found = useFound({
     bootstrap,
     typed: isAdding ? adding.title : typed,
@@ -177,7 +209,7 @@ export function SearchWindow(props: {
 
   function listGroups(): EntryGroup[] {
     if (isAdding) {
-      if (!typed) return [];
+      if (!typed && !attachedUrl) return [];
       return [
         {
           id: "add",
@@ -213,7 +245,7 @@ export function SearchWindow(props: {
       heading: { text: "Best matches", isHidden: true },
       entries: names,
     };
-    const heading = { text: capitalize(kinds.join(" and ")) };
+    const heading = { text: capitalize(joinKinds(kinds, "and")) };
     if (!results && !found.error) {
       const note = <Note isLate>Searching…</Note>;
       return [byName, { id: "found", heading, entries: [], note }];
@@ -244,8 +276,8 @@ export function SearchWindow(props: {
         ) : results?.length === 0 && names.length === 0 ? (
           <Note>
             {textQuery
-              ? `No ${kinds.join(" or ")} with these words.`
-              : `There are no ${kinds.join(" or ")} like that.`}
+              ? `No ${joinKinds(kinds, "or")} with these words.`
+              : `There are no ${joinKinds(kinds, "or")} like that.`}
           </Note>
         ) : (
           results?.length === MANY && (
@@ -419,6 +451,7 @@ export function SearchWindow(props: {
             }
             spaceName={here.space?.name}
             hasPages={hasPages}
+            hasHabits={hasHabits}
           />
         )}
         <LengthNotice
@@ -427,6 +460,71 @@ export function SearchWindow(props: {
           label={isAdding ? "A title" : "A search"}
           className="border-b border-border-subtle px-3.5 py-2"
         />
+        {isAdding && (attachedUrl || showNotesBox) && (
+          <div className="space-y-2 border-b border-border-subtle bg-surface-card/50 px-3.5 py-2 text-xs">
+            {attachedUrl && (
+              <div className="flex items-center gap-1.5 text-ink-secondary">
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <a
+                  href={attachedUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={attachedUrl}
+                  className="b4-bidi min-w-0 flex-1 truncate text-link hover:underline"
+                >
+                  {shortAddress(attachedUrl)}
+                </a>
+                <button
+                  type="button"
+                  aria-label="Remove attached link"
+                  onClick={() => {
+                    setAttachedUrl(undefined);
+                    inputRef.current?.focus();
+                  }}
+                  className="rounded p-0.5 text-ink-muted focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {showNotesBox && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                  <label htmlFor={`${listId}-notes`}>Notes</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotes("");
+                      setShowNotesBox(false);
+                      inputRef.current?.focus();
+                    }}
+                    className="rounded px-1 text-ink-muted focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <textarea
+                  id={`${listId}-notes`}
+                  dir="auto"
+                  rows={2}
+                  value={notes}
+                  onChange={(event) => setNotes(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      ref.current?.close();
+                    } else if (event.key === "Enter" && hasMod(event)) {
+                      event.preventDefault();
+                      selected?.run();
+                    }
+                  }}
+                  placeholder="Notes for this item…"
+                  className="w-full resize-none rounded border border-border-subtle bg-surface-base px-2 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+                />
+              </div>
+            )}
+          </div>
+        )}
         {adding.error && (
           <p role="alert" className="border-b border-border-subtle px-3.5 py-2 text-sm text-danger">
             That didn't work: {explainError(adding.error)}
@@ -440,7 +538,9 @@ export function SearchWindow(props: {
           onMouseDown={(event) => event.preventDefault()}
           className="min-h-0 flex-1 overflow-y-auto p-2 text-sm"
         >
-          {isAdding && !typed && <AddingHelp bootstrap={bootstrap} place={adding.place} />}
+          {isAdding && !typed && !attachedUrl && (
+            <AddingHelp bootstrap={bootstrap} place={adding.place} />
+          )}
           <div id={listId} role="listbox" aria-label={label} tabIndex={-1} className="outline-none">
             {groups.map(({ id, heading, entries, note }) => (
               // biome-ignore lint/a11y/useSemanticElements: a <fieldset> is for a form

@@ -9,7 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -25,11 +25,12 @@ import {
   UNUSED_FILE_MIN_AGE_DAYS,
 } from "@b4work/contracts";
 import type { B4WorkCore } from "./b4work.ts";
-import type { CoreContext, MutationOptions } from "./context.ts";
+import type { MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { isReversibleEvent, safeJsonParse } from "./mappers.ts";
 import { describeFolderFsError, translateFolderFsError } from "./mirrorPaths.ts";
-import { getAgentAccess } from "./modules.ts";
+import type { AgentAccess } from "./modules.ts";
+import { STORED_FILE_NAME_RE, writeBufferChunkedAtomicAsync } from "./offsiteCommon.ts";
 
 /*
  * Pictures and other files that are part of a text, in a folder beside the database. Each one is
@@ -37,7 +38,7 @@ import { getAgentAccess } from "./modules.ts";
  * back to an older text or backup finds the files that belong to it.
  */
 
-const STORED_NAME_RE = /^[0-9a-f]{32}(?:\.[a-z0-9]{1,10})?$/;
+const STORED_NAME_RE = STORED_FILE_NAME_RE;
 const EMBEDDED_FILE_ADDRESS_RE = /\/files\/([0-9a-f]{32})\/([^\s/\\?#"'<>()[\]{}]+)/g;
 const UNUSED_FILE_MIN_AGE_MS = UNUSED_FILE_MIN_AGE_DAYS * 24 * 60 * 60 * 1000;
 
@@ -184,210 +185,253 @@ export function tooLarge(name: string): B4WorkError {
 }
 
 /**
- * Checks whether a scoped agent may read the file at `address`:
- * - Allowed when referenced in any active entity inside an accessible Space (or global when enabled).
- * - Refused (`403 MODULE_DISABLED`) when actively referenced only inside closed Space(s) or No Space
- *   under `per_space`.
- * - Hidden (`"hidden"` → 404) when referenced only in Trash, old page revisions, raw event history,
- *   or internal app state.
- * - Allowed when unreferenced in SQLite (e.g., freshly uploaded via `POST /api/files` before being
- *   attached to an item or page), provided agents are enabled in at least one Space or globally.
+ * Checks whether an agent with `access` is allowed to read the file at `address` (#62, #123).
+ * - Checks active readable references across items, comments, pages (when Pages is on), Spaces,
+ *   habits & habit entries (when Habits is on), cycles (when Cycles is on), focus sessions, and
+ *   proposals (resolving every touched Space via `resolveProposalSpaceIds` across multi-Space bulk,
+ *   plan, `basedOnItemId`, and moved-entity proposals), matching the exact stored filename.
+ * - Under partial access (closed Spaces or `per_space` mode), requires an active readable reference
+ *   and fails closed (`false`) without revealing closed Space names.
+ * - Under full access, refuses files referenced ONLY in Trash, older page revisions, raw event
+ *   history, or app state (`findReferencedStoredFiles`), while keeping freshly uploaded unreferenced
+ *   files readable.
  */
-export function checkAgentFileAccess(
-  ctx: CoreContext,
+export function isFileReadableByAgent(
+  core: B4WorkCore,
   address: string,
-  resolveProposalSpaces?: (proposal: {
-    spaceId: string | null;
-    commandId: string;
-    payload: Record<string, unknown>;
-    basedOnItemId?: string | null;
-  }) => Array<string | null>,
-): "allow" | "hidden" {
-  const access = getAgentAccess(ctx);
-  if (!access.allowsGlobal && access.allowedSpaceIds.size === 0) {
-    throw new B4WorkError("MODULE_DISABLED", "Agents are not turned on in any Space.", {
-      moduleId: "agents",
-      spaceId: null,
-    });
-  }
+  access: AgentAccess,
+): boolean {
+  if (!access.allowsGlobal && access.allowedSpaceIds.size === 0) return false;
   const parsed = readFileAddress(address);
-  if (!parsed) return "allow";
+  if (!parsed) return false;
   const stored = `${parsed.id}${fileEnding(parsed.name)}`;
-  if (!STORED_NAME_RE.test(stored)) return "allow";
+  if (!STORED_NAME_RE.test(stored)) return false;
+  const pattern = `%/files/${parsed.id}/%`;
+  const db = core.conn.db;
 
-  const likePattern = `%/files/${parsed.id}/%`;
-  let blockedSpaceId: string | null | undefined;
-  const noteBlocked = (spaceId: string | null) => {
-    if (blockedSpaceId === undefined || (blockedSpaceId === null && spaceId !== null)) {
-      blockedSpaceId = spaceId;
+  const rowMatchesStored = (texts: ReadonlyArray<unknown>): boolean =>
+    texts.some((val) => typeof val === "string" && extractStoredFileNames(val).has(stored));
+
+  const hasReadableReference = (): boolean => {
+    const itemRows = db
+      .prepare(
+        `SELECT i.space_id, i.title, i.description, i.waiting_note, i.fields_json, i.meta_json
+         FROM items i
+         LEFT JOIN spaces sp ON sp.id = i.space_id
+         WHERE i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (i.title LIKE ? OR i.description LIKE ? OR i.waiting_note LIKE ?
+                OR i.fields_json LIKE ? OR i.meta_json LIKE ?)`,
+      )
+      .all(pattern, pattern, pattern, pattern, pattern) as Array<{
+      space_id: string | null;
+      title: string;
+      description: string;
+      waiting_note: string | null;
+      fields_json: string;
+      meta_json: string;
+    }>;
+    if (
+      itemRows.some(
+        (row) =>
+          access.canAccessSpace(row.space_id) &&
+          rowMatchesStored([
+            row.title,
+            row.description,
+            row.waiting_note,
+            row.fields_json,
+            row.meta_json,
+          ]),
+      )
+    ) {
+      return true;
     }
-  };
-  const inspectRows = (
-    rows: ReadonlyArray<{ space_id: string | null; texts: ReadonlyArray<unknown> }>,
-  ): boolean => {
-    for (const row of rows) {
-      let matched = false;
-      for (const val of row.texts) {
-        if (typeof val === "string" && extractStoredFileNames(val).has(stored)) {
-          matched = true;
-          break;
-        }
+
+    const commentRows = db
+      .prepare(
+        `SELECT i.space_id, c.body FROM item_comments c
+         JOIN items i ON i.id = c.item_id
+         LEFT JOIN spaces sp ON sp.id = i.space_id
+         WHERE c.deleted_at IS NULL AND i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND c.body LIKE ?`,
+      )
+      .all(pattern) as Array<{ space_id: string | null; body: string }>;
+    if (
+      commentRows.some((row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.body]))
+    ) {
+      return true;
+    }
+
+    const pageRows = db
+      .prepare(
+        `SELECT p.space_id, p.title, p.content_md FROM pages p
+         LEFT JOIN spaces sp ON sp.id = p.space_id
+         WHERE p.deleted_at IS NULL
+           AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (p.title LIKE ? OR p.content_md LIKE ?)`,
+      )
+      .all(pattern, pattern) as Array<{
+      space_id: string | null;
+      title: string;
+      content_md: string;
+    }>;
+    if (
+      pageRows.some(
+        (row) =>
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("pages", row.space_id) &&
+          rowMatchesStored([row.title, row.content_md]),
+      )
+    ) {
+      return true;
+    }
+
+    const spaceRows = db
+      .prepare(
+        `SELECT id, description, settings_json FROM spaces
+         WHERE deleted_at IS NULL AND (description LIKE ? OR settings_json LIKE ?)`,
+      )
+      .all(pattern, pattern) as Array<{ id: string; description: string; settings_json: string }>;
+    if (
+      spaceRows.some(
+        (row) =>
+          access.canAccessSpace(row.id) && rowMatchesStored([row.description, row.settings_json]),
+      )
+    ) {
+      return true;
+    }
+
+    const habitRows = db
+      .prepare(
+        `SELECT h.space_id, h.title, h.description FROM habits h
+         LEFT JOIN spaces sp ON sp.id = h.space_id
+         WHERE h.deleted_at IS NULL
+           AND (h.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (h.title LIKE ? OR h.description LIKE ?)`,
+      )
+      .all(pattern, pattern) as Array<{
+      space_id: string | null;
+      title: string;
+      description: string;
+    }>;
+    if (
+      habitRows.some(
+        (row) =>
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("habits", row.space_id) &&
+          rowMatchesStored([row.title, row.description]),
+      )
+    ) {
+      return true;
+    }
+
+    const habitEntryRows = db
+      .prepare(
+        `SELECT h.space_id, e.note FROM habit_entries e
+         JOIN habits h ON h.id = e.habit_id
+         LEFT JOIN spaces sp ON sp.id = h.space_id
+         WHERE h.deleted_at IS NULL
+           AND (h.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND e.note LIKE ?`,
+      )
+      .all(pattern) as Array<{ space_id: string | null; note: string }>;
+    if (
+      habitEntryRows.some(
+        (row) =>
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("habits", row.space_id) &&
+          rowMatchesStored([row.note]),
+      )
+    ) {
+      return true;
+    }
+
+    const cycleRows = db
+      .prepare(
+        `SELECT c.space_id, c.name, c.description FROM cycles c
+         JOIN spaces sp ON sp.id = c.space_id
+         WHERE c.deleted_at IS NULL AND sp.deleted_at IS NULL
+           AND (c.name LIKE ? OR c.description LIKE ?)`,
+      )
+      .all(pattern, pattern) as Array<{ space_id: string; name: string; description: string }>;
+    if (
+      cycleRows.some(
+        (row) =>
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("cycles", row.space_id) &&
+          rowMatchesStored([row.name, row.description]),
+      )
+    ) {
+      return true;
+    }
+
+    const focusRows = db
+      .prepare(
+        `SELECT COALESCE(i.space_id, f.space_id) AS space_id, f.label, f.note
+         FROM focus_sessions f
+         LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
+         LEFT JOIN spaces sp ON sp.id = COALESCE(i.space_id, f.space_id)
+         WHERE f.deleted_at IS NULL
+           AND (COALESCE(i.space_id, f.space_id) IS NULL OR sp.deleted_at IS NULL)
+           AND (f.label LIKE ? OR f.note LIKE ?)`,
+      )
+      .all(pattern, pattern) as Array<{ space_id: string | null; label: string; note: string }>;
+    if (
+      focusRows.some(
+        (row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.label, row.note]),
+      )
+    ) {
+      return true;
+    }
+
+    const proposalRows = db
+      .prepare(
+        `SELECT p.space_id, p.command_id, p.title, p.payload_json, p.result_json, p.based_on_item_id
+         FROM proposals p
+         LEFT JOIN spaces sp ON sp.id = p.space_id
+         WHERE (p.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (p.title LIKE ? OR p.payload_json LIKE ? OR p.result_json LIKE ?)`,
+      )
+      .all(pattern, pattern, pattern) as Array<{
+      space_id: string | null;
+      command_id: string;
+      title: string;
+      payload_json: string;
+      result_json: string | null;
+      based_on_item_id: string | null;
+    }>;
+    for (const row of proposalRows) {
+      if (!rowMatchesStored([row.title, row.payload_json, row.result_json])) continue;
+      const decoded = safeJsonParse<unknown>(row.payload_json, {});
+      const payloadObj =
+        decoded && typeof decoded === "object" && !Array.isArray(decoded)
+          ? (decoded as Record<string, unknown>)
+          : {};
+      const spaceIds = core.resolveProposalSpaceIds({
+        spaceId: row.space_id,
+        commandId: row.command_id,
+        payload: payloadObj,
+        basedOnItemId: row.based_on_item_id,
+      });
+      if (spaceIds.length > 0 && spaceIds.every((sid) => access.canAccessSpace(sid))) {
+        return true;
       }
-      if (!matched) continue;
-      if (access.canAccessSpace(row.space_id)) return true;
-      noteBlocked(row.space_id);
     }
+
     return false;
   };
 
-  const activeQueries: Array<{ sql: string; cols: string[] }> = [
-    {
-      sql: `SELECT i.space_id, i.title, i.description, i.waiting_note, i.fields_json, i.meta_json
-            FROM items i
-            LEFT JOIN spaces s ON s.id = i.space_id
-            WHERE i.deleted_at IS NULL
-              AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-              AND (i.title LIKE ? OR i.description LIKE ? OR i.waiting_note LIKE ? OR i.fields_json LIKE ? OR i.meta_json LIKE ?)`,
-      cols: ["title", "description", "waiting_note", "fields_json", "meta_json"],
-    },
-    {
-      sql: `SELECT i.space_id, c.body
-            FROM item_comments c
-            INNER JOIN items i ON i.id = c.item_id
-            LEFT JOIN spaces s ON s.id = i.space_id
-            WHERE c.deleted_at IS NULL
-              AND i.deleted_at IS NULL
-              AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-              AND c.body LIKE ?`,
-      cols: ["body"],
-    },
-    {
-      sql: `SELECT p.space_id, p.title, p.content_md
-            FROM pages p
-            LEFT JOIN spaces s ON s.id = p.space_id
-            WHERE p.deleted_at IS NULL
-              AND (p.space_id IS NULL OR s.deleted_at IS NULL)
-              AND (p.title LIKE ? OR p.content_md LIKE ?)`,
-      cols: ["title", "content_md"],
-    },
-    {
-      sql: `SELECT s.id AS space_id, s.description, s.settings_json
-            FROM spaces s
-            WHERE s.deleted_at IS NULL
-              AND (s.description LIKE ? OR s.settings_json LIKE ?)`,
-      cols: ["description", "settings_json"],
-    },
-    {
-      sql: `SELECT h.space_id, h.title, h.description
-            FROM habits h
-            LEFT JOIN spaces s ON s.id = h.space_id
-            WHERE h.deleted_at IS NULL
-              AND (h.space_id IS NULL OR s.deleted_at IS NULL)
-              AND (h.title LIKE ? OR h.description LIKE ?)`,
-      cols: ["title", "description"],
-    },
-    {
-      sql: `SELECT h.space_id, he.note
-            FROM habit_entries he
-            INNER JOIN habits h ON h.id = he.habit_id
-            LEFT JOIN spaces s ON s.id = h.space_id
-            WHERE h.deleted_at IS NULL
-              AND (h.space_id IS NULL OR s.deleted_at IS NULL)
-              AND he.note LIKE ?`,
-      cols: ["note"],
-    },
-    {
-      sql: `SELECT c.space_id, c.name, c.description
-            FROM cycles c
-            INNER JOIN spaces s ON s.id = c.space_id
-            WHERE c.deleted_at IS NULL
-              AND s.deleted_at IS NULL
-              AND (c.name LIKE ? OR c.description LIKE ?)`,
-      cols: ["name", "description"],
-    },
-    {
-      sql: `SELECT COALESCE(i.space_id, f.space_id) AS space_id, f.label, f.note
-            FROM focus_sessions f
-            LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
-            LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id)
-            WHERE f.deleted_at IS NULL
-              AND (COALESCE(i.space_id, f.space_id) IS NULL OR s.deleted_at IS NULL)
-              AND (f.label LIKE ? OR f.note LIKE ?)`,
-      cols: ["label", "note"],
-    },
-  ];
+  if (hasReadableReference()) return true;
 
-  for (const { sql, cols } of activeQueries) {
-    const rows = ctx.conn.db.prepare(sql).all(...cols.map(() => likePattern)) as Array<
-      Record<string, unknown>
-    >;
-    if (
-      inspectRows(
-        rows.map((r) => ({
-          space_id: (r.space_id as string | null) ?? null,
-          texts: cols.map((col) => r[col]),
-        })),
-      )
-    ) {
-      return "allow";
-    }
+  // Under partial access (closed Spaces or per_space), require an active readable reference.
+  if (!access.allowsGlobal || access.closedSpaceCount > 0) {
+    return false;
   }
 
-  // Proposals can touch multiple Spaces via payload_json or based_on_item_id.
-  const proposalRows = ctx.conn.db
-    .prepare(
-      `SELECT p.space_id, p.command_id, p.title, p.payload_json, p.result_json, p.based_on_item_id
-       FROM proposals p
-       LEFT JOIN spaces s ON s.id = p.space_id
-       WHERE (p.space_id IS NULL OR s.deleted_at IS NULL)
-         AND (p.title LIKE ? OR p.payload_json LIKE ? OR p.result_json LIKE ?)`,
-    )
-    .all(likePattern, likePattern, likePattern) as Array<{
-    space_id: string | null;
-    command_id: string;
-    title: string;
-    payload_json: string;
-    result_json: string | null;
-    based_on_item_id: string | null;
-  }>;
-  for (const row of proposalRows) {
-    const matched =
-      extractStoredFileNames(row.title).has(stored) ||
-      extractStoredFileNames(row.payload_json).has(stored) ||
-      extractStoredFileNames(row.result_json).has(stored);
-    if (!matched) continue;
-    let payloadObj: Record<string, unknown> = {};
-    try {
-      const decoded = JSON.parse(row.payload_json) as unknown;
-      if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
-        payloadObj = decoded as Record<string, unknown>;
-      }
-    } catch {
-      // Fall back to proposal.space_id
-    }
-    const spaceIds = resolveProposalSpaces
-      ? resolveProposalSpaces({
-          spaceId: row.space_id,
-          commandId: row.command_id,
-          payload: payloadObj,
-          basedOnItemId: row.based_on_item_id,
-        })
-      : [row.space_id];
-    const deniedSpace = spaceIds.find((sid) => !access.canAccessSpace(sid));
-    if (deniedSpace === undefined) return "allow";
-    noteBlocked(deniedSpace);
-  }
-
-  if (blockedSpaceId !== undefined) {
-    ctx.assertAgentsAllowedForAgent(blockedSpaceId);
-  }
-
-  // Referenced only in Trash, old page revisions, raw event_log, or app_state → hide from agents.
-  if (findReferencedStoredFiles(ctx.conn.db, new Set([stored])).has(stored)) {
-    return "hidden";
-  }
-
-  return "allow";
+  // Under full access, refuse files referenced ONLY in Trash, older page revisions, raw event
+  // history, or internal app state, while letting freshly uploaded unreferenced files stay readable.
+  return !findReferencedStoredFiles(db, new Set([stored])).has(stored);
 }
 
 /** Where a file is on this computer, or null when it isn't here. */
@@ -404,6 +448,20 @@ export function listFiles(dir: string): string[] {
   return readdirSync(dir).filter((name) => STORED_NAME_RE.test(name));
 }
 
+/** The names and sizes of all files in a local folder. */
+export function listFilesWithSizes(dir: string): Array<{ filename: string; sizeBytes: number }> {
+  if (!existsSync(dir)) return [];
+  const files: Array<{ filename: string; sizeBytes: number }> = [];
+  for (const name of readdirSync(dir)) {
+    if (!STORED_NAME_RE.test(name)) continue;
+    const lst = lstatSync(join(dir, name), { throwIfNoEntry: false });
+    if (lst && !lst.isSymbolicLink() && lst.isFile()) {
+      files.push({ filename: name, sizeBytes: lst.size });
+    }
+  }
+  return files;
+}
+
 /** Async variant for off-site / cloud-backed folders so listing never blocks the event loop. */
 export async function listFilesAsync(dir: string): Promise<string[]> {
   try {
@@ -415,49 +473,107 @@ export async function listFilesAsync(dir: string): Promise<string[]> {
   }
 }
 
+export interface CopyFilesProgress {
+  copiedFiles: number;
+  skippedFiles: number;
+  totalFiles: number;
+  failedFiles: number;
+  currentFile: string | null;
+}
+
+export interface CopyNewFilesOptions {
+  /** Called whenever a file is verified/skipped/copied or a chunk of bytes is written. */
+  onProgress?: (progress: CopyFilesProgress) => void;
+  /** Optional AbortSignal to stop between files or chunks. */
+  signal?: AbortSignal;
+  /** Chunk size in bytes for progress-reporting atomic writes (default 1 MiB). */
+  chunkBytes?: number;
+}
+
 export interface CopiedFiles {
   copied: number;
   failed: Array<{ filename: string; error: string }>;
 }
 
-/** Copies the files that another folder doesn't have yet. */
-export async function copyNewFiles(from: string, to: string): Promise<CopiedFiles> {
-  const localNames = listFiles(from);
-  if (localNames.length === 0) return { copied: 0, failed: [] };
-  let existingNames: string[];
-  try {
-    existingNames = await listFilesAsync(to);
-  } catch (err) {
-    throw translateFolderFsError(err, to, "read");
-  }
-  const there = new Set(existingNames);
+/**
+ * Copies the files that another folder doesn't have yet.
+ * Checks each known filename with `lstat` instead of listing `to` with `readdir`, so cloud drives
+ * where directory listing stalls still work reliably and truncated copies are replaced atomically.
+ */
+export async function copyNewFiles(
+  from: string,
+  to: string,
+  options: CopyNewFilesOptions = {},
+): Promise<CopiedFiles> {
+  const localFiles = listFilesWithSizes(from);
+  if (localFiles.length === 0) return { copied: 0, failed: [] };
+
   const failed: CopiedFiles["failed"] = [];
   let copied = 0;
-  for (const name of localNames) {
-    if (there.has(name)) continue;
+  let skipped = 0;
+  let ensuredDir = false;
+
+  const emitProgress = (currentFile: string | null) => {
+    options.onProgress?.({
+      copiedFiles: copied + skipped,
+      skippedFiles: skipped,
+      totalFiles: localFiles.length,
+      failedFiles: failed.length,
+      currentFile,
+    });
+  };
+
+  for (const { filename: name, sizeBytes } of localFiles) {
+    if (options.signal?.aborted) break;
+    const dstPath = join(to, name);
     try {
-      const content = await readFile(join(from, name));
-      if (!name.startsWith(idOf(content))) throw new Error("The file is damaged");
-      await mkdir(to, { recursive: true, mode: 0o700 });
-      const path = join(to, name);
-      const part = `${path}.${randomUUID()}.part`;
+      let alreadyThere = false;
       try {
-        await writeFile(part, content, { mode: 0o600 });
-        await rename(part, path);
-      } finally {
-        try {
-          await rm(part, { force: true });
-        } catch {
-          // Ignore cleanup errors on read-only/disconnected folders
+        const dstLst = await lstat(dstPath);
+        if (dstLst.isSymbolicLink() || !dstLst.isFile()) {
+          failed.push({
+            filename: name,
+            error: "Refusing to overwrite symlink or non-file in destination folder",
+          });
+          emitProgress(name);
+          continue;
+        }
+        if (dstLst.size === sizeBytes) {
+          alreadyThere = true;
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          throw translateFolderFsError(err, to, "read");
         }
       }
+
+      if (alreadyThere) {
+        skipped += 1;
+        emitProgress(name);
+        continue;
+      }
+
+      const content = await readFile(join(from, name));
+      if (!name.startsWith(idOf(content))) throw new Error("The file is damaged");
+      if (!ensuredDir) {
+        await mkdir(to, { recursive: true, mode: 0o700 });
+        ensuredDir = true;
+      }
+      await writeBufferChunkedAtomicAsync(dstPath, content, {
+        chunkBytes: options.chunkBytes,
+        signal: options.signal,
+        onChunk: () => emitProgress(name),
+      });
       copied += 1;
+      emitProgress(name);
     } catch (err) {
       const fsMessage = describeFolderFsError(err, to, "write");
       failed.push({
         filename: name,
         error: fsMessage ?? (err instanceof Error ? err.message : String(err)),
       });
+      emitProgress(name);
     }
   }
   return { copied, failed };

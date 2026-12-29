@@ -1,5 +1,11 @@
 export { hasAgent } from "./agentWork.ts";
-export { checkMorningReminder, describeAlert, evaluateMorningReminder } from "./alerts.ts";
+export {
+  checkMorningReminder,
+  checkTimedItemReminders,
+  describeAlert,
+  evaluateMorningReminder,
+  evaluateTimedItemReminders,
+} from "./alerts.ts";
 export type {
   AgentAccess,
   AgentSpaceScope,
@@ -7,6 +13,9 @@ export type {
   ListItemsFilter,
   ListPagesFilter,
   MutationOptions,
+  PageUpdateEffects,
+  SearchPageResult,
+  TextEditEffect,
 } from "./b4work.ts";
 export { B4WorkCore, buildSafeFtsQuery, DEFAULT_ACTOR } from "./b4work.ts";
 export type {
@@ -15,6 +24,9 @@ export type {
   FindBackupOptions,
   LocalBackupHealth,
   OffsiteBackupHealth,
+  OffsiteBackupSyncSession,
+  StartOffsiteBackupSyncOptions,
+  VerifyBackupOptions,
   WorkspaceJsonExport,
 } from "./backup.ts";
 export {
@@ -30,6 +42,8 @@ export {
   deleteOlderLocalBackups,
   deleteSqliteBackup,
   detectCloudBackupDestinations,
+  disableOffsiteBackupEncryption,
+  enableOffsiteBackupEncryption,
   ensureDailyBackup,
   ensureDailyBackupWithStatus,
   evaluateLocalBackupHealth,
@@ -39,6 +53,7 @@ export {
   getBackupOffsiteStatusAsync,
   getBackupsDir,
   getLatestValidBackup,
+  inspectUnencryptedOffsiteCopiesAsync,
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
   isDatabaseCorruptionError,
@@ -58,12 +73,47 @@ export {
   readBackupAwareness,
   readBackupStatus,
   recordBackupFailure,
+  startOffsiteBackupSync,
   syncBackupsToOffsiteDir,
   validateBackupOffsiteSetupDir,
+  validateBackupOffsiteSetupDirAsync,
   validateComputerName,
   verifyPartialBackupFile,
   verifySqliteBackup,
 } from "./backup.ts";
+export type {
+  BackupCryptoFailureReason,
+  BackupEncryptionKeyRecord,
+  EncryptedFileHeader,
+  InspectEncryptedHeaderResult,
+  OffsiteWorkerEncryptionMaterial,
+} from "./backupCrypto.ts";
+export {
+  BACKUP_KEY_FILENAME,
+  BACKUP_PASSWORD_MIN_LENGTH,
+  BackupCryptoError,
+  computeKeyId,
+  createBackupKeyRecord,
+  decryptAttachmentIntoDirAsync,
+  decryptBackupFileToPathSync,
+  deleteBackupKeyFile,
+  ENCRYPTED_ATTACHMENT_FILE_RE,
+  ENCRYPTED_BACKUP_HEADER_V1_PREFIX,
+  encryptAttachmentFileChunkedAtomicAsync,
+  encryptBackupFileChunkedAtomicAsync,
+  encryptedAttachmentFilename,
+  getBackupKeyPath,
+  hasBackupKeyFile,
+  inspectBackupKeyFilePermissions,
+  inspectEncryptedHeaderAsync,
+  inspectEncryptedHeaderSync,
+  isBackupCryptoError,
+  keyIdsMatch,
+  readBackupKeyFile,
+  toWorkerEncryptionMaterial,
+  validateBackupPassword,
+  writeBackupKeyFile,
+} from "./backupCrypto.ts";
 export type { CalendarIcsExportOptions } from "./calendarExport.ts";
 export {
   CALENDAR_REPEAT_HORIZON_MONTHS,
@@ -138,6 +188,7 @@ export {
   getStoredFilesTotals,
   inspectFileStorage,
   inspectFilesHealth,
+  isFileReadableByAgent,
   tooLarge,
 } from "./files.ts";
 export type { GitCommandResult, GitCommandRunner, ParsedPorcelainV2 } from "./gitRepo.ts";
@@ -180,6 +231,18 @@ export {
 } from "./mirrorPaths.ts";
 export type { ModuleDisabledMessageOptions } from "./modules.ts";
 export { formatModuleDisabledMessage } from "./modules.ts";
+export type {
+  BackupsDoneEvent,
+  FirstBackupLandedEvent,
+  OffsiteWorkerTestHooks,
+} from "./offsiteWorkerClient.ts";
+export {
+  cancelOffsiteWorkersForDb,
+  getActiveOffsiteSyncProgress,
+  isOffsiteFolderHanging,
+  setOffsiteWorkerTestHooks,
+  shutdownOffsiteWorkers,
+} from "./offsiteWorkerClient.ts";
 export type { MarkdownToPlainTextOptions } from "./plainText.ts";
 export { markdownToPlainText, toMarkdown } from "./plainText.ts";
 export {
@@ -194,9 +257,12 @@ export {
 export {
   getMorningReminderLastSentDate,
   getReminderSettings,
+  getTimedItemRemindersSent,
   MORNING_REMINDER_LAST_SENT_KEY,
   REMINDER_SETTINGS_KEY,
+  recordTimedItemRemindersSent,
   setMorningReminderLastSentDate,
+  TIMED_ITEM_REMINDERS_SENT_KEY,
   updateReminderSettings,
 } from "./reminders.ts";
 export { restoreSqliteBackup } from "./restore.ts";

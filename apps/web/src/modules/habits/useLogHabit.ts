@@ -11,9 +11,10 @@ const SHOWN_IN = [
   queryKeys.metricsPrefix,
   queryKeys.spaceOverviewPrefix,
   queryKeys.todayPrefix,
+  queryKeys.searchPrefix,
 ];
 
-/** Checks habits off, and shows it before the server has answered. */
+/** Checks habits off or logs daily amounts, and shows it before the server has answered. */
 export function useLogHabit() {
   const queryClient = useQueryClient();
   const { mutate: log } = useMutation({
@@ -33,11 +34,37 @@ export function useLogHabit() {
   return {
     log,
     /** The day with what is changing about it. */
-    latest: (habitId: string, day: HabitDayCell): HabitDayCell => {
+    latest: (habitId: string, day: HabitDayCell, dailyTarget?: number | null): HabitDayCell => {
       const change = underWay.findLast(
         (input) => input.habitId === habitId && input.dateKey === day.dateKey,
       );
-      return change ? { ...day, completed: change.completed, note: change.note ?? day.note } : day;
+      if (!change) return day;
+      let completed = day.completed;
+      let value = day.value;
+      if (change.value !== undefined) {
+        value = change.value === null || change.value <= 0 ? undefined : change.value;
+        completed =
+          change.completed !== undefined
+            ? change.completed
+            : dailyTarget != null
+              ? (value ?? 0) >= dailyTarget
+              : day.completed;
+      } else if (change.completed !== undefined) {
+        completed = change.completed;
+        if (dailyTarget != null && completed !== day.completed) {
+          value = completed
+            ? (day.value ?? 0) >= dailyTarget
+              ? day.value
+              : dailyTarget
+            : undefined;
+        }
+      }
+      return {
+        ...day,
+        completed,
+        value,
+        note: change.note ?? day.note,
+      };
     },
   };
 }

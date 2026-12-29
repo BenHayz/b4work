@@ -368,21 +368,50 @@ describe("the day of an item", () => {
     await expectSaved(item, { scheduledFor: TOMORROW, waitingOn: null });
   });
 
-  it("can have a time, and an event from a calendar keeps its own", async () => {
+  it("can have a time, set an exact clock time, and keep a calendar event's time", async () => {
     const item = await addItem("Buy ovens");
     await openPanel(item.id);
     click("Add time of day");
     expect(choices("Time of day")).toEqual([
       "Any time",
-      ["Morning", "Afternoon", "Evening", "Any time"],
+      ["Morning", "Afternoon", "Evening", "Any time", "At a time…"],
     ]);
     choose("Time of day", "Evening");
     await expectSaved(item, { daySlot: "evening" });
+
+    // Setting an exact clock time clears daySlot and stores meta.startTime
+    choose("Time of day", "At a time…");
+    const timeInput = await screen.findByLabelText<HTMLInputElement>("Start time");
+    expect(document.activeElement).toBe(timeInput);
+    fireEvent.change(timeInput, { target: { value: "14:30" } });
+    await waitFor(async () => {
+      const latest = await saved(item);
+      expect(latest.daySlot).toBeNull();
+      expect(latest.meta.startTime).toBe("14:30");
+    });
+    await waitFor(() => expect(choices("Time of day")[0]).toBe("At 14:30"));
+
+    // Editing the clock time updates it in place, and clearing removes it cleanly
+    fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "09:15" } });
+    await waitFor(async () => expect((await saved(item)).meta.startTime).toBe("09:15"));
+    click("Clear the time");
+    await waitFor(async () => {
+      const latest = await saved(item);
+      expect(latest.daySlot).toBeNull();
+      expect(latest.meta.startTime).toBeUndefined();
+    });
+    expect(choices("Time of day")[0]).toBe("Any time");
     cleanup();
 
-    const event = await addItem("Meet the miller", { meta: { startTime: "10:30" } });
+    const event = await addItem("Meet the miller", {
+      meta: { connector: "ics", startTime: "10:30" },
+    });
     await openPanel(event.id);
-    expect(choices("Time of day")[0]).toBe("At 10:30");
+    expect(choices("Time of day")).toEqual([
+      "At 10:30",
+      ["Morning", "Afternoon", "Evening", "At 10:30"],
+    ]);
+    expect(screen.queryByLabelText("Start time")).toBeNull();
   });
 
   it("is something else than the day when it is due", async () => {
@@ -444,7 +473,7 @@ describe("an item that repeats", () => {
     expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 365.");
     fireEvent.change(screen.getByLabelText("How many"), { target: { value: "3" } });
     expect(screen.queryByRole("alert")).toBeNull();
-    choose("Days, weeks or months", "weeks");
+    choose("Days, weeks, months or years", "weeks");
     click("Set");
     await expectSaved(item, {
       repeatRule: { frequency: "weekly", interval: 3, from: "scheduled" },
@@ -556,6 +585,100 @@ describe("an item that repeats", () => {
     expect(screen.queryByText(/It won't come back/)).toBeNull();
     expect(screen.queryByText(/Won't come back while archived/)).toBeNull();
     expect(screen.queryByText(/^Next:/)).toBeNull();
+  });
+
+  it("supports weekly weekday buttons, monthly ordinal/last-day, yearly, ends, breaks, and last-time notice (#100)", async () => {
+    // 1. Weekly shows Mon-Sun buttons with item's day pressed (TODAY 2026-12-22 is Tuesday)
+    const bins = await addItem("Take out the bins", { scheduledFor: TODAY });
+    await openPanel(bins.id);
+    click("Add repeat");
+    choose("Repeat", "Weekly");
+    await screen.findByText(/^Next: Tue, Dec 29/);
+    expect(screen.getByRole("button", { name: "Tuesday" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Thursday" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    expect(screen.getByLabelText("Counted from")).toBeTruthy();
+
+    // Pressing Thursday saves weekdays ["tue", "thu"], updates Next to Thu Dec 24, and hides Counted from
+    click("Thursday");
+    await screen.findByText(/^Next: Thu, Dec 24/);
+    await expectSaved(bins, {
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["tue", "thu"] },
+    });
+    expect(screen.queryByLabelText("Counted from")).toBeNull();
+
+    // Unpressing Thursday returns to plain Weekly and restores Counted from
+    click("Thursday");
+    await expectSaved(bins, {
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+    });
+    expect(screen.getByLabelText("Counted from")).toBeTruthy();
+
+    // Switching Counted from to completion hides the weekday buttons
+    choose("Counted from", "The day it is done");
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Days of the week" })).toBeNull(),
+    );
+    cleanup();
+
+    // 2. Monthly offers "On the 5th", "On the first Tuesday", and "On the last day"
+    const club = await addItem("Book club", { scheduledFor: "2027-01-05" });
+    await openPanel(club.id);
+    click("Add repeat");
+    choose("Repeat", "Monthly");
+    await screen.findByText(/^Next: Fri, Feb 5, 2027/);
+    expect(choices("On")[1]).toEqual(["On the 5th", "On the first Tuesday", "On the last day"]);
+    choose("On", "On the first Tuesday");
+    await screen.findByText(/^Next: Tue, Feb 2, 2027/);
+    await expectSaved(club, {
+      repeatRule: {
+        frequency: "monthly",
+        interval: 1,
+        from: "scheduled",
+        monthWeekday: { week: 1, weekday: "tue" },
+      },
+    });
+    expect(screen.queryByLabelText("Counted from")).toBeNull();
+    choose("On", "On the last day");
+    await screen.findByText(/^Next: Sun, Feb 28, 2027/);
+    await expectSaved(club, {
+      repeatRule: { frequency: "monthly", interval: 1, from: "scheduled", monthLastDay: true },
+    });
+    cleanup();
+
+    // 3. Yearly preset + End after N times + completing the last occurrence says "That was the last time."
+    const physio = await addItem("Physio", {
+      scheduledFor: TODAY,
+      repeatRule: { frequency: "yearly", interval: 1, from: "scheduled", count: 1 },
+    });
+    await openPanel(physio.id);
+    await screen.findByText(/This is the last time\./);
+    expect(choices("Repeat")[0]).toBe("Yearly");
+
+    // Add and remove a break via UI
+    click("Add a break");
+    typeDay("Break start", "2027-03-08");
+    typeDay("Break end", "2027-03-14");
+    click("Add break");
+    await expectSaved(physio, {
+      repeatRule: {
+        frequency: "yearly",
+        interval: 1,
+        from: "scheduled",
+        count: 1,
+        breaks: [{ from: "2027-03-08", to: "2027-03-14" }],
+      },
+    });
+    click("Remove break Mar 8–14, 2027");
+    await expectSaved(physio, {
+      repeatRule: { frequency: "yearly", interval: 1, from: "scheduled", count: 1 },
+    });
+
+    click('Mark "Physio" as complete');
+    await screen.findByText('Completed "Physio". That was the last time.');
   });
 });
 

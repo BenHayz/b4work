@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
+import { AGENT_ACCESS_LEVELS, MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
 import { INVALID_DUE_DATE_MESSAGE, isValidIanaTimeZone, normalizeDueAtToDayIso } from "./date.ts";
 import {
   ITEM_LINK_KINDS,
@@ -11,10 +11,28 @@ import {
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
 import { MAX_SPACE_AGENT_INSTRUCTIONS_LEN } from "./promptBuilder.ts";
 import { PROPOSAL_DIFF_ACTIONS } from "./proposalSummary.ts";
+import {
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
+  REPEAT_FREQUENCIES,
+  REPEAT_WEEKDAYS,
+  validateRepeatRule,
+} from "./recurrence.ts";
 import { REMINDER_TIME_RE } from "./reminders.ts";
+import { normalizeStartTime, parseScheduledForInput } from "./schedule.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
+export {
+  ACTIVE_CYCLE_FILTER,
+  describeCycle,
+  describeRecentCyclePace,
+  isCycleBehind,
+  itemCycleCount,
+  NO_CYCLE_FILTER,
+  ordinal,
+} from "./cycles.ts";
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
   canonicalizeIanaTimeZone,
@@ -76,6 +94,8 @@ export {
   planFocusExtension,
 } from "./focus.ts";
 export {
+  type FoundWebUrl,
+  findWebUrlsInText,
   HUMAN_ITEM_LINK_SCHEMES,
   ITEM_LINK_KINDS,
   type ItemLink,
@@ -86,6 +106,9 @@ export {
   MAX_ITEM_LINKS,
   normalizeItemLinkKey,
   readItemLinks,
+  shortAddress,
+  stripTrackingParams,
+  trimTrailingUrlPunctuation,
   type ValidateItemLinkUrlOptions,
   validateItemLinkUrl,
 } from "./itemLinks.ts";
@@ -128,19 +151,27 @@ export {
 } from "./promptBuilder.ts";
 export {
   describeProposalSummary,
+  formatPlanApprovalChangesNote,
   formatProposalDiffLines,
   formatProposalDoneMessage,
   IMPLIED_FIELDS_BY_ACTION,
+  type PlanApprovalEntrySnapshot,
   PROPOSAL_DIFF_ACTIONS,
   type ProposalDiffAction,
+  type ProposalFullTextLike,
   type ProposalHeadline,
+  type ProposalPlanItemLike,
+  type ProposalPlanLike,
+  type ProposalPlanSubtaskLike,
   type ProposalPresentation,
   type ProposalTextDiffLike,
 } from "./proposalSummary.ts";
 export {
+  extractLinksFromTitle,
   formatQuickCaptureCliHelp,
   formatQuickCaptureMarkdownTable,
   type ParsedQuickCapture,
+  type ParsedQuickLink,
   parseQuickCapture,
   QUICK_CAPTURE_SYNTAX,
   type QuickCaptureSyntaxEntry,
@@ -150,17 +181,38 @@ export {
 } from "./quickParse.ts";
 export {
   appendSentence,
+  comingDates,
   computeNextOccurrenceDate,
+  describeMonthPosition,
   effectiveMonthlyAnchorDay,
   formatBulkEndedRepeatNote,
+  formatOrdinalDay,
+  formatRepeatBreakRange,
+  formatRepeatIntervalLabel,
+  formatRepeatRuleDescription,
   formatRepeatRuleLabel,
   formatSingleEndedRepeatNote,
+  isCalendarAnchoredRepeatRule,
+  isKnownRepeatFrequency,
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
   type NextOccurrenceResult,
   nextOccurrenceForItem,
+  REPEAT_FREQUENCIES,
+  REPEAT_MONTH_WEEKS,
+  REPEAT_WEEKDAYS,
   type RecurringItemLike,
+  type RepeatBreak,
+  type RepeatMonthWeek,
+  type RepeatMonthWeekday,
   type RepeatRuleLike,
+  type RepeatRuleValidationResult,
+  type RepeatWeekday,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
+  validateRepeatRule,
+  weekdayOfDateKey,
 } from "./recurrence.ts";
 export {
   DEFAULT_REMINDER_SETTINGS,
@@ -179,9 +231,16 @@ export {
   readRequestFields,
 } from "./requests.ts";
 export {
+  daySlotForStartTime,
+  formatScheduledWithTime,
+  normalizeStartTime,
+  type ParsedScheduledFor,
+  parseScheduledForInput,
+  readItemStartTime,
   reconcileScheduleAndWaiting,
   type ScheduleWaitingPatch,
   type ScheduleWaitingState,
+  startTimeToMinutes,
 } from "./schedule.ts";
 export {
   BUILTIN_SMART_VIEW_BY_ID,
@@ -193,11 +252,14 @@ export {
   type StandingOrderCommandId,
 } from "./standingOrders.ts";
 export {
+  applyFindReplace,
   computeLineDiff,
   DIFF_CONTEXT_LINES,
   type DiffLine,
   type DiffPart,
   extractPureAppend,
+  type FindReplaceInput,
+  type FindReplaceResult,
   formatLineDiffSummary,
   groupDiffParts,
   type LineDiffResult,
@@ -224,12 +286,16 @@ export {
   type ExtractedWikiLink,
   extractMarkdownChecklists,
   extractMarkdownHeadings,
+  extractMarkdownSection,
   extractWikiLinks,
   findActiveSlashTrigger,
   findActiveWikiTrigger,
+  findMarkdownHeading,
+  githubHeadingSlug,
   type MarkdownChecklistItem,
   type MarkdownHeading,
   normalizeWikiTarget,
+  parseWikiTarget,
   rewriteWikiLinks,
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
@@ -537,8 +603,10 @@ export const SpaceSchema = z.object({
   color: z.string(),
   template: SpaceTemplateSchema,
   repoPath: z.string().nullable(),
+  position: z.number().int().min(0),
   settings: z.record(z.string(), z.unknown()),
   version: z.number().int(),
+  archivedAt: z.string().nullable(),
   deletedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -552,6 +620,48 @@ export const ExplicitEntityIdSchema = z
   .max(64)
   .regex(/^[A-Za-z0-9_-]+$/);
 
+export const SpaceAgentInstructionsSchema = z
+  .string()
+  .refine((s) => !s.includes("\0"), "Instructions for agents can only hold text")
+  .refine(
+    (s) => s.replace(/\r\n?/g, "\n").trim().length <= MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
+    "Instructions for agents can have at most 4,000 letters",
+  );
+
+export const CreateSpaceStatusInputSchema = z.object({
+  name: z.string().trim().min(1).max(48),
+  group: StatusGroupSchema,
+  color: z.string().trim().min(1).max(32).optional(),
+  isDefault: z.boolean().optional(),
+});
+export type CreateSpaceStatusInput = z.infer<typeof CreateSpaceStatusInputSchema>;
+
+export const CreateSpaceFieldInputSchema = z.object({
+  label: z.string().trim().min(1).max(60),
+  type: FieldTypeSchema,
+  options: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+});
+export type CreateSpaceFieldInput = z.infer<typeof CreateSpaceFieldInputSchema>;
+
+export const CreateSpaceLabelInputSchema = z.object({
+  name: z.string().trim().min(1).max(48),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, "Expected hex color (#rrggbb)")
+    .optional(),
+});
+export type CreateSpaceLabelInput = z.infer<typeof CreateSpaceLabelInputSchema>;
+
+export const CreateSpaceTemplateInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(240),
+  description: z.string().max(20_000).optional(),
+  priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(),
+  labelNames: z.array(z.string().trim().min(1).max(48)).max(20).optional(),
+  subtasks: z.array(z.string().trim().min(1).max(240)).max(25).optional(),
+});
+export type CreateSpaceTemplateInput = z.infer<typeof CreateSpaceTemplateInputSchema>;
+
 export const CreateSpaceInputSchema = z.object({
   id: ExplicitEntityIdSchema.optional(),
   name: z.string().trim().min(1).max(80),
@@ -560,6 +670,11 @@ export const CreateSpaceInputSchema = z.object({
   color: z.string().max(32).optional(),
   template: SpaceTemplateSchema.optional(),
   repoPath: z.string().trim().min(1).nullable().optional(),
+  statuses: z.array(CreateSpaceStatusInputSchema).min(1).max(20).optional(),
+  fields: z.array(CreateSpaceFieldInputSchema).max(30).optional(),
+  labels: z.array(CreateSpaceLabelInputSchema).max(50).optional(),
+  templates: z.array(CreateSpaceTemplateInputSchema).max(30).optional(),
+  instructions: SpaceAgentInstructionsSchema.optional(),
 });
 export type CreateSpaceInput = z.infer<typeof CreateSpaceInputSchema>;
 
@@ -657,14 +772,6 @@ function createSafeRecordSchema(label: string) {
     .pipe(z.record(z.string(), z.unknown()));
 }
 
-export const SpaceAgentInstructionsSchema = z
-  .string()
-  .refine((s) => !s.includes("\0"), "Instructions for agents can only hold text")
-  .refine(
-    (s) => s.replace(/\r\n?/g, "\n").trim().length <= MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
-    "Instructions for agents can have at most 4,000 letters",
-  );
-
 /** Only the settings to change. A setting with the value null is removed. */
 export const SpaceSettingsPatchSchema = createSafeRecordSchema("settings").superRefine(
   (val, ctx) => {
@@ -704,10 +811,17 @@ export const UpdateSpaceInputSchema = z.object({
   icon: z.string().max(32).optional(),
   color: z.string().max(32).optional(),
   repoPath: z.string().trim().min(1).nullable().optional(),
+  archivedAt: IsoTimestampSchema.nullable().optional(),
   settings: SpaceSettingsPatchSchema.optional(),
   expectedVersion: z.number().int().positive().optional(),
 });
 export type UpdateSpaceInput = z.infer<typeof UpdateSpaceInputSchema>;
+
+export const ReorderSpacesInputSchema = z.object({
+  spaceIds: z.array(z.string().min(1)).min(1).max(500),
+  movedSpaceId: z.string().min(1).optional(),
+});
+export type ReorderSpacesInput = z.infer<typeof ReorderSpacesInputSchema>;
 
 // ---------------------------------------------------------------------------
 // Typed External Reference Links on Items (`item.meta.links`, Wave 21B)
@@ -814,16 +928,58 @@ export type WaitingOn = z.infer<typeof WaitingOnSchema>;
 export const WaitingOnFilterSchema = z.union([WaitingOnSchema, z.literal("none")]);
 export type WaitingOnFilter = z.infer<typeof WaitingOnFilterSchema>;
 
-export const RepeatFrequencySchema = z.enum(["daily", "weekdays", "weekly", "monthly"]);
+export const RepeatFrequencySchema = z.enum(REPEAT_FREQUENCIES);
 export type RepeatFrequency = z.infer<typeof RepeatFrequencySchema>;
 
 export const RepeatFromSchema = z.enum(["scheduled", "completion"]);
 export type RepeatFrom = z.infer<typeof RepeatFromSchema>;
 
-export const RepeatRuleSchema = z.object({
+export const RepeatWeekdaySchema = z.enum(REPEAT_WEEKDAYS);
+
+export const RepeatMonthWeekSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(-1),
+]);
+
+export const RepeatMonthWeekdaySchema = z.object({
+  week: RepeatMonthWeekSchema,
+  weekday: RepeatWeekdaySchema,
+});
+
+export const RepeatBreakSchema = z
+  .object({
+    from: DateKeySchema,
+    to: DateKeySchema,
+  })
+  .refine((brk) => brk.from <= brk.to, {
+    message: "A repeat break's end date must be on or after its start date.",
+  });
+
+const RepeatRuleBaseSchema = z.object({
   frequency: RepeatFrequencySchema,
-  interval: z.number().int().min(1).max(365).default(1),
+  interval: z.number().int().min(1).max(MAX_REPEAT_INTERVAL).default(1),
   from: RepeatFromSchema.default("scheduled"),
+  weekdays: z.array(RepeatWeekdaySchema).min(1).max(7).optional(),
+  monthWeekday: RepeatMonthWeekdaySchema.optional(),
+  monthLastDay: z.boolean().optional(),
+  until: DateKeySchema.optional(),
+  count: z.number().int().min(1).max(MAX_REPEAT_COUNT).optional(),
+  breaks: z.array(RepeatBreakSchema).max(MAX_REPEAT_BREAKS).optional(),
+});
+
+export const RepeatRuleSchema = RepeatRuleBaseSchema.transform((raw, ctx) => {
+  const checked = validateRepeatRule(raw);
+  if (!checked.ok) {
+    ctx.addIssue({
+      code: "custom",
+      message: checked.error,
+    });
+    return z.NEVER;
+  }
+  return checked.value;
 });
 export type RepeatRule = z.infer<typeof RepeatRuleSchema>;
 
@@ -835,6 +991,17 @@ export type SubtaskCount = z.infer<typeof SubtaskCountSchema>;
 
 export const DaySlotSchema = z.enum(["morning", "afternoon", "evening"]);
 export type DaySlot = z.infer<typeof DaySlotSchema>;
+
+export const StartTimeInputSchema = z
+  .string()
+  .refine((val) => normalizeStartTime(val) !== null, "Use a 24-hour time such as 14:30");
+
+export const ScheduledForInputSchema = z
+  .string()
+  .refine(
+    (val) => parseScheduledForInput(val) !== null,
+    "Use a date such as 2026-12-30, or a date and time such as 2026-12-30T14:30",
+  );
 
 export const EstimatedMinutesSchema = z.number().int().min(1).max(480);
 
@@ -860,6 +1027,7 @@ export const ItemSchema = z.object({
   parentId: z.string().nullable(),
   parentTitle: z.string().nullable().optional(),
   position: z.string(),
+  siblingPosition: z.string().nullable().optional(),
   fields: z.record(z.string(), z.unknown()),
   meta: z.record(z.string(), z.unknown()),
   source: ItemSourceSchema,
@@ -893,12 +1061,14 @@ export const CreateItemInputSchema = z.object({
   cycleId: z.string().nullable().optional(),
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
   position: OrderKeySchema.optional(),
+  siblingPosition: OrderKeySchema.nullable().optional(),
   fields: createSafeRecordSchema("fields").optional(),
   meta: ItemMetaSchema.optional(),
   source: ItemSourceSchema.optional(),
@@ -906,11 +1076,115 @@ export const CreateItemInputSchema = z.object({
 });
 export type CreateItemInput = z.infer<typeof CreateItemInputSchema>;
 
+export const MAX_PLAN_ITEMS = 200;
+export const MAX_DIRECT_AGENT_PLAN_ITEMS = 25;
+
+export const PlanKeySchema = z.string().trim().min(1).max(64);
+
+export const PlanSubtaskInputSchema = z.object({
+  key: PlanKeySchema,
+  title: z.string().trim().min(1).max(240),
+  description: z.string().optional(),
+  statusId: z.string().nullable().optional(),
+  priority: ItemPrioritySchema.optional(),
+  waitingOn: WaitingOnSchema.nullable().optional(),
+  waitingNote: z.string().max(500).nullable().optional(),
+  agentRef: z.string().max(500).nullable().optional(),
+  repeatRule: RepeatRuleSchema.nullable().optional(),
+  cycleId: z.string().nullable().optional(),
+  labelIds: z.array(z.string().min(1)).max(20).optional(),
+  blockedByIds: z.array(z.string().min(1)).max(20).optional(),
+  blockedByKeys: z.array(PlanKeySchema).max(20).optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
+  dueAt: DueAtInputSchema.nullable().optional(),
+  estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
+  daySlot: DaySlotSchema.nullable().optional(),
+  fields: createSafeRecordSchema("fields").optional(),
+  meta: ItemMetaSchema.optional(),
+});
+export type PlanSubtaskInput = z.infer<typeof PlanSubtaskInputSchema>;
+
+export const PlanItemInputSchema = PlanSubtaskInputSchema.extend({
+  spaceId: z.string().nullable().optional(),
+  type: ItemTypeSchema.optional(),
+  parentId: z.string().nullable().optional(),
+  subtasks: z.array(PlanSubtaskInputSchema).max(MAX_PLAN_ITEMS).optional(),
+});
+export type PlanItemInput = z.infer<typeof PlanItemInputSchema>;
+
+export const CreateItemsPlanInputSchema = z
+  .object({
+    items: z.array(PlanItemInputSchema).min(1).max(MAX_PLAN_ITEMS),
+  })
+  .superRefine((val, ctx) => {
+    const seenKeys = new Set<string>();
+    let total = 0;
+    for (let i = 0; i < val.items.length; i += 1) {
+      const item = val.items[i];
+      if (!item) continue;
+      total += 1;
+      if (seenKeys.has(item.key)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["items", i, "key"],
+          message: `Duplicate plan key "${item.key}"`,
+        });
+      }
+      seenKeys.add(item.key);
+      for (let j = 0; j < (item.subtasks?.length ?? 0); j += 1) {
+        const sub = item.subtasks?.[j];
+        if (!sub) continue;
+        total += 1;
+        if (seenKeys.has(sub.key)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["items", i, "subtasks", j, "key"],
+            message: `Duplicate plan key "${sub.key}"`,
+          });
+        }
+        seenKeys.add(sub.key);
+      }
+    }
+    if (total > MAX_PLAN_ITEMS) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["items"],
+        message: `A plan can have at most ${MAX_PLAN_ITEMS} items including subtasks (got ${total})`,
+      });
+    }
+  });
+export type CreateItemsPlanInput = z.infer<typeof CreateItemsPlanInputSchema>;
+
+export interface CreateItemsPlanResult {
+  items: Item[];
+  subtasks: Item[];
+  totalCount: number;
+  batchId: string;
+  createdByKey: Record<string, string>;
+}
+
+export const PlanItemEditSchema = z.object({
+  key: PlanKeySchema,
+  included: z.boolean().optional(),
+  title: z.string().trim().min(1).max(240).optional(),
+  scheduledFor: DateKeySchema.nullable().optional(),
+});
+export type PlanItemEdit = z.infer<typeof PlanItemEditSchema>;
+
+export const ApproveProposalInputSchema = z.object({
+  planEdits: z.array(PlanItemEditSchema).max(MAX_PLAN_ITEMS).optional(),
+});
+export type ApproveProposalInput = z.infer<typeof ApproveProposalInputSchema>;
+
 export const UpdateItemInputSchema = z.object({
   spaceId: z.string().nullable().optional(),
   type: ItemTypeSchema.optional(),
   title: z.string().trim().min(1).max(240).optional(),
   description: z.string().optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   statusId: z.string().nullable().optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
@@ -922,12 +1196,14 @@ export const UpdateItemInputSchema = z.object({
   addLabelIds: z.array(z.string().min(1)).max(20).optional(),
   removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
   position: OrderKeySchema.optional(),
+  siblingPosition: OrderKeySchema.nullable().optional(),
   /** Merged per-key into existing custom fields; setting a key to null removes it. */
   fields: createSafeRecordSchema("fields").optional(),
   meta: ItemMetaSchema.optional(),
@@ -947,11 +1223,17 @@ export const ReorderItemsInputSchema = z.object({
   spaceId: z.string().nullable().optional(),
   moves: z
     .array(
-      z.object({
-        id: z.string().min(1),
-        statusId: z.string().nullable().optional(),
-        position: OrderKeySchema,
-      }),
+      z
+        .object({
+          id: z.string().min(1),
+          statusId: z.string().nullable().optional(),
+          position: OrderKeySchema.optional(),
+          siblingPosition: OrderKeySchema.optional(),
+        })
+        .refine(
+          (move) => move.position !== undefined || move.siblingPosition !== undefined,
+          "Each move must specify position or siblingPosition",
+        ),
     )
     .min(1)
     .max(200),
@@ -968,7 +1250,8 @@ export const BulkUpdateItemPatchSchema = z
     cycleId: z.string().nullable().optional(),
     addLabelIds: z.array(z.string().min(1)).max(20).optional(),
     removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
-    scheduledFor: DateKeySchema.nullable().optional(),
+    scheduledFor: ScheduledForInputSchema.nullable().optional(),
+    startTime: StartTimeInputSchema.nullable().optional(),
     dueAt: DueAtInputSchema.nullable().optional(),
     estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
     daySlot: DaySlotSchema.nullable().optional(),
@@ -1028,6 +1311,44 @@ export const BulkDeleteItemsResultSchema = z.object({
   deletedCount: z.number().int().min(0),
 });
 export type BulkDeleteItemsResult = z.infer<typeof BulkDeleteItemsResultSchema>;
+
+export const ArchiveDoneAgeSchema = z.enum(["week", "month", "three_months", "all"]);
+export type ArchiveDoneAge = z.infer<typeof ArchiveDoneAgeSchema>;
+
+export const ArchiveDoneItemsInputSchema = z.object({
+  spaceId: z.string().min(1),
+  statusId: z.string().min(1),
+  olderThan: ArchiveDoneAgeSchema,
+  dateKey: DateKeySchema.optional(),
+});
+export type ArchiveDoneItemsInput = z.infer<typeof ArchiveDoneItemsInputSchema>;
+
+export const ArchiveDoneItemsPreviewSchema = z.object({
+  spaceId: z.string(),
+  statusId: z.string(),
+  statusName: z.string(),
+  dateKey: DateKeySchema,
+  counts: z.object({
+    week: z.number().int().min(0),
+    month: z.number().int().min(0),
+    three_months: z.number().int().min(0),
+    all: z.number().int().min(0),
+  }),
+  cutoffs: z.object({
+    week: DateKeySchema,
+    month: DateKeySchema,
+    three_months: DateKeySchema,
+  }),
+  hasMarkdownFolder: z.boolean(),
+});
+export type ArchiveDoneItemsPreview = z.infer<typeof ArchiveDoneItemsPreviewSchema>;
+
+export const ArchiveDoneItemsResultSchema = z.object({
+  batchId: z.string(),
+  archivedCount: z.number().int().min(0),
+  affectedSubtasks: z.number().int().min(0).optional(),
+});
+export type ArchiveDoneItemsResult = z.infer<typeof ArchiveDoneItemsResultSchema>;
 
 // ---------------------------------------------------------------------------
 // Reusable Space Item Templates (with Atomic Subtask Checklists)
@@ -1090,7 +1411,7 @@ export const InstantiateItemTemplateInputSchema = z.object({
   title: z.string().trim().min(1).max(240).optional(),
   statusId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   waitingNote: z.string().max(500).nullable().optional(),
@@ -1111,7 +1432,7 @@ export const DuplicateItemInputSchema = z.object({
   id: z.string().min(1),
   title: z.string().trim().min(1).max(240).optional(),
   includeSubtasks: z.boolean().default(true),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
 });
 export type DuplicateItemInput = z.infer<typeof DuplicateItemInputSchema>;
 
@@ -1159,7 +1480,10 @@ export type CreatePageInput = z.infer<typeof CreatePageInputSchema>;
 export const UpdatePageInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   contentMd: z.string().optional(),
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   spaceId: z.string().nullable().optional(),
   linkedItemId: z.string().nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
@@ -1182,7 +1506,10 @@ export const UpsertDailyLogInputSchema = z.object({
   /** Omit to open an existing daily log without overwriting its saved content. */
   contentMd: z.string().optional(),
   /** "append" safely appends below existing content instead of replacing it (required for Standing Order auto-approval). */
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   /** 0: only if there is no log for this day yet. */
   expectedVersion: z.number().int().nonnegative().optional(),
   /** As in `UpdatePageInputSchema`. */
@@ -1397,6 +1724,20 @@ export const HabitTargetHistoryEntrySchema = z.object({
 });
 export type HabitTargetHistoryEntry = z.infer<typeof HabitTargetHistoryEntrySchema>;
 
+export const HabitBreakSchema = z
+  .object({
+    from: DateKeySchema,
+    to: DateKeySchema.nullable(),
+  })
+  .refine((b) => b.to === null || b.to >= b.from, {
+    message: "Break end date must be on or after its start date",
+  });
+export type HabitBreak = z.infer<typeof HabitBreakSchema>;
+
+export const HabitDailyTargetSchema = z.number().positive().max(1_000_000);
+export const HabitEntryValueSchema = z.number().nonnegative().max(1_000_000);
+export const HabitUnitSchema = z.string().trim().max(32);
+
 export const HabitSchema = z.object({
   id: z.string(),
   spaceId: z.string().nullable(),
@@ -1404,6 +1745,10 @@ export const HabitSchema = z.object({
   description: z.string(),
   targetPerWeek: z.number().int().min(1).max(7),
   targetHistory: z.array(HabitTargetHistoryEntrySchema).default([]),
+  position: z.string().default(""),
+  breaks: z.array(HabitBreakSchema).default([]),
+  dailyTarget: HabitDailyTargetSchema.nullable().default(null),
+  unit: HabitUnitSchema.default(""),
   color: z.string(),
   archivedAt: IsoTimestampSchema.nullable(),
   deletedAt: IsoTimestampSchema.nullable(),
@@ -1417,6 +1762,7 @@ export const HabitEntrySchema = z.object({
   habitId: z.string(),
   dateKey: DateKeySchema,
   completed: z.boolean(),
+  value: HabitEntryValueSchema.nullable().default(null),
   note: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -1426,7 +1772,9 @@ export type HabitEntry = z.infer<typeof HabitEntrySchema>;
 export const HabitDayCellSchema = z.object({
   dateKey: DateKeySchema,
   completed: z.boolean(),
+  value: HabitEntryValueSchema.nullable().optional(),
   note: z.string().optional(),
+  onBreak: z.boolean().optional(),
 });
 export type HabitDayCell = z.infer<typeof HabitDayCellSchema>;
 
@@ -1436,15 +1784,29 @@ export const HabitWithProgressSchema = z.object({
   completedToday: z.boolean(),
   /** On how many days of this week it was done. */
   completedThisWeek: z.number().int(),
+  /** Effective days needed this week (accounting for first-week share and breaks). */
+  targetThisWeek: z.number().int().min(0).max(7).optional(),
   /** How many days can still go by without it this week. Null once that no longer matters. */
   daysToSpare: z.number().int().nullable(),
   /** Weeks that met the goal. This one only counts once it does. */
   weeksInARow: z.number().int(),
   mostWeeksInARow: z.number().int(),
   totalCompletions: z.number().int(),
+  /** True when the target date falls inside an active break on this habit. */
+  onBreak: z.boolean().optional(),
+  /** Active break covering the target date, if any. */
+  activeBreak: HabitBreakSchema.nullable().optional(),
+  /** Numeric amount logged on the target day (present for numeric habits). */
+  valueToday: HabitEntryValueSchema.optional(),
+  /** Sum of numeric amounts logged this week up to the target day. */
+  totalThisWeek: HabitEntryValueSchema.optional(),
+  /** Sum of numeric amounts logged in the previous Monday–Sunday week. */
+  totalLastWeek: HabitEntryValueSchema.optional(),
+  /** All-time sum of numeric amounts logged up to the target day. */
+  totalValue: HabitEntryValueSchema.optional(),
   /** The last two weeks, with today at the end. */
   recentDays: z.array(HabitDayCellSchema),
-  /** Logged days within an explicitly requested `[from, to]` range (completed or with a note). */
+  /** Logged days within an explicitly requested `[from, to]` range (completed, valued, or with a note). */
   rangeDays: z.array(HabitDayCellSchema).optional(),
 });
 export type HabitWithProgress = z.infer<typeof HabitWithProgressSchema>;
@@ -1463,6 +1825,10 @@ export const CreateHabitInputSchema = z.object({
   description: z.string().max(400).optional(),
   targetPerWeek: z.number().int().min(1).max(7).optional(),
   targetHistory: z.array(HabitTargetHistoryEntrySchema).max(520).optional(),
+  position: OrderKeySchema.optional(),
+  breaks: z.array(HabitBreakSchema).max(200).optional(),
+  dailyTarget: HabitDailyTargetSchema.nullable().optional(),
+  unit: HabitUnitSchema.optional(),
   color: z.string().trim().min(1).max(32).optional(),
 });
 export type CreateHabitInput = z.infer<typeof CreateHabitInputSchema>;
@@ -1472,17 +1838,52 @@ export const UpdateHabitInputSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   description: z.string().max(400).optional(),
   targetPerWeek: z.number().int().min(1).max(7).optional(),
+  position: OrderKeySchema.optional(),
+  breaks: z.array(HabitBreakSchema).max(200).optional(),
+  dailyTarget: HabitDailyTargetSchema.nullable().optional(),
+  unit: HabitUnitSchema.optional(),
   color: z.string().trim().min(1).max(32).optional(),
   archivedAt: IsoTimestampSchema.nullable().optional(),
 });
 export type UpdateHabitInput = z.infer<typeof UpdateHabitInputSchema>;
 
-export const LogHabitInputSchema = z.object({
-  habitId: z.string().min(1),
-  dateKey: DateKeySchema,
-  completed: z.boolean(),
-  note: z.string().max(300).optional(),
+export const ReorderHabitsInputSchema = z.object({
+  spaceId: z.string().nullable().optional(),
+  ids: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(500)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate habit IDs are not allowed"),
 });
+export type ReorderHabitsInput = z.infer<typeof ReorderHabitsInputSchema>;
+
+export const SetHabitsBreakInputSchema = z
+  .object({
+    habitIds: z.array(z.string().min(1)).min(1).max(500).optional(),
+    spaceId: z.string().nullable().optional(),
+    action: z.enum(["start", "end"]),
+    from: DateKeySchema.optional(),
+    to: DateKeySchema.nullable().optional(),
+  })
+  .refine((v) => !v.from || !v.to || v.to >= v.from, {
+    message: "Break end date must be on or after its start date",
+  });
+export type SetHabitsBreakInput = z.infer<typeof SetHabitsBreakInputSchema>;
+
+export const LogHabitInputSchema = z
+  .object({
+    habitId: z.string().min(1),
+    dateKey: DateKeySchema,
+    /** Optional list of dates (up to 31) to log together in one undoable batch. */
+    dateKeys: z.array(DateKeySchema).min(1).max(31).optional(),
+    completed: z.boolean().optional(),
+    value: HabitEntryValueSchema.nullable().optional(),
+    note: z.string().max(300).optional(),
+  })
+  .refine(
+    (v) => v.completed !== undefined || v.value !== undefined || v.note !== undefined,
+    "Provide completed, value, or note",
+  );
 export type LogHabitInput = z.infer<typeof LogHabitInputSchema>;
 
 export const ListHabitsQuerySchema = z.object({
@@ -1678,8 +2079,61 @@ export const ProposalBasedOnSchema = z.object({
 });
 export type ProposalBasedOn = z.infer<typeof ProposalBasedOnSchema>;
 
+export const ProposalFullTextSchema = z.object({
+  field: z.string(),
+  label: z.string(),
+  caption: z.string().optional(),
+  text: z.string(),
+});
+export type ProposalFullText = z.infer<typeof ProposalFullTextSchema>;
+
+export const ProposalPlanSubtaskSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  description: z.string().nullable().optional(),
+  priority: z.string().nullable(),
+  scheduledFor: z.string().nullable(),
+  dueOn: z.string().nullable(),
+  blockedByKeys: z.array(z.string()),
+  existingBlockedByTitles: z.array(z.string()),
+});
+export type ProposalPlanSubtask = z.infer<typeof ProposalPlanSubtaskSchema>;
+
+export const ProposalPlanItemSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  spaceName: z.string().nullable(),
+  statusName: z.string().nullable(),
+  description: z.string().nullable().optional(),
+  priority: z.string().nullable(),
+  scheduledFor: z.string().nullable(),
+  dueOn: z.string().nullable(),
+  blockedByKeys: z.array(z.string()),
+  existingBlockedByTitles: z.array(z.string()),
+  subtasks: z.array(ProposalPlanSubtaskSchema),
+});
+export type ProposalPlanItem = z.infer<typeof ProposalPlanItemSchema>;
+
+export const ProposalPlanSchema = z.object({
+  spaceName: z.string().nullable(),
+  totalItems: z.number().int().min(0),
+  items: z.array(ProposalPlanItemSchema),
+});
+export type ProposalPlan = z.infer<typeof ProposalPlanSchema>;
+
 export const ProposalDiffSummarySchema = z.object({
-  entityType: z.enum(["item", "page", "space", "label", "cycle", "habit", "field", "workspace"]),
+  entityType: z.enum([
+    "item",
+    "page",
+    "space",
+    "status",
+    "template",
+    "label",
+    "cycle",
+    "habit",
+    "field",
+    "workspace",
+  ]),
   entityId: z.string().nullable(),
   /** Null with an `entityId` means the target no longer exists. */
   entityTitle: z.string().nullable(),
@@ -1691,6 +2145,10 @@ export const ProposalDiffSummarySchema = z.object({
   notes: z.array(z.string()).optional(),
   /** Full before/after text diffs for human approval cards (omitted from agent responses). */
   textDiffs: z.array(ProposalTextDiffSchema).optional(),
+  /** Full unclipped text blocks shown plainly on human approval cards (such as Space agent instructions). */
+  fullTexts: z.array(ProposalFullTextSchema).optional(),
+  /** Ordered editable plan preview for `items.create_plan` proposals. */
+  plan: ProposalPlanSchema.optional(),
   /** Source item (such as an email) that prompted the proposal (omitted from agent responses). */
   basedOn: ProposalBasedOnSchema.optional(),
   /** True when the target changed since the agent read it (expectedVersion mismatch). */
@@ -1816,6 +2274,18 @@ export const BatchCommentSummarySchema = z.object({
 });
 export type BatchCommentSummary = z.infer<typeof BatchCommentSummarySchema>;
 
+export const BatchEventEntrySchema = EventLogEntrySchema.extend({
+  /** Human-readable field diffs (same as History). */
+  changes: z.array(FieldChangeSchema).optional(),
+  /** Parent item title when this entry is about a subtask. */
+  parentTitle: z.string().nullable().optional(),
+  /** Live Space ID for entities like pages so clicking opens them in the right Space. */
+  spaceId: z.string().nullable().optional(),
+  /** Active undo event ID when this change is currently undone, enabling single-change Redo. */
+  undoEventId: z.string().nullable().optional(),
+});
+export type BatchEventEntry = z.infer<typeof BatchEventEntrySchema>;
+
 export const AgentBatchSummarySchema = z.object({
   batchId: z.string(),
   actorType: ActorTypeSchema,
@@ -1828,7 +2298,7 @@ export const AgentBatchSummarySchema = z.object({
   summary: z.string(),
   firstCreatedAt: z.string(),
   lastCreatedAt: z.string(),
-  events: z.array(EventLogEntrySchema),
+  events: z.array(BatchEventEntrySchema),
   undoPreview: UndoBatchPreviewSchema.optional(),
   /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
   comments: z.array(BatchCommentSummarySchema).optional(),
@@ -1848,7 +2318,9 @@ export const BackupInfoSchema = z.object({
   filename: z.string(),
   sizeBytes: z.number().int(),
   createdAt: z.string(),
-  /** Set when the file is 0 bytes or does not have a valid SQLite 3 header. */
+  /** True when the backup file is password-encrypted (off-site encrypted copy). */
+  encrypted: z.boolean().optional(),
+  /** Set when the file is 0 bytes or does not have a valid SQLite 3 (or encrypted backup) header. */
   invalidReason: BackupInvalidReasonSchema.optional(),
   /** Subfolder name identifying which computer wrote this backup copy, when inside a computer folder. */
   computerName: z.string().nullable().optional(),
@@ -1910,8 +2382,54 @@ export const RestoreBackupInputSchema = z.object({
   source: BackupSourceSchema.optional(),
   computerName: z.string().max(128).nullable().optional(),
   dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
 });
 export type RestoreBackupInput = z.infer<typeof RestoreBackupInputSchema>;
+
+export const VerifyBackupInputSchema = z.object({
+  source: BackupSourceSchema.optional(),
+  computerName: z.string().max(128).nullable().optional(),
+  dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
+});
+export type VerifyBackupInput = z.infer<typeof VerifyBackupInputSchema>;
+
+export const BackupExistingCopiesActionSchema = z.enum(["encrypt", "delete", "leave"]);
+export type BackupExistingCopiesAction = z.infer<typeof BackupExistingCopiesActionSchema>;
+
+export const EnableBackupEncryptionInputSchema = z.object({
+  password: z.string().min(8).max(1024),
+  existingCopies: BackupExistingCopiesActionSchema.optional(),
+  dir: z.string().trim().min(1).max(500).optional(),
+  computerName: z.string().trim().min(1).max(64).optional(),
+  autoCopy: z.boolean().optional(),
+});
+export type EnableBackupEncryptionInput = z.infer<typeof EnableBackupEncryptionInputSchema>;
+
+export const InspectUnencryptedOffsiteInputSchema = z.object({
+  dir: z.string().trim().min(1).max(500).optional(),
+});
+export type InspectUnencryptedOffsiteInput = z.infer<typeof InspectUnencryptedOffsiteInputSchema>;
+
+export const UnencryptedOffsiteSummarySchema = z.object({
+  unencryptedBackups: z.number().int().min(0),
+  unencryptedFiles: z.number().int().min(0),
+});
+export type UnencryptedOffsiteSummary = z.infer<typeof UnencryptedOffsiteSummarySchema>;
+
+export const BackupEncryptionMigrationResultSchema = z.object({
+  encryptedBackups: z.number().int().min(0),
+  encryptedFiles: z.number().int().min(0),
+  deletedBackups: z.number().int().min(0),
+  deletedFiles: z.number().int().min(0),
+  failed: z.array(
+    z.object({
+      filename: z.string(),
+      error: z.string(),
+    }),
+  ),
+});
+export type BackupEncryptionMigrationResult = z.infer<typeof BackupEncryptionMigrationResultSchema>;
 
 export const BackupDestinationKindSchema = z.enum([
   "google_drive",
@@ -1935,6 +2453,8 @@ export const BackupOffsiteConfigSchema = z.object({
   dir: z.string().nullable(),
   autoCopy: z.boolean(),
   computerName: z.string().optional(),
+  /** Whether copies written to the off-site folder are password-encrypted (off by default). */
+  encrypt: z.boolean().optional(),
   lastSyncedAt: z.string().nullable(),
   lastError: z.string().nullable(),
   firstErrorAt: z.string().nullable().optional(),
@@ -1954,6 +2474,15 @@ export const BackupOffsiteSyncFailureSchema = z.object({
   error: z.string(),
 });
 
+export const BackupOffsiteCopyProgressSchema = z.object({
+  phase: z.enum(["preparing", "backups", "files"]),
+  copiedBackups: z.number().int().min(0),
+  totalBackups: z.number().int().min(0),
+  copiedFiles: z.number().int().min(0),
+  totalFiles: z.number().int().min(0),
+});
+export type BackupOffsiteCopyProgress = z.infer<typeof BackupOffsiteCopyProgressSchema>;
+
 export const BackupOffsiteSyncResultSchema = z.object({
   targetDir: z.string(),
   copied: z.array(z.string()),
@@ -1963,6 +2492,10 @@ export const BackupOffsiteSyncResultSchema = z.object({
   failed: z.array(BackupOffsiteSyncFailureSchema),
   syncedAt: z.string(),
   createdFolder: z.boolean().optional(),
+  /** True when backups landed and attached files continue copying in the background. */
+  filesInProgress: z.boolean().optional(),
+  /** Live progress snapshot when files continue copying in the background. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
 });
 export type BackupOffsiteSyncResult = z.infer<typeof BackupOffsiteSyncResultSchema>;
 
@@ -1980,6 +2513,14 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),
+  /** Live reason when the folder isn't accessible or isn't answering right now. */
+  statusError: z.string().nullable().optional(),
+  /** True when attached file presence could not be verified, so missing file counts must not be shown. */
+  filesCountUnknown: z.boolean().optional(),
+  /** Live progress when a copy into this folder is currently running. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
+  /** True when the local private 0600 `backup.key` file is present and valid on this computer. */
+  encryptionKeyPresent: z.boolean().optional(),
 });
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 
@@ -1989,6 +2530,19 @@ export const SavedCycleStatusSchema = z.enum(["upcoming", "active", "completed"]
 export const CycleStatusSchema = z.enum([...SavedCycleStatusSchema.options, "overdue"]);
 export type CycleStatus = z.infer<typeof CycleStatusSchema>;
 
+export const CycleFinishedSummarySchema = z.object({
+  totalItems: z.number().int().min(0),
+  completedItems: z.number().int().min(0),
+  canceledItems: z.number().int().min(0).default(0),
+  movedItems: z.number().int().min(0).default(0),
+  movedToCycleId: z.string().nullable().default(null),
+  movedToCycleName: z.string().nullable().default(null),
+  tookOut: z.boolean().optional(),
+  addedAfterStart: z.number().int().min(0).optional(),
+  finishedAt: IsoTimestampSchema,
+});
+export type CycleFinishedSummary = z.infer<typeof CycleFinishedSummarySchema>;
+
 export const CycleSchema = z.object({
   id: z.string(),
   spaceId: z.string(),
@@ -1997,6 +2551,7 @@ export const CycleSchema = z.object({
   startDate: DateKeySchema,
   endDate: DateKeySchema,
   status: CycleStatusSchema,
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
   deletedAt: IsoTimestampSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -2009,6 +2564,10 @@ export const CycleWithProgressSchema = z.object({
   completedItems: z.number().int().min(0),
   inProgressItems: z.number().int().min(0),
   percentComplete: z.number().int().min(0).max(100),
+  canceledItems: z.number().int().min(0).optional(),
+  remainingMinutes: z.number().int().min(0).optional(),
+  unestimatedOpenItems: z.number().int().min(0).optional(),
+  addedAfterStart: z.number().int().min(0).optional(),
 });
 export type CycleWithProgress = z.infer<typeof CycleWithProgressSchema>;
 
@@ -2020,6 +2579,7 @@ export const CreateCycleInputSchema = z.object({
   startDate: DateKeySchema,
   endDate: DateKeySchema,
   status: SavedCycleStatusSchema.optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type CreateCycleInput = z.infer<typeof CreateCycleInputSchema>;
 
@@ -2029,6 +2589,7 @@ export const UpdateCycleInputSchema = z.object({
   startDate: DateKeySchema.optional(),
   endDate: DateKeySchema.optional(),
   status: SavedCycleStatusSchema.optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type UpdateCycleInput = z.infer<typeof UpdateCycleInputSchema>;
 
@@ -2083,13 +2644,14 @@ export const ItemGroupCountsSchema = z.object({
   priority: z.record(z.string(), z.number().int().min(0)),
   waitingOn: z.record(z.string(), z.number().int().min(0)),
   schedule: z.record(z.string(), z.number().int().min(0)),
+  cycle: z.record(z.string(), z.number().int().min(0)).optional(),
 });
 export type ItemGroupCounts = z.infer<typeof ItemGroupCountsSchema>;
 
 export const ListItemsQuerySchema = z.object({
   idPrefix: ItemIdPrefixSchema.optional(),
   spaceId: z.string().optional(),
-  cycleId: z.string().optional(),
+  cycleId: commaList(z.string().min(1), 100).optional(),
   labelId: commaList(z.string(), 100).optional(),
   statusId: commaList(z.string(), 100).optional(),
   statusGroup: commaList(StatusGroupSchema, 5).optional(),
@@ -2107,6 +2669,8 @@ export const ListItemsQuerySchema = z.object({
   updatedBefore: DateKeySchema.optional(),
   completedFrom: DateKeySchema.optional(),
   completedTo: DateKeySchema.optional(),
+  /** Local day (YYYY-MM-DD): keeps open items and completed items finished on or after this day. */
+  recentCompletedFrom: DateKeySchema.optional(),
   waitingOn: commaList(z.union([WaitingOnFilterSchema, z.literal("any")]), 6).optional(),
   unscheduled: z.enum(["true", "false"]).optional(),
   repeating: z.enum(["true", "false"]).optional(),
@@ -2137,6 +2701,9 @@ export const ListPagesQuerySchema = z.object({
   dateKey: DateKeySchema.optional(),
   linkedItemId: z.string().optional(),
   q: z.string().max(200).optional(),
+  titleExact: z.string().max(200).optional(),
+  titleContains: z.string().max(200).optional(),
+  preferSpaceId: z.string().optional(),
   sort: PageSortSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).optional(),
@@ -2183,6 +2750,8 @@ export const ListEventsQuerySchema = z.object({
   afterSeq: z.coerce.number().int().min(0).optional(),
   actorType: ActorTypeSchema.optional(),
   entityType: z.string().trim().min(1).max(40).optional(),
+  threadId: z.string().trim().min(1).max(120).optional(),
+  batchId: z.string().trim().min(1).max(120).optional(),
   q: z.string().trim().max(120).optional(),
 });
 
@@ -2196,14 +2765,16 @@ export type ListHistoryQuery = z.infer<typeof ListHistoryQuerySchema>;
 export const SearchQuerySchema = z.object({
   q: z.string().max(200).default(""),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).max(10_000).optional(),
   spaceId: z.string().optional(),
-  entityType: z.enum(["all", "item", "page"]).optional(),
+  entityType: z.enum(["all", "item", "page", "habit"]).optional(),
   status: z.enum(["all", "open", "done"]).optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: z.union([WaitingOnSchema, z.literal("any"), z.literal("none")]).optional(),
   labelId: commaList(z.string(), 100).optional(),
   labelIds: commaList(z.string(), 100).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
+  archivedLast: z.enum(["true", "false"]).optional(),
   includeTrashCount: z.enum(["true", "false"]).optional(),
 });
 
@@ -2230,7 +2801,7 @@ export const BootstrapQuerySchema = z.object({
 });
 
 export const SearchResultSchema = z.object({
-  entityType: z.enum(["item", "page"]),
+  entityType: z.enum(["item", "page", "habit"]),
   id: z.string(),
   title: z.string(),
   /** The words around what was found, without Markdown. Empty when the title says it all. */
@@ -2238,9 +2809,12 @@ export const SearchResultSchema = z.object({
   spaceId: z.string().nullable(),
   parentId: z.string().nullable().optional(),
   parentTitle: z.string().nullable().optional(),
-  matchSource: z.enum(["item", "comment"]).optional(),
+  matchSource: z.enum(["item", "comment", "habit_note"]).optional(),
+  /** When a search matched a habit's daily note, the date of that note so clicking opens that day. */
+  dateKey: DateKeySchema.nullable().optional(),
   completed: z.boolean().optional(),
   archived: z.boolean().optional(),
+  spaceArchived: z.boolean().optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   scheduledFor: DateKeySchema.nullable().optional(),
@@ -2355,6 +2929,7 @@ export const SpaceSavedViewSchema = z.preprocess(
     priorities: z.array(ItemPrioritySchema).max(5).default([]),
     waitingOn: z.array(WaitingOnFilterSchema).max(5).default([]),
     labelIds: FilterIdsSchema.default([]),
+    cycleIds: FilterIdsSchema.default([]),
     dueWindow: SmartViewDueWindowSchema.default("any"),
     blockedState: BlockedStateSchema.default("all"),
     showCompleted: z.boolean().default(true),
@@ -2367,10 +2942,34 @@ export type SpaceSavedView = z.infer<typeof SpaceSavedViewSchema>;
 export const SpaceSavedViewsArraySchema = z
   .array(SpaceSavedViewSchema)
   .max(MAX_SPACE_SAVED_VIEWS)
-  .refine(
-    (list) => new Set(list.map((v) => v.id)).size === list.length,
-    "Space saved view IDs must be unique within a Space",
-  );
+  .superRefine((list, ctx) => {
+    const seenIds = new Set<string>();
+    const seenNames = new Map<string, string>();
+    for (let i = 0; i < list.length; i += 1) {
+      const view = list[i];
+      if (!view) continue;
+      if (seenIds.has(view.id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i, "id"],
+          message: "Space saved view IDs must be unique within a Space",
+        });
+      } else {
+        seenIds.add(view.id);
+      }
+      const normName = view.name.trim().toLowerCase();
+      const existingName = seenNames.get(normName);
+      if (existingName !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i, "name"],
+          message: `There is already a view “${existingName}”`,
+        });
+      } else {
+        seenNames.set(normName, view.name.trim());
+      }
+    }
+  });
 
 export function readSavedViews(settings: Record<string, unknown>): SpaceSavedView[] {
   if (!Array.isArray(settings.savedViews)) return [];
@@ -2455,6 +3054,7 @@ export const ReminderSettingsSchema = z.object({
   morningReminderEnabled: z.boolean(),
   morningReminderTime: ReminderTimeSchema,
   calendarFeedReminders: z.boolean(),
+  timedItemReminderEnabled: z.boolean(),
 });
 
 export const UpdateReminderSettingsInputSchema = z
@@ -2462,6 +3062,7 @@ export const UpdateReminderSettingsInputSchema = z
     morningReminderEnabled: z.boolean().optional(),
     morningReminderTime: ReminderTimeSchema.optional(),
     calendarFeedReminders: z.boolean().optional(),
+    timedItemReminderEnabled: z.boolean().optional(),
   })
   .strict();
 
@@ -2488,6 +3089,11 @@ export const BootstrapActiveCycleSchema = z.object({
   totalItems: z.number().int(),
   inProgressItems: z.number().int(),
   percentComplete: z.number().int(),
+  canceledItems: z.number().int().optional(),
+  remainingMinutes: z.number().int().optional(),
+  unestimatedOpenItems: z.number().int().optional(),
+  addedAfterStart: z.number().int().optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type BootstrapActiveCycle = z.infer<typeof BootstrapActiveCycleSchema>;
 
@@ -2560,6 +3166,14 @@ export const BootstrapPayloadSchema = z.object({
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
   answeredByUser: z.array(AnsweredByUserItemSchema).optional(),
+  /** Agent-only: describes partial visibility and outside-of-Space access without naming closed Spaces. */
+  agentScope: z
+    .object({
+      allowsGlobal: z.boolean(),
+      closedSpaceCount: z.number().int().min(0),
+      globalLevel: z.enum(AGENT_ACCESS_LEVELS),
+    })
+    .optional(),
   counts: z.object({
     intake: z.number().int(),
     today: z.number().int(),
@@ -2600,7 +3214,9 @@ export type MetricsDay = z.infer<typeof MetricsDaySchema>;
 
 export const MetricsSpaceSchema = MetricsTotalsSchema.extend({
   /** Null for everything that is in no Space. */
-  space: SpaceSchema.pick({ id: true, name: true, slug: true, color: true }).nullable(),
+  space: SpaceSchema.pick({ id: true, name: true, slug: true, color: true })
+    .extend({ archivedAt: z.string().nullable().optional() })
+    .nullable(),
 });
 export type MetricsSpace = z.infer<typeof MetricsSpaceSchema>;
 
@@ -2796,6 +3412,12 @@ export interface BackupVerifyResult {
   ok: boolean;
   filePath: string;
   sizeBytes: number;
+  /** True when the backup file is password-encrypted. */
+  encrypted?: boolean;
+  /** True when verifying this encrypted backup needs the user's password. */
+  passwordRequired?: boolean;
+  /** True when a supplied password did not match this encrypted backup. */
+  wrongPassword?: boolean;
   integrityOk: boolean;
   foreignKeysOk: boolean;
   fts5Ok: boolean;
@@ -3361,6 +3983,8 @@ export type SpaceExternalLinkedPagesGroup = z.infer<typeof SpaceExternalLinkedPa
 
 export const SpaceDeleteInfoSchema = z.object({
   externalLinkedPages: z.array(SpaceExternalLinkedPagesGroupSchema),
+  completedItemsCount: CountSchema.optional(),
+  focusMinutes: CountSchema.optional(),
 });
 export type SpaceDeleteInfo = z.infer<typeof SpaceDeleteInfoSchema>;
 

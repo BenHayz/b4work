@@ -2,7 +2,7 @@ import type { ItemPriority, WaitingOn } from "./index.ts";
 import { normalizeLabelName } from "./labels.ts";
 import { capitalize } from "./words.ts";
 
-export type SearchEntityFilter = "all" | "item" | "page";
+export type SearchEntityFilter = "all" | "item" | "page" | "habit";
 export type SearchStatusFilter = "all" | "open" | "done";
 export type SearchWaitingFilter = WaitingOn | "any" | "none";
 
@@ -29,7 +29,7 @@ export interface SearchFilterChip {
 export interface ParsedSearchQuery {
   textQuery: string;
   spaceId?: string | null;
-  entityType?: "item" | "page";
+  entityType?: "item" | "page" | "habit";
   status?: "open" | "done";
   priority?: ItemPriority;
   waitingOn?: SearchWaitingFilter;
@@ -83,7 +83,7 @@ function normalizeKey(s: string): string {
  *
  * Supported operators (case-insensitive):
  * - `in:<slug|name|none>` / `space:<slug|name|none>`
- * - `type:item|items|page|pages`
+ * - `type:item|items|page|pages|habit|habits`
  * - `is:open|done|completed`
  * - `p:urgent|high|medium|low|none` / `priority:...` / `p1..p4`
  * - `waiting:me|agent|other|date|any|none` (ignores `agent` when `allowAgent === false`)
@@ -93,14 +93,15 @@ export function parseSearchQuery(
   raw: string,
   spaces: readonly SearchSpaceOption[] = [],
   labels: readonly SearchLabelOption[] = [],
-  options: { allowAgent?: boolean; allowPages?: boolean } = {},
+  options: { allowAgent?: boolean; allowPages?: boolean; allowHabits?: boolean } = {},
 ): ParsedSearchQuery {
   const allowAgent = options.allowAgent !== false;
   const allowPages = options.allowPages !== false;
+  const allowHabits = options.allowHabits !== false;
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
 
   let spaceId: string | null | undefined;
-  let entityType: "item" | "page" | undefined;
+  let entityType: "item" | "page" | "habit" | undefined;
   let status: "open" | "done" | undefined;
   let priority: ItemPriority | undefined;
   let waitingOn: SearchWaitingFilter | undefined;
@@ -168,6 +169,11 @@ export function parseSearchQuery(
         if ((val === "page" || val === "pages" || val === "doc" || val === "docs") && allowPages) {
           entityType = "page";
           chips.push({ key: "entityType", label: "Pages", rawToken: tok });
+          continue;
+        }
+        if ((val === "habit" || val === "habits") && allowHabits) {
+          entityType = "habit";
+          chips.push({ key: "entityType", label: "Habits", rawToken: tok });
           continue;
         }
       }

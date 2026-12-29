@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asAgent } from "./support/agents.mjs";
 import { startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows, waitUntil } from "./support/lists.mjs";
 
 /** Opens a new page with this text. */
 async function openPage(t, contentMd, { phone } = {}) {
@@ -174,7 +174,7 @@ test("the list of pages is next to the cursor, and a link opens its page", async
 
   await text.getByText("Recipe ideas").click();
   await text.getByText("Cinnamon buns").waitFor();
-  assert.equal(await title(page).inputValue(), "Recipe ideas");
+  await shows(() => title(page).inputValue(), "Recipe ideas");
   await page.goBack();
 
   // A page that is not there yet starts with the first click on a link to it
@@ -183,7 +183,7 @@ test("the list of pages is next to the cursor, and a link opens its page", async
   await text.getByText("Prices").click();
   const mentions = page.getByRole("region", { name: "Mentioned in" });
   await mentions.getByRole("button", { name: /^Second bakery/ }).waitFor();
-  assert.equal(await title(page).inputValue(), "Prices");
+  await shows(() => title(page).inputValue(), "Prices");
   await keys.type("Buns: 2.50");
   await waitUntil(
     async () => (await api("GET", "/api/pages?q=Prices&includeContent=true")).pages,
@@ -204,7 +204,7 @@ test("a line becomes an item, which opens from the page", async (t) => {
   await text.getByRole("button", { name: "Item", exact: true }).click();
   const panel = page.getByRole("complementary", { name: "Item", exact: true });
   await panel.waitFor();
-  assert.equal(await panel.getByLabel("Item title").inputValue(), "Order the ovens");
+  await shows(() => panel.getByLabel("Item title").inputValue(), "Order the ovens");
   await panel.getByRole("button", { name: "Close the item" }).click();
 
   await page.getByRole("button", { name: "Undo", exact: true }).click();
@@ -452,8 +452,8 @@ test("a phone shows either the list or one page", async (t) => {
 
   await page.getByRole("link", { name: "All pages" }).tap();
   await row.waitFor();
-  assert.equal(page.url(), `${baseUrl}/pages`);
-  assert.equal(await text.count(), 0);
+  await shows(() => page.url(), `${baseUrl}/pages`);
+  await shows(() => text.count(), 0);
   await row.tap();
   await isPage();
   await page.goBack();

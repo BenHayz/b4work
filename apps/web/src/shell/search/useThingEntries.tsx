@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { areAgentsOn } from "../../lib/agents.ts";
 import { api } from "../../lib/api.ts";
-import { useTodayDateKey } from "../../lib/date.ts";
+import { formatHumanDateKey, useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn, isModuleOnAnywhere } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { readRecentlyOpened } from "../../lib/recentlyOpened.ts";
@@ -41,7 +41,7 @@ export function useThingEntries(props: {
   }
 
   function open(
-    thing: Pick<SearchResult, "entityType" | "id" | "spaceId" | "matchSource">,
+    thing: Pick<SearchResult, "entityType" | "id" | "spaceId" | "matchSource" | "dateKey">,
     find?: string,
   ): void {
     close();
@@ -49,15 +49,39 @@ export function useThingEntries(props: {
     if (thing.entityType === "item") {
       if (query && thing.matchSource === "comment") props.onOpenItem(thing.id, query);
       else props.onOpenItem(thing.id);
+    } else if (thing.entityType === "habit") {
+      const space = thing.spaceId
+        ? bootstrap.spaces.find((entry) => entry.space.id === thing.spaceId)?.space
+        : undefined;
+      const habitSearch: Record<string, string> = {
+        habit: thing.id,
+        ...(thing.dateKey ? { habitDate: thing.dateKey } : {}),
+      };
+      if (isModuleOn(bootstrap, "habits")) {
+        goTo({ path: "/habits", search: habitSearch });
+      } else if (space) {
+        goTo({ path: `/s/${space.slug}`, search: { view: "habits", ...habitSearch } });
+      }
     } else {
       openPage(thing, query ? { find: query } : undefined);
     }
   }
 
   function toEntry(result: SearchResult, find?: string): Entry {
-    const { entityType, id, title, snippet, spaceId, completed, archived, waitingOn } = result;
+    const {
+      entityType,
+      id,
+      title,
+      snippet,
+      spaceId,
+      completed,
+      archived,
+      spaceArchived,
+      waitingOn,
+    } = result;
     const space = bootstrap.spaces.find((entry) => entry.space.id === spaceId)?.space;
-    const isOpenItem = entityType === "item" && !completed && !archived;
+    const isInArchivedSpace = Boolean(spaceArchived || space?.archivedAt);
+    const isOpenItem = entityType === "item" && !completed && !archived && !isInArchivedSpace;
     const isPlanned = result.scheduledFor === todayKey && waitingOn !== "date";
     return {
       id: `${entityType}:${id}`,
@@ -68,11 +92,19 @@ export function useThingEntries(props: {
       icon: <ThingIcon type={entityType} isDone={completed} color={space?.color} />,
       isDone: completed,
       excerpt: snippet
-        ? { from: result.matchSource === "comment" ? "In a comment:" : undefined, text: snippet }
+        ? {
+            from:
+              result.matchSource === "comment"
+                ? "In a comment:"
+                : result.matchSource === "habit_note" && result.dateKey
+                  ? `${formatHumanDateKey(result.dateKey)}:`
+                  : undefined,
+            text: snippet,
+          }
         : undefined,
       badges: (
         <>
-          {archived && <Badge>Archived</Badge>}
+          {(archived || isInArchivedSpace) && <Badge>Archived</Badge>}
           {isOpenItem && (result.priority === "urgent" || result.priority === "high") && (
             <PriorityBadge priority={result.priority} />
           )}

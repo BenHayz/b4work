@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows } from "./support/lists.mjs";
 
 test("a backup can be restored in the app, and other open tabs follow", async (t) => {
   const { api, baseUrl, context, page } = await startApp(t, { preset: "custom" });
@@ -30,8 +33,8 @@ test("a backup can be restored in the app, and other open tabs follow", async (t
   await page.getByText(/^Last restore: /).waitFor();
 
   await otherTab.getByText("Order the paint").first().waitFor();
-  assert.equal(await otherTab.getByText("Order the wallpaper").count(), 0);
-  assert.equal(await otherTab.getByText("Added after the backup").count(), 0);
+  await shows(() => otherTab.getByText("Order the wallpaper").count(), 0);
+  await shows(() => otherTab.getByText("Added after the backup").count(), 0);
 
   // What was there until then is a backup too, so the restore can be taken back
   const safetyCopy = page.getByRole("listitem").filter({ hasText: "Before a restore" });
@@ -50,7 +53,7 @@ test("the history says what a change did, and undoes it", async (t) => {
   await page.goto(`${baseUrl}/today`);
   await page.getByRole("link", { name: "History" }).click();
   await page.getByText("Priority: low → high").waitFor();
-  await page.getByRole("button", { name: 'Undo: Updated "Water the plants"' }).click();
+  await page.getByRole("button", { name: 'Undo: Changed "Water the plants"' }).click();
   await page
     .getByText(/^Undid: /)
     .first()
@@ -69,7 +72,7 @@ test("links to screens that moved still work", async (t) => {
   ]) {
     await page.goto(`${baseUrl}${path}`);
     await page.getByRole("heading", { name: heading, exact: true }).waitFor();
-    assert.equal(page.url(), `${baseUrl}${address}`);
+    await shows(() => page.url(), `${baseUrl}${address}`);
   }
   await page.getByText("The trash is empty.").waitFor();
 });
@@ -81,19 +84,17 @@ test("Settings About shows the bundled changelog, 1-click update flow, and keeps
   await page.getByRole("button", { name: "Check for updates" }).waitFor();
 
   const autoCheck = page.getByRole("switch", { name: "Check for updates automatically" });
-  assert.equal(await autoCheck.getAttribute("aria-checked"), "false");
+  await shows(() => autoCheck.getAttribute("aria-checked"), "false");
   await autoCheck.click();
-  await waitUntil(
-    () => autoCheck.getAttribute("aria-checked"),
-    (checked) => checked === "true",
-  );
+  await shows(() => autoCheck.getAttribute("aria-checked"), "true");
 
   await page.reload();
   await page.getByRole("heading", { name: "What's new" }).waitFor();
-  assert.equal(
-    await page
-      .getByRole("switch", { name: "Check for updates automatically" })
-      .getAttribute("aria-checked"),
+  await shows(
+    () =>
+      page
+        .getByRole("switch", { name: "Check for updates automatically" })
+        .getAttribute("aria-checked"),
     "true",
   );
 
@@ -180,4 +181,37 @@ test("Settings About shows the bundled changelog, 1-click update flow, and keeps
   await page.getByText("update B4Work right from Settings").waitFor();
   await page.getByRole("button", { name: "Update to v1.9.0" }).click();
   await page.getByText("Downloading v1.9.0 (64%)…").first().waitFor();
+});
+
+test("backup copies go to another folder with a typed path and never open an OS dialog (#34)", async (t) => {
+  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "b4work-e2e-offsite-")));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
+  const copiesDir = join(outsideDir, "offsite-copies");
+
+  await page.goto(`${baseUrl}/settings/backups`);
+  await page.getByRole("heading", { name: "Copies in another folder" }).waitFor();
+
+  // Test copies set B4WORK_NO_DIALOGS=1, so the native OS picker button stays hidden
+  // and calling pick-folder directly fails cleanly without spawning osascript.
+  assert.equal(await page.getByRole("button", { name: "Choose…" }).count(), 0);
+  await assert.rejects(
+    () => api("POST", "/api/backups/offsite/pick-folder", { mode: "copy" }),
+    /answered 422:/,
+  );
+
+  await page.getByRole("textbox", { name: "Folder for copies" }).fill(copiesDir);
+  await page.getByRole("textbox", { name: "Name for this computer" }).fill("Work Laptop");
+  await page.getByRole("button", { name: "Save and copy now" }).click();
+  await page.getByText(/^Created the folder and copied /).waitFor();
+
+  await shows(() => page.getByText(copiesDir, { exact: true }).isVisible(), true);
+  const computerSubdir = join(copiesDir, "Work Laptop");
+  assert.equal(existsSync(computerSubdir), true);
+  assert.ok(
+    readdirSync(computerSubdir).some(
+      (name) => name.startsWith("b4work-") && name.endsWith(".sqlite"),
+    ),
+    "Expected at least one copied SQLite backup inside the per-computer subfolder",
+  );
 });

@@ -5,14 +5,18 @@ import type {
 } from "@b4work/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { Bookmark, Copy } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
+import { buildBrowserBookmarklet } from "../lib/bookmarklet.ts";
 import { formatMoment } from "../lib/date.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { useCopyText } from "../lib/useCopyText.ts";
 import { useRunRoutine } from "../lib/useRunRoutine.ts";
 import { AgentConnections } from "../modules/agents/AgentConnections.tsx";
 import { CalendarAppDialog } from "../modules/calendar/CalendarAppDialog.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { EmailCard } from "./EmailCard.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
@@ -52,8 +56,84 @@ export function ConnectionsSettings(props: { bootstrap: BootstrapPayload }) {
       </SettingsCard>
       <GithubCard spaces={props.bootstrap.spaces} />
       <EmailCard spaces={props.bootstrap.spaces} />
+      <BrowserBookmarkCard />
       <BrowserAccessCard />
     </>
+  );
+}
+
+function BrowserBookmarkCard() {
+  const copyText = useCopyText();
+  const [target, setTarget] = useState<"web" | "desktop">(() =>
+    window.b4workDesktop ? "desktop" : "web",
+  );
+  const [dragHint, setDragHint] = useState(false);
+  const linkRef = useRef<HTMLAnchorElement | null>(null);
+  const bookmarklet = buildBrowserBookmarklet(
+    target === "desktop" ? { kind: "desktop" } : { kind: "web", origin: window.location.origin },
+  );
+
+  // Set the bookmarklet `href` imperatively so browsers allow dragging it to the bookmarks bar
+  // without React warning on `javascript:` props or CSP firing if someone clicks it in-app.
+  useEffect(() => {
+    linkRef.current?.setAttribute("href", bookmarklet);
+  }, [bookmarklet]);
+
+  return (
+    <SettingsCard
+      title="Browser bookmark"
+      description="Drag this button into your browser's bookmarks bar. Clicking it on any page sends the page title, address, and selected text to B4Work without saving until you press Enter."
+      action={
+        <SegmentedControl
+          label="Open bookmark in"
+          value={target}
+          onChange={(next) => {
+            setTarget(next);
+            setDragHint(false);
+          }}
+          options={[
+            { value: "web", label: "Browser" },
+            { value: "desktop", label: "Mac app" },
+          ]}
+        />
+      }
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <a
+          ref={linkRef}
+          href={target === "desktop" ? "b4work://add" : `${window.location.origin}/?capture=`}
+          draggable
+          onClick={(event) => {
+            event.preventDefault();
+            setDragHint(true);
+          }}
+          className={`${SECONDARY_BUTTON} cursor-grab active:cursor-grabbing`}
+        >
+          <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+          Add to B4Work
+        </a>
+        <button
+          type="button"
+          onClick={() =>
+            void copyText(
+              bookmarklet,
+              "the bookmark",
+              "Paste it as the address of a new bookmark in your browser.",
+            )
+          }
+          className={SECONDARY_BUTTON}
+        >
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+          Copy bookmark
+        </button>
+      </div>
+      {dragHint && (
+        <p role="status" className="text-xs text-ink-secondary">
+          Drag “Add to B4Work” onto your browser's bookmarks bar, or click Copy bookmark to add it
+          by hand.
+        </p>
+      )}
+    </SettingsCard>
   );
 }
 

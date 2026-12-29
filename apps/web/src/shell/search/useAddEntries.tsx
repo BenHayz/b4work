@@ -1,4 +1,5 @@
 import type { BootstrapPayload, CreateItemInput } from "@b4work/contracts";
+import { shortAddress } from "@b4work/contracts/itemLinks";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useRef } from "react";
@@ -6,7 +7,8 @@ import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { dayInWords, useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
-import { capturedFields, useQuickCapture } from "../../lib/quickCapture.ts";
+import { buildCapturedLinks, capturedFields, useQuickCapture } from "../../lib/quickCapture.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { CaptureDetails } from "../../ui/CaptureDetails.tsx";
@@ -33,11 +35,13 @@ export function useAddEntries(props: {
   here: Here;
   rawText: string;
   typed: string;
+  attachedUrl?: string;
+  notes?: string;
   stayOpen?: boolean;
   onAdded: (added: AddedItemNotice, options: { close: boolean }) => void;
   onOpenItem: (itemId: string) => void;
 }) {
-  const { bootstrap, here, rawText, typed, stayOpen = false } = props;
+  const { bootstrap, here, rawText, typed, attachedUrl, notes, stayOpen = false } = props;
   const queryClient = useQueryClient();
   const offerUndo = useOfferUndo();
   const todayKey = useTodayDateKey();
@@ -71,13 +75,18 @@ export function useAddEntries(props: {
     },
   });
 
+  const hereTarget: Target = {
+    space: here.space && !here.space.archivedAt ? here.space : undefined,
+    dateKey: here.dateKey,
+  };
   const usual: Target[] = [
-    ...(here.space || here.dateKey ? [here] : []),
+    ...(hereTarget.space || hereTarget.dateKey ? [hereTarget] : []),
     ...(isModuleOn(bootstrap, "intake") ? [{}] : []),
     ...(isModuleOn(bootstrap, "today") && here.dateKey !== todayKey ? [{ dateKey: todayKey }] : []),
   ];
   // Without Intake and Today, only Spaces show new items
-  const targets = usual.length > 0 ? usual : bootstrap.spaces.map(({ space }) => ({ space }));
+  const targets: Target[] =
+    usual.length > 0 ? usual : activeSpaces(bootstrap.spaces).map(({ space }) => ({ space }));
 
   const describe = ({ space, dateKey }: Target): string =>
     [
@@ -91,14 +100,28 @@ export function useAddEntries(props: {
     target: Target,
     options: { wordForWord?: boolean; showWarnings?: boolean } = {},
   ): Entry {
-    const parsed = readCapture(typed, target.space?.id);
+    const parsed = readCapture(typed, target.space?.id, target.dateKey);
     const { scheduledFor = target.dateKey, spaceId } = parsed;
     const inText = bootstrap.spaces.find(({ space }) => space.id === spaceId)?.space;
     const finalTarget: Target = options.wordForWord
       ? target
       : { space: inText ?? target.space, dateKey: scheduledFor };
     const place = describe(finalTarget);
-    const fields = options.wordForWord ? { title: typed } : capturedFields(parsed);
+    const fallbackTitle = !typed && attachedUrl ? shortAddress(attachedUrl) : parsed.title;
+    const trimmedNotes = notes?.trim();
+    const wordForWordLinks = buildCapturedLinks([], attachedUrl);
+    const fields = options.wordForWord
+      ? {
+          title: typed,
+          ...(trimmedNotes ? { description: trimmedNotes } : {}),
+          ...(wordForWordLinks.length > 0 ? { meta: { links: wordForWordLinks } } : {}),
+        }
+      : {
+          ...capturedFields(
+            { ...parsed, title: fallbackTitle },
+            { extraUrl: attachedUrl, notes: trimmedNotes },
+          ),
+        };
     const submit = (close: boolean) => {
       if (isBusy.current) return; // A second Enter while this add is still in flight
       isBusy.current = true;
@@ -137,15 +160,17 @@ export function useAddEntries(props: {
   }
 
   const first = targets[0];
-  const parsed = readCapture(typed, first?.space?.id);
+  const parsed = readCapture(typed, first?.space?.id, first?.dateKey);
+  const effectiveTitle = !typed && attachedUrl ? shortAddress(attachedUrl) : parsed.title;
   const saysWhere = Boolean(parsed.spaceId || parsed.scheduledFor);
+  const canCreate = Boolean(typed || attachedUrl);
   const entries =
-    typed && first
+    canCreate && first
       ? [
           ...(saysWhere ? [first] : targets).map((target, index) =>
             toEntry(target, { showWarnings: index === 0 }),
           ),
-          ...((parsed.hasMetadata || parsed.title !== typed) && typed.length <= 240
+          ...(typed && (parsed.hasMetadata || parsed.title !== typed) && typed.length <= 240
             ? [toEntry(first, { wordForWord: true })]
             : []),
         ]
@@ -153,7 +178,7 @@ export function useAddEntries(props: {
   return {
     entries,
     /** What the new item is called, without the details in the text. */
-    title: parsed.title,
+    title: effectiveTitle,
     /** Where it goes when the text doesn't say it. */
     place: first && describe(first),
     error: add.error,

@@ -1,28 +1,49 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { USUAL_ADD_KEYS } from "@b4work/contracts/desktop";
+import {
+  isMenuBarBadgeMode,
+  type MenuBarBadgeMode,
+  USUAL_ADD_KEYS,
+} from "@b4work/contracts/desktop";
 
 /** What the app remembers itself. All else is in B4Work. */
 interface Stored {
   addKeys: string | null;
   /** The choice in B4Work, so that the window has its color before the page is there. */
   theme: "system" | "light" | "dark";
+  /** What the number beside the menu bar icon counts when no focus timer runs. */
+  menuBarBadge: MenuBarBadgeMode;
 }
 
-const USUAL: Stored = { addKeys: USUAL_ADD_KEYS, theme: "system" };
+const USUAL: Stored = { addKeys: USUAL_ADD_KEYS, theme: "system", menuBarBadge: "waiting" };
+
+function normalizeStored(raw: unknown): Stored {
+  const data = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const addKeys =
+    data.addKeys === null || typeof data.addKeys === "string" ? data.addKeys : USUAL.addKeys;
+  const theme =
+    data.theme === "system" || data.theme === "light" || data.theme === "dark"
+      ? data.theme
+      : USUAL.theme;
+  const menuBarBadge = isMenuBarBadgeMode(data.menuBarBadge)
+    ? data.menuBarBadge
+    : USUAL.menuBarBadge;
+  return { addKeys, theme, menuBarBadge };
+}
 
 export function openStore(file: string) {
   let stored = USUAL;
   try {
-    stored = { ...USUAL, ...JSON.parse(readFileSync(file, "utf8")) };
+    stored = normalizeStored(JSON.parse(readFileSync(file, "utf8")));
   } catch {
     // The first start, or a file that got damaged
   }
   return {
     read: () => stored,
     change(change: Partial<Stored>): void {
-      const text = JSON.stringify({ ...stored, ...change }, null, 2);
+      const next = normalizeStored({ ...stored, ...change });
+      const text = JSON.stringify(next, null, 2);
       if (text === JSON.stringify(stored, null, 2)) return; // Every page says its theme
-      stored = JSON.parse(text);
+      stored = next;
       writeFileSync(file, `${text}\n`);
     },
   };

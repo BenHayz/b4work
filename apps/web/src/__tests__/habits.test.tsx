@@ -28,7 +28,7 @@ const checkOff = (habitId: string, dateKey: string, note?: string) =>
   api.logHabit({ habitId, dateKey, completed: true, note });
 
 /** Shows the habits of all Spaces, or those of one. */
-async function open(spaceId?: string) {
+async function open(spaceId?: string, initial?: { habitId?: string; habitDate?: string }) {
   const bootstrap = await api.getBootstrap(TODAY);
   const moduleState = bootstrap.modules.find(({ manifest }) => manifest.id === "habits");
   const space = bootstrap.spaces.find((entry) => entry.space.id === spaceId);
@@ -42,10 +42,18 @@ async function open(spaceId?: string) {
         items={[]}
         subtaskCounts={{}}
         customFieldsEnabled={false}
+        initialHabitId={initial?.habitId}
+        initialHabitDate={initial?.habitDate}
         onOpenItem={() => {}}
       />
     ) : (
-      <HabitsView bootstrap={bootstrap} moduleState={moduleState} onOpenItem={() => {}} />
+      <HabitsView
+        bootstrap={bootstrap}
+        moduleState={moduleState}
+        selectedHabitId={initial?.habitId}
+        selectedHabitDate={initial?.habitDate}
+        onOpenItem={() => {}}
+      />
     ),
   );
   await screen.findByRole("button", { name: "New habit" });
@@ -83,7 +91,7 @@ describe("the list of habits", () => {
     await addHabit("Read", 7);
     await open();
     screen.getByText("1 of 5 days this week · 2 days to spare");
-    screen.getByText("0 of 7 days this week");
+    screen.getByText("0 of 6 days this week");
     expect(names()).toEqual(["Walk", "Read"]);
   });
 
@@ -93,7 +101,7 @@ describe("the list of habits", () => {
     expect(isDone("Walk, today")).toBe(false);
     fireEvent.click(button("Walk, today"));
     await waitFor(() => expect(isDone("Walk, today")).toBe(true));
-    await screen.findByText(/^1 of 5 days this week/);
+    await screen.findByText(/^1 of 4 days this week/);
 
     fireEvent.click(button("Walk, yesterday"));
     await screen.findByText(/^2 of 5 days this week/);
@@ -118,7 +126,7 @@ describe("the list of habits", () => {
         : undefined;
     fireEvent.click(button("Walk, today"));
     await waitFor(() => expect(isDone("Walk, today")).toBe(true));
-    screen.getByText(/^0 of 5 days this week/);
+    screen.getByText(/^0 of 4 days this week/);
 
     answer(Response.json({ error: "No space left", code: "INTERNAL" }, { status: 500 }));
     await waitFor(() => expect(isDone("Walk, today")).toBe(false));
@@ -131,7 +139,7 @@ describe("the list of habits", () => {
       fireEvent.click(button("Walk, today"));
       await waitFor(() => expect(isDone("Walk, today")).toBe(expected));
     }
-    await screen.findByText(/^1 of 5 days this week/);
+    await screen.findByText(/^1 of 4 days this week/);
     const { days } = await api.getHabitHistory(walk.id, { dateKey: TODAY, days: 1 });
     expect(days).toEqual([{ dateKey: TODAY, completed: true }]);
   });
@@ -158,7 +166,7 @@ describe("the list of habits", () => {
     await screen.findByText("Could not load your habits.");
     server.answerInstead = null;
     await click("Try again");
-    await screen.findByText(/^0 of 5 days this week/);
+    await screen.findByText(/^0 of 4 days this week/);
   });
 });
 
@@ -208,7 +216,7 @@ describe("a new habit", () => {
     fireEvent.click(button("Read 10 pages"));
     expect(field("Space").value).toBe(space.id);
     fireEvent.click(dialog().getByRole("button", { name: "Add habit" }));
-    await screen.findByText("0 of 7 days this week");
+    await screen.findByText("0 of 6 days this week");
     expect((await listed()).map(({ spaceId }) => spaceId)).toEqual([space.id]);
   });
 
@@ -227,7 +235,7 @@ describe("a new habit", () => {
     server.answerInstead = null;
     fireEvent.click(dialog().getByRole("button", { name: "Add habit" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await screen.findByText("0 of 7 days this week");
+    await screen.findByText("0 of 6 days this week");
   });
 });
 
@@ -332,7 +340,7 @@ describe("a habit", () => {
     await checkOff(walk.id, TODAY, "Too long");
     await open();
     fireEvent.click(button("Walk, today. Note: Too long"));
-    await screen.findByText(/^0 of 5 days this week/);
+    await screen.findByText(/^0 of 4 days this week/);
     expect(isDone("Walk, today. Note: Too long")).toBe(false);
   });
 
@@ -360,7 +368,7 @@ describe("a habit", () => {
     expect(await listed()).toEqual([]);
 
     await click("Undo");
-    await screen.findByText(/^1 of 5 days this week/);
+    await screen.findByText(/^1 of 4 days this week/);
   });
 
   it("follows what someone else changes", async () => {
@@ -369,5 +377,96 @@ describe("a habit", () => {
     await api.logHabit({ habitId: walk.id, dateKey: TODAY, completed: true });
     await act(() => client.invalidateQueries()); // What the live connection does
     await waitFor(() => expect(isDone("Walk, today")).toBe(true));
+  });
+
+  it("takes and ends breaks (single and all habits) and reorders habits with Undo (#97)", async () => {
+    await addHabit("Walk", 5);
+    await addHabit("Read", 7);
+    await open();
+
+    // Move Read up via row menu and undo it
+    expect(names()).toEqual(["Walk", "Read"]);
+    await pick("Read", "Move up");
+    await waitFor(() => expect(names()).toEqual(["Read", "Walk"]));
+    await screen.findByText("Moved “Read”");
+    await click("Undo");
+    await waitFor(() => expect(names()).toEqual(["Walk", "Read"]));
+
+    // Take a break on Walk until Sun, Dec 27
+    await pick("Walk", "Take a break...");
+    const breakDialog = within(
+      await screen.findByRole("dialog", { name: "Take a break from “Walk”" }),
+    );
+    fireEvent.change(breakDialog.getByLabelText("Break until"), {
+      target: { value: "2026-12-27" },
+    });
+    fireEvent.click(breakDialog.getByRole("button", { name: "Take a break" }));
+    await screen.findByText(/On break until Sun, Dec 27/);
+
+    // End the break from the menu
+    await pick("Walk", "End break");
+    await waitFor(() => expect(screen.queryByText(/On break until/)).toBeNull());
+
+    // Pause all habits at once from the page header
+    await click("Take a break");
+    const allBreakDialog = within(await screen.findByRole("dialog", { name: "Take a break" }));
+    fireEvent.click(allBreakDialog.getByRole("button", { name: "Take a break" }));
+    await screen.findByText("Paused 2 habits");
+    expect(screen.getAllByText(/^On break/)).toHaveLength(2);
+    await click("End break");
+    await screen.findByText("Ended break for all habits");
+  });
+
+  it("supports numeric goals, framed un-ticked note squares, Show all older notes, and opening at a specific date (#126)", async () => {
+    const { habit: pushups } = await api.createHabit({
+      title: "Push-ups",
+      targetPerWeek: 5,
+      dailyTarget: 30,
+      unit: "push-ups",
+    });
+    // An old note older than 26 weeks (> 182 days before Dec 22)
+    await api.logHabit({
+      habitId: pushups.id,
+      dateKey: "2026-01-12",
+      completed: true,
+      value: 30,
+      note: "First winter workout",
+    });
+    // Recent notes: 5 more so "Show all" appears, plus an un-ticked partial day with a note
+    for (const [dateKey, note] of [
+      ["2026-12-14", "Note 1"],
+      ["2026-12-15", "Note 2"],
+      ["2026-12-16", "Note 3"],
+      ["2026-12-17", "Note 4"],
+      ["2026-12-18", "Note 5"],
+    ] as const) {
+      await api.logHabit({ habitId: pushups.id, dateKey, completed: true, value: 30, note });
+    }
+    await api.logHabit({
+      habitId: pushups.id,
+      dateKey: MONDAY,
+      completed: false,
+      value: 15,
+      note: "Halfway there",
+    });
+
+    // Open directly at the old note's date (just like clicking a ⌘K search result!)
+    await open(undefined, { habitId: pushups.id, habitDate: "2026-01-12" });
+    await screen.findByRole("group", { name: "Mon, Jan 12" });
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Note" }).value).toBe(
+        "First winter workout",
+      ),
+    );
+
+    // Partial un-ticked square on Monday has both data-partial and data-has-note attributes
+    const days = screen.getByRole("group", { name: "Day" });
+    const monSquare = within(days).getByRole("radio", { name: /Mon, Dec 21/ });
+    expect(monSquare.getAttribute("data-partial")).toBe("true");
+    expect(monSquare.getAttribute("data-has-note")).toBe("true");
+
+    // "Show all" loads every note ever written, including the January one
+    await click("Show all (7)");
+    await screen.findByRole("button", { name: /First winter workout/ });
   });
 });

@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
 import { foldText } from "@b4work/contracts/searchWords";
+import { normalizeWikiTarget } from "@b4work/contracts/wikiLinks";
 import { createPreUpgradeBackup } from "./backup.ts";
 
 export const OLDER_SCHEMA_ERROR_MESSAGE =
@@ -1462,6 +1463,168 @@ const MIGRATIONS: readonly Migration[] = [
         ON focus_sessions(item_id) WHERE item_id IS NOT NULL AND deleted_at IS NULL;
     `,
   },
+  {
+    id: 2,
+    namespace: "agents",
+    name: "standing_orders_active_commands",
+    // Keep only standing order commands that connected agents can actually propose (including
+    // habits.log for ask-first Spaces) and drop legacy dead command IDs.
+    disableForeignKeys: true,
+    sql: `
+      CREATE TABLE standing_orders_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        command_id TEXT NOT NULL CHECK (command_id IN (
+          'items.create',
+          'items.update',
+          'pages.create',
+          'pages.update',
+          'pages.upsert_daily_log',
+          'habits.log'
+        )),
+        space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+        actor_id TEXT,
+        max_per_hour INTEGER NOT NULL DEFAULT 20 CHECK (max_per_hour BETWEEN 1 AND 200),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO standing_orders_new (
+        id, name, enabled, command_id, space_id, actor_id, max_per_hour, created_at, updated_at
+      )
+      SELECT
+        id, name, enabled, command_id, space_id, actor_id, max_per_hour, created_at, updated_at
+      FROM standing_orders
+      WHERE command_id IN (
+        'items.create',
+        'items.update',
+        'pages.create',
+        'pages.update',
+        'pages.upsert_daily_log',
+        'habits.log'
+      );
+
+      DROP TABLE standing_orders;
+      ALTER TABLE standing_orders_new RENAME TO standing_orders;
+
+      CREATE UNIQUE INDEX idx_standing_orders_unique_scope
+        ON standing_orders(command_id, COALESCE(space_id, ''), COALESCE(actor_id, ''));
+      CREATE INDEX idx_standing_orders_match
+        ON standing_orders(enabled, command_id, space_id, actor_id);
+    `,
+  },
+  {
+    id: 24,
+    namespace: "core",
+    name: "item_sibling_position",
+    // Subtasks keep their own checklist order (sibling_position), separate from board column
+    // position, so ticking, unticking, or changing a subtask's status never moves it in its
+    // checklist. Existing subtasks are ordered by the order in which they were added.
+    sql: `
+      ALTER TABLE items ADD COLUMN sibling_position TEXT;
+      CREATE INDEX IF NOT EXISTS idx_items_parent_sibling_pos
+        ON items(parent_id, sibling_position)
+        WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+    `,
+    run: (db) => {
+      const parentRows = db
+        .prepare("SELECT DISTINCT parent_id FROM items WHERE parent_id IS NOT NULL")
+        .all() as Array<{ parent_id: string }>;
+      const selectChildren = db.prepare(
+        `SELECT id
+         FROM items
+         WHERE parent_id = ?
+         ORDER BY created_at ASC, rowid ASC`,
+      );
+      const updateSiblingPos = db.prepare("UPDATE items SET sibling_position = ? WHERE id = ?");
+      for (const { parent_id } of parentRows) {
+        const children = selectChildren.all(parent_id) as Array<{ id: string }>;
+        if (children.length === 0) continue;
+        const keys = generateOrderKeysBetween(null, null, children.length);
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          const key = keys[i];
+          if (child && key) {
+            updateSiblingPos.run(key, child.id);
+          }
+        }
+      }
+    },
+  },
+  {
+    id: 25,
+    namespace: "core",
+    name: "cycle_finished_summary",
+    // Snapshot a finished cycle's item counts and carry-over destination so moving, archiving,
+    // deleting, or reopening items later never rewrites what the finished cycle achieved.
+    sql: `
+      ALTER TABLE cycles ADD COLUMN finished_summary_json TEXT;
+    `,
+  },
+  {
+    id: 26,
+    namespace: "core",
+    name: "space_archive_and_order",
+    // First-class Space archiving (hides finished Spaces from active lists while keeping
+    // completed work, focus time, and pages in Metrics, Weekly review, and search) and
+    // custom Space ordering.
+    sql: `
+      ALTER TABLE spaces ADD COLUMN archived_at TEXT;
+      ALTER TABLE spaces ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS idx_spaces_order
+        ON spaces(position, created_at) WHERE deleted_at IS NULL;
+    `,
+    run: (db) => {
+      const rows = db
+        .prepare(
+          `SELECT id FROM spaces
+           ORDER BY (deleted_at IS NOT NULL) ASC, created_at ASC, rowid ASC`,
+        )
+        .all() as Array<{ id: string }>;
+      const stmt = db.prepare("UPDATE spaces SET position = ? WHERE id = ?");
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        if (row) stmt.run(i, row.id);
+      }
+    },
+  },
+  {
+    id: 27,
+    namespace: "core",
+    name: "habit_breaks_order_and_targets",
+    // 1. Add custom ordering (`position`), break/holiday intervals (`breaks_json`), and optional
+    //    numeric daily goal & unit (`daily_target`, `unit`) to `habits`.
+    // 2. Add optional numeric daily amount (`value`) and a partial notes index to `habit_entries`.
+    // 3. Assign distinct fractional order keys to all existing habits in their creation order.
+    sql: `
+      ALTER TABLE habits ADD COLUMN position TEXT NOT NULL DEFAULT '';
+      ALTER TABLE habits ADD COLUMN breaks_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE habits ADD COLUMN daily_target REAL
+        CHECK (daily_target IS NULL OR daily_target > 0);
+      ALTER TABLE habits ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+
+      ALTER TABLE habit_entries ADD COLUMN value REAL
+        CHECK (value IS NULL OR value >= 0);
+
+      CREATE INDEX IF NOT EXISTS idx_habit_entries_notes
+        ON habit_entries(habit_id, date_key DESC)
+        WHERE note != '';
+    `,
+    run: (db) => {
+      const rows = db
+        .prepare("SELECT id FROM habits ORDER BY created_at ASC, rowid ASC")
+        .all() as Array<{ id: string }>;
+      if (rows.length === 0) return;
+      const keys = generateOrderKeysBetween(null, null, rows.length);
+      const stmt = db.prepare("UPDATE habits SET position = ? WHERE id = ?");
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const key = keys[i];
+        if (row && key) stmt.run(key, row.id);
+      }
+    },
+  },
 ];
 
 export class SqliteConnection {
@@ -1502,6 +1665,10 @@ export class SqliteConnection {
     // Unicode case- and accent-folded search text matching ⌘K's `foldText`
     this.db.function("fold_search", { deterministic: true }, (text) =>
       foldText(String(text ?? "")),
+    );
+    // Exact wiki-link title normalization (trimmed, whitespace-collapsed, Unicode lowercased)
+    this.db.function("normalize_wiki_target", { deterministic: true }, (text) =>
+      normalizeWikiTarget(String(text ?? "")),
     );
 
     // Inspect schema state before touching journal mode or starting a write transaction so
@@ -1693,6 +1860,33 @@ export class SqliteConnection {
         // Connection may have already reset the transaction
       }
       throw err;
+    }
+  }
+
+  /**
+   * Runs `fn` inside a SQLite transaction or savepoint and unconditionally rolls it back,
+   * discarding all database mutations and `afterCommit` callbacks. Any error thrown by `fn`
+   * propagates unchanged so callers can validate preconditions against the live execution path.
+   */
+  dryRun<T>(fn: () => T): T {
+    const depth = this.commitFrames.length;
+    const isOuter = depth === 0;
+    const savepoint = `sp_dry_${depth}`;
+    this.db.exec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
+    this.commitFrames.push([]);
+
+    try {
+      return fn();
+    } finally {
+      this.commitFrames.pop();
+      try {
+        this.db.exec(isOuter ? "ROLLBACK;" : `ROLLBACK TO SAVEPOINT ${savepoint};`);
+        if (!isOuter) {
+          this.db.exec(`RELEASE SAVEPOINT ${savepoint};`);
+        }
+      } catch {
+        // Connection may have already reset the transaction
+      }
     }
   }
 
