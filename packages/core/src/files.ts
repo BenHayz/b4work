@@ -229,9 +229,9 @@ export function tooLarge(name: string): B4WorkError {
  *   in items, pages, or habit entries).
  * - Prevents agents from self-authorizing closed-Space, Trash, or historical files by pasting a
  *   `/files/<id>/...` URL into an unapproved proposal, an agent comment, or an open-Space item,
- *   page, or habit entry: pending/rejected/failed/standing-order proposals and agent comments never
- *   grant access, and agent-authored item/page/habit-entry references only authorize files that have
- *   zero closed-Space, Trash, older-revision, app-state, or non-agent-history references.
+ *   page, or habit entry: pending/rejected/failed/standing-order proposals never grant access, and
+ *   agent-authored comment/item/page/habit-entry references only authorize files that have zero
+ *   closed-Space, Trash, older-revision, app-state, or non-agent-history references.
  * - Under partial access (closed Spaces or `per_space` mode), fails closed (`false`) without
  *   revealing closed Space names.
  * - Under full access, refuses files referenced ONLY in Trash, older page revisions, raw event
@@ -357,22 +357,26 @@ export function isFileReadableByAgent(
       hasAgentAccessibleReference = true;
     }
 
-    // Only human/system-authored comments authorize file reads (never agent-authored comments).
+    // Human/system-authored comments authorize file reads directly; agent-authored comments only
+    // authorize files that have zero closed-Space, Trash, older-revision, or non-agent-history
+    // references (so agents can read files they uploaded and shared in comments without being able
+    // to self-grant access to restricted files).
     const commentRows = db
       .prepare(
-        `SELECT i.space_id, c.body FROM item_comments c
+        `SELECT i.space_id, c.actor_type, c.body FROM item_comments c
          JOIN items i ON i.id = c.item_id
          LEFT JOIN spaces sp ON sp.id = i.space_id
-         WHERE c.actor_type != 'agent'
-           AND c.deleted_at IS NULL AND i.deleted_at IS NULL
+         WHERE c.deleted_at IS NULL AND i.deleted_at IS NULL
            AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
            AND c.body LIKE ?`,
       )
-      .all(pattern) as Array<{ space_id: string | null; body: string }>;
-    if (
-      commentRows.some((row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.body]))
-    ) {
-      return { hasTrustedReference: true, hasAgentAccessibleReference: true };
+      .all(pattern) as Array<{ space_id: string | null; actor_type: string; body: string }>;
+    for (const row of commentRows) {
+      if (!access.canAccessSpace(row.space_id) || !rowMatchesStored([row.body])) continue;
+      if (row.actor_type !== "agent") {
+        return { hasTrustedReference: true, hasAgentAccessibleReference: true };
+      }
+      hasAgentAccessibleReference = true;
     }
 
     const pageRows = db

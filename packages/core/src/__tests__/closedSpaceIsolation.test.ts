@@ -1684,7 +1684,7 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     expect(isFileReadableByAgent(env.core, removedHistoryFile.address, access())).toBe(false);
 
     // 4. Legitimate access stays intact:
-    //    - Agent uploads a brand-new file and attaches it to an Open Space item/page under partial access
+    //    - Agent uploads a brand-new file and attaches it to an Open Space item or comment under partial access
     env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
     const agentUploaded = addFile(env.core, {
       name: "agent-chart.txt",
@@ -1699,6 +1699,20 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       AGENT_OPTS,
     );
     expect(isFileReadableByAgent(env.core, agentUploaded.address, access())).toBe(true);
+
+    const agentCommentUploaded = addFile(env.core, {
+      name: "agent-shot.png",
+      content: Buffer.from("fresh agent screenshot"),
+    });
+    env.core.createItemComment(
+      {
+        itemId: env.openItem.id,
+        kind: "note",
+        body: `It works now:\n\n![shot](${agentCommentUploaded.address})`,
+      },
+      AGENT_OPTS,
+    );
+    expect(isFileReadableByAgent(env.core, agentCommentUploaded.address, access())).toBe(true);
     //    - Human-attached openFile & sharedFile stay readable
     expect(isFileReadableByAgent(env.core, env.files.openFile.address, access())).toBe(true);
     expect(isFileReadableByAgent(env.core, env.files.sharedFile.address, access())).toBe(true);
