@@ -36,7 +36,7 @@ export interface ListItemsFilter {
   idPrefix?: string;
   spaceId?: string | null;
   agentSpaceScope?: AgentSpaceScope;
-  cycleId?: string | null;
+  cycleId?: string | null | readonly string[];
   /** A filter with several values asks for items with any of them. */
   labelId?: string | readonly string[];
   statusId?: string | readonly string[];
@@ -131,6 +131,8 @@ export interface ItemUpdateEffects {
     scheduledFor: string | null;
     dueAt: string | null;
   };
+  /** True when completing a repeating item reached its end (`count` or `until`) so no next occurrence was made. */
+  lastOccurrence?: boolean;
   /** Populated when a targeted find/replaceWith edit updated an item's description. */
   textEdit?: TextEditEffect;
 }
@@ -149,6 +151,8 @@ export interface MutationOptions {
   humanApproved?: boolean;
   /** Internal: set only by `startAgentWork` after verifying an explicit `takeover: true`. */
   skipAgentOwnershipCheck?: boolean;
+  /** Internal: set by `finishCycle` / `deleteCycle` while moving items out so auto-finalize doesn't race. */
+  skipAutoFinalizeCycle?: boolean;
   /** Internal: collects cascaded subtask counts and warnings for HTTP/UI responses. */
   itemEffects?: ItemUpdateEffects;
   /** Internal: collects page refactor and targeted text-edit summaries for HTTP/MCP responses. */
@@ -205,5 +209,7 @@ export interface CoreContext {
   getItem(id: string): Item | null;
   getPage(id: string): Page | null;
   getCycle(id: string): Cycle | null;
+  isAutoCompletedCycle(cycleId: string): boolean;
+  freezeAutoCompletedCycleIfNeeded(cycleId: string, options: MutationOptions): void;
   updateItem(id: string, patch: UpdateItemInput, options?: MutationOptions): Item;
 }

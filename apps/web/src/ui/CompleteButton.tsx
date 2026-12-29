@@ -18,8 +18,12 @@ export function CompleteButton(props: {
     <button
       type="button"
       data-row-action="complete"
-      aria-label={`Mark "${props.title}" as ${done ? "incomplete" : "complete"}`}
-      title={done ? "Mark as not done" : "Mark as done"}
+      aria-label={
+        canceled
+          ? `Canceled — mark "${props.title}" as complete`
+          : `Mark "${props.title}" as ${done ? "incomplete" : "complete"}`
+      }
+      title={canceled ? "Canceled — mark as done" : done ? "Mark as not done" : "Mark as done"}
       onClick={(e) => {
         e.stopPropagation();
         props.onToggle();

@@ -8,9 +8,16 @@ import {
   type ItemLinkInput,
   inferItemLinkKind,
   isDateKey,
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
   normalizeItemLinkKey,
+  REPEAT_FREQUENCIES,
+  REPEAT_WEEKDAYS,
+  type RepeatRule,
   type SpaceWithMeta,
   validateItemLinkUrl,
+  validateRepeatRule,
   type WaitingOn,
 } from "@b4work/contracts";
 import { parseSpaceItemTemplates } from "@b4work/core";
@@ -44,15 +51,63 @@ export const priority = () => z.enum(PRIORITIES);
 export const waitingOn = () => z.enum(WAITING);
 const daySlot = () => z.enum(["morning", "afternoon", "evening"]);
 const minutes = () => z.number().int().min(1).max(480);
+const repeatWeekday = () => z.enum(REPEAT_WEEKDAYS);
 const repeatRule = () =>
   z
     .object({
-      frequency: z.enum(["daily", "weekdays", "weekly", "monthly"]),
-      interval: z.number().int().min(1).max(365).optional(),
+      frequency: z.enum(REPEAT_FREQUENCIES),
+      interval: z.number().int().min(1).max(MAX_REPEAT_INTERVAL).optional(),
       from: z
         .enum(["scheduled", "completion"])
         .optional()
-        .describe("What the next day counts from: the planned day, or the day it was done"),
+        .describe(
+          "What the next day counts from: the planned day, or the day it was done (not allowed with weekdays, monthWeekday, or monthLastDay)",
+        ),
+      weekdays: z
+        .array(repeatWeekday())
+        .min(1)
+        .max(7)
+        .optional()
+        .describe("For weekly repeats: specific days of the week, such as ['mon', 'thu']"),
+      monthWeekday: z
+        .object({
+          week: z
+            .number()
+            .int()
+            .min(-1)
+            .max(4)
+            .describe("1 to 4 for first through fourth, or -1 for last"),
+          weekday: repeatWeekday(),
+        })
+        .strict()
+        .optional()
+        .describe(
+          "For monthly repeats: a weekday of the month, such as { week: 1, weekday: 'tue' }",
+        ),
+      monthLastDay: z
+        .boolean()
+        .optional()
+        .describe("For monthly repeats: true to repeat on the last day of each month"),
+      until: day().optional().describe("Last day the repeat may land on, such as 2027-01-10"),
+      count: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_REPEAT_COUNT)
+        .optional()
+        .describe("How many times to repeat, counting this open item as the first"),
+      breaks: z
+        .array(
+          z
+            .object({
+              from: day().describe("First skipped day, such as 2027-03-08"),
+              to: day().describe("Last skipped day, such as 2027-03-14"),
+            })
+            .strict(),
+        )
+        .max(MAX_REPEAT_BREAKS)
+        .optional()
+        .describe("Holiday or pause date ranges to skip over"),
     })
     .strict();
 const itemIds = () => listOf(name(), 20).describe("IDs of the items that have to be done first");
@@ -273,10 +328,20 @@ async function toPayload(
     parentId,
     blockedBy,
     fields,
+    repeatRule: rawRepeatRule,
     ...rest
   } = input;
+  let validatedRepeatRule: RepeatRule | null | undefined;
+  if (rawRepeatRule === null || rawRepeatRule === undefined) {
+    validatedRepeatRule = rawRepeatRule;
+  } else {
+    const checked = validateRepeatRule(rawRepeatRule);
+    if (!checked.ok) throw new Error(checked.error);
+    validatedRepeatRule = checked.value;
+  }
   return {
     ...rest,
+    ...(validatedRepeatRule !== undefined ? { repeatRule: validatedRepeatRule } : {}),
     statusId: status && names.findStatus(space, status, forSubtask).id,
     labelIds: labels?.map((label) => names.findLabel(space, label).id),
     cycleId: cycle && names.findCycle(space, cycle).id,

@@ -11,11 +11,28 @@ import {
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
 import { MAX_SPACE_AGENT_INSTRUCTIONS_LEN } from "./promptBuilder.ts";
 import { PROPOSAL_DIFF_ACTIONS } from "./proposalSummary.ts";
+import {
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
+  REPEAT_FREQUENCIES,
+  REPEAT_WEEKDAYS,
+  validateRepeatRule,
+} from "./recurrence.ts";
 import { REMINDER_TIME_RE } from "./reminders.ts";
 import { normalizeStartTime, parseScheduledForInput } from "./schedule.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
+export {
+  ACTIVE_CYCLE_FILTER,
+  describeCycle,
+  describeRecentCyclePace,
+  isCycleBehind,
+  itemCycleCount,
+  NO_CYCLE_FILTER,
+  ordinal,
+} from "./cycles.ts";
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
   canonicalizeIanaTimeZone,
@@ -157,17 +174,38 @@ export {
 } from "./quickParse.ts";
 export {
   appendSentence,
+  comingDates,
   computeNextOccurrenceDate,
+  describeMonthPosition,
   effectiveMonthlyAnchorDay,
   formatBulkEndedRepeatNote,
+  formatOrdinalDay,
+  formatRepeatBreakRange,
+  formatRepeatIntervalLabel,
+  formatRepeatRuleDescription,
   formatRepeatRuleLabel,
   formatSingleEndedRepeatNote,
+  isCalendarAnchoredRepeatRule,
+  isKnownRepeatFrequency,
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
   type NextOccurrenceResult,
   nextOccurrenceForItem,
+  REPEAT_FREQUENCIES,
+  REPEAT_MONTH_WEEKS,
+  REPEAT_WEEKDAYS,
   type RecurringItemLike,
+  type RepeatBreak,
+  type RepeatMonthWeek,
+  type RepeatMonthWeekday,
   type RepeatRuleLike,
+  type RepeatRuleValidationResult,
+  type RepeatWeekday,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
+  validateRepeatRule,
+  weekdayOfDateKey,
 } from "./recurrence.ts";
 export {
   DEFAULT_REMINDER_SETTINGS,
@@ -874,16 +912,58 @@ export type WaitingOn = z.infer<typeof WaitingOnSchema>;
 export const WaitingOnFilterSchema = z.union([WaitingOnSchema, z.literal("none")]);
 export type WaitingOnFilter = z.infer<typeof WaitingOnFilterSchema>;
 
-export const RepeatFrequencySchema = z.enum(["daily", "weekdays", "weekly", "monthly"]);
+export const RepeatFrequencySchema = z.enum(REPEAT_FREQUENCIES);
 export type RepeatFrequency = z.infer<typeof RepeatFrequencySchema>;
 
 export const RepeatFromSchema = z.enum(["scheduled", "completion"]);
 export type RepeatFrom = z.infer<typeof RepeatFromSchema>;
 
-export const RepeatRuleSchema = z.object({
+export const RepeatWeekdaySchema = z.enum(REPEAT_WEEKDAYS);
+
+export const RepeatMonthWeekSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(-1),
+]);
+
+export const RepeatMonthWeekdaySchema = z.object({
+  week: RepeatMonthWeekSchema,
+  weekday: RepeatWeekdaySchema,
+});
+
+export const RepeatBreakSchema = z
+  .object({
+    from: DateKeySchema,
+    to: DateKeySchema,
+  })
+  .refine((brk) => brk.from <= brk.to, {
+    message: "A repeat break's end date must be on or after its start date.",
+  });
+
+const RepeatRuleBaseSchema = z.object({
   frequency: RepeatFrequencySchema,
-  interval: z.number().int().min(1).max(365).default(1),
+  interval: z.number().int().min(1).max(MAX_REPEAT_INTERVAL).default(1),
   from: RepeatFromSchema.default("scheduled"),
+  weekdays: z.array(RepeatWeekdaySchema).min(1).max(7).optional(),
+  monthWeekday: RepeatMonthWeekdaySchema.optional(),
+  monthLastDay: z.boolean().optional(),
+  until: DateKeySchema.optional(),
+  count: z.number().int().min(1).max(MAX_REPEAT_COUNT).optional(),
+  breaks: z.array(RepeatBreakSchema).max(MAX_REPEAT_BREAKS).optional(),
+});
+
+export const RepeatRuleSchema = RepeatRuleBaseSchema.transform((raw, ctx) => {
+  const checked = validateRepeatRule(raw);
+  if (!checked.ok) {
+    ctx.addIssue({
+      code: "custom",
+      message: checked.error,
+    });
+    return z.NEVER;
+  }
+  return checked.value;
 });
 export type RepeatRule = z.infer<typeof RepeatRuleSchema>;
 
@@ -931,6 +1011,7 @@ export const ItemSchema = z.object({
   parentId: z.string().nullable(),
   parentTitle: z.string().nullable().optional(),
   position: z.string(),
+  siblingPosition: z.string().nullable().optional(),
   fields: z.record(z.string(), z.unknown()),
   meta: z.record(z.string(), z.unknown()),
   source: ItemSourceSchema,
@@ -971,6 +1052,7 @@ export const CreateItemInputSchema = z.object({
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
   position: OrderKeySchema.optional(),
+  siblingPosition: OrderKeySchema.nullable().optional(),
   fields: createSafeRecordSchema("fields").optional(),
   meta: ItemMetaSchema.optional(),
   source: ItemSourceSchema.optional(),
@@ -1105,6 +1187,7 @@ export const UpdateItemInputSchema = z.object({
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
   position: OrderKeySchema.optional(),
+  siblingPosition: OrderKeySchema.nullable().optional(),
   /** Merged per-key into existing custom fields; setting a key to null removes it. */
   fields: createSafeRecordSchema("fields").optional(),
   meta: ItemMetaSchema.optional(),
@@ -1124,11 +1207,17 @@ export const ReorderItemsInputSchema = z.object({
   spaceId: z.string().nullable().optional(),
   moves: z
     .array(
-      z.object({
-        id: z.string().min(1),
-        statusId: z.string().nullable().optional(),
-        position: OrderKeySchema,
-      }),
+      z
+        .object({
+          id: z.string().min(1),
+          statusId: z.string().nullable().optional(),
+          position: OrderKeySchema.optional(),
+          siblingPosition: OrderKeySchema.optional(),
+        })
+        .refine(
+          (move) => move.position !== undefined || move.siblingPosition !== undefined,
+          "Each move must specify position or siblingPosition",
+        ),
     )
     .min(1)
     .max(200),
@@ -2303,6 +2392,19 @@ export const SavedCycleStatusSchema = z.enum(["upcoming", "active", "completed"]
 export const CycleStatusSchema = z.enum([...SavedCycleStatusSchema.options, "overdue"]);
 export type CycleStatus = z.infer<typeof CycleStatusSchema>;
 
+export const CycleFinishedSummarySchema = z.object({
+  totalItems: z.number().int().min(0),
+  completedItems: z.number().int().min(0),
+  canceledItems: z.number().int().min(0).default(0),
+  movedItems: z.number().int().min(0).default(0),
+  movedToCycleId: z.string().nullable().default(null),
+  movedToCycleName: z.string().nullable().default(null),
+  tookOut: z.boolean().optional(),
+  addedAfterStart: z.number().int().min(0).optional(),
+  finishedAt: IsoTimestampSchema,
+});
+export type CycleFinishedSummary = z.infer<typeof CycleFinishedSummarySchema>;
+
 export const CycleSchema = z.object({
   id: z.string(),
   spaceId: z.string(),
@@ -2311,6 +2413,7 @@ export const CycleSchema = z.object({
   startDate: DateKeySchema,
   endDate: DateKeySchema,
   status: CycleStatusSchema,
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
   deletedAt: IsoTimestampSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -2323,6 +2426,10 @@ export const CycleWithProgressSchema = z.object({
   completedItems: z.number().int().min(0),
   inProgressItems: z.number().int().min(0),
   percentComplete: z.number().int().min(0).max(100),
+  canceledItems: z.number().int().min(0).optional(),
+  remainingMinutes: z.number().int().min(0).optional(),
+  unestimatedOpenItems: z.number().int().min(0).optional(),
+  addedAfterStart: z.number().int().min(0).optional(),
 });
 export type CycleWithProgress = z.infer<typeof CycleWithProgressSchema>;
 
@@ -2334,6 +2441,7 @@ export const CreateCycleInputSchema = z.object({
   startDate: DateKeySchema,
   endDate: DateKeySchema,
   status: SavedCycleStatusSchema.optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type CreateCycleInput = z.infer<typeof CreateCycleInputSchema>;
 
@@ -2343,6 +2451,7 @@ export const UpdateCycleInputSchema = z.object({
   startDate: DateKeySchema.optional(),
   endDate: DateKeySchema.optional(),
   status: SavedCycleStatusSchema.optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type UpdateCycleInput = z.infer<typeof UpdateCycleInputSchema>;
 
@@ -2397,13 +2506,14 @@ export const ItemGroupCountsSchema = z.object({
   priority: z.record(z.string(), z.number().int().min(0)),
   waitingOn: z.record(z.string(), z.number().int().min(0)),
   schedule: z.record(z.string(), z.number().int().min(0)),
+  cycle: z.record(z.string(), z.number().int().min(0)).optional(),
 });
 export type ItemGroupCounts = z.infer<typeof ItemGroupCountsSchema>;
 
 export const ListItemsQuerySchema = z.object({
   idPrefix: ItemIdPrefixSchema.optional(),
   spaceId: z.string().optional(),
-  cycleId: z.string().optional(),
+  cycleId: commaList(z.string().min(1), 100).optional(),
   labelId: commaList(z.string(), 100).optional(),
   statusId: commaList(z.string(), 100).optional(),
   statusGroup: commaList(StatusGroupSchema, 5).optional(),
@@ -2674,6 +2784,7 @@ export const SpaceSavedViewSchema = z.preprocess(
     priorities: z.array(ItemPrioritySchema).max(5).default([]),
     waitingOn: z.array(WaitingOnFilterSchema).max(5).default([]),
     labelIds: FilterIdsSchema.default([]),
+    cycleIds: FilterIdsSchema.default([]),
     dueWindow: SmartViewDueWindowSchema.default("any"),
     blockedState: BlockedStateSchema.default("all"),
     showCompleted: z.boolean().default(true),
@@ -2686,10 +2797,34 @@ export type SpaceSavedView = z.infer<typeof SpaceSavedViewSchema>;
 export const SpaceSavedViewsArraySchema = z
   .array(SpaceSavedViewSchema)
   .max(MAX_SPACE_SAVED_VIEWS)
-  .refine(
-    (list) => new Set(list.map((v) => v.id)).size === list.length,
-    "Space saved view IDs must be unique within a Space",
-  );
+  .superRefine((list, ctx) => {
+    const seenIds = new Set<string>();
+    const seenNames = new Map<string, string>();
+    for (let i = 0; i < list.length; i += 1) {
+      const view = list[i];
+      if (!view) continue;
+      if (seenIds.has(view.id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i, "id"],
+          message: "Space saved view IDs must be unique within a Space",
+        });
+      } else {
+        seenIds.add(view.id);
+      }
+      const normName = view.name.trim().toLowerCase();
+      const existingName = seenNames.get(normName);
+      if (existingName !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i, "name"],
+          message: `There is already a view “${existingName}”`,
+        });
+      } else {
+        seenNames.set(normName, view.name.trim());
+      }
+    }
+  });
 
 export function readSavedViews(settings: Record<string, unknown>): SpaceSavedView[] {
   if (!Array.isArray(settings.savedViews)) return [];
@@ -2809,6 +2944,11 @@ export const BootstrapActiveCycleSchema = z.object({
   totalItems: z.number().int(),
   inProgressItems: z.number().int(),
   percentComplete: z.number().int(),
+  canceledItems: z.number().int().optional(),
+  remainingMinutes: z.number().int().optional(),
+  unestimatedOpenItems: z.number().int().optional(),
+  addedAfterStart: z.number().int().optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type BootstrapActiveCycle = z.infer<typeof BootstrapActiveCycleSchema>;
 

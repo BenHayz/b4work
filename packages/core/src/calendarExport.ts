@@ -210,10 +210,19 @@ function isImportedIcsItem(item: {
 }
 
 function isRepeatingRequestItem(
-  item: { repeatRule: { frequency: string } | null },
+  item: {
+    repeatRule: { frequency: string; monthWeekday?: unknown; monthLastDay?: boolean } | null;
+  },
   spaceEntry: SpaceWithMeta | null,
 ): boolean {
-  if (item.repeatRule?.frequency !== "monthly" || !spaceEntry) return false;
+  if (
+    item.repeatRule?.frequency !== "monthly" ||
+    item.repeatRule.monthWeekday !== undefined ||
+    item.repeatRule.monthLastDay === true ||
+    !spaceEntry
+  ) {
+    return false;
+  }
   const customFieldsOn = spaceEntry.modules.some(
     (m) => m.manifest.id === "custom_fields" && m.effectiveEnabled,
   );

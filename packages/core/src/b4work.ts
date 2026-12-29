@@ -301,6 +301,9 @@ export class B4WorkCore {
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
+      isAutoCompletedCycle: (cycleId) => cyclesDomain.isAutoCompletedCycle(this.ctx, cycleId),
+      freezeAutoCompletedCycleIfNeeded: (cycleId, opts) =>
+        cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId, opts),
       updateItem: (id, patch, opts) => itemsDomain.updateItem(this.ctx, id, patch, opts),
     };
   }
@@ -730,7 +733,12 @@ export class B4WorkCore {
     id: string,
     fallbackStatusId?: string | null,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return statusesDomain.deleteStatus(this.ctx, id, fallbackStatusId, options);
   }
 
@@ -807,7 +815,13 @@ export class B4WorkCore {
   deleteLabel(
     id: string,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string; affectedItemCount: number } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedItemCount: number;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return labelsDomain.deleteLabel(this.ctx, id, options);
   }
 
@@ -1611,6 +1625,7 @@ export class B4WorkCore {
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    lastOccurrence?: boolean;
     changesNote?: string;
     addedCount?: number;
     proposedCount?: number;

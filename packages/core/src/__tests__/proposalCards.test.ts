@@ -230,6 +230,10 @@ describe("what an approval card tells the reviewer", () => {
           { id: w.invoices.id, position: "a6" },
         ],
       },
+      "items.reorder_subtasks": {
+        spaceId,
+        moves: [{ id: itemId, siblingPosition: "a5" }],
+      },
       "cycles.create": { spaceId, name: "Week 1", startDate: "2026-12-28", endDate: "2027-01-03" },
       "cycles.update": { id: w.cycle.id, name: "Last week" },
       "cycles.finish": { id: w.cycle.id, moveOpenItemsTo: null },
@@ -619,6 +623,7 @@ describe("what an approval card tells the reviewer", () => {
     "items.bulk_delete",
     "items.bulk_update",
     "board.reorder_items",
+    "items.reorder_subtasks",
     "labels.delete",
     "cycles.finish",
     "cycles.delete",
@@ -1136,7 +1141,7 @@ describe("what an approval card tells the reviewer", () => {
         archivedAt: { archivedAt: NOW },
       };
 
-      const skippedSingleKeys = new Set(["position", "expectedVersion", "meta"]);
+      const skippedSingleKeys = new Set(["position", "siblingPosition", "expectedVersion", "meta"]);
       const expectedSingleKeys = Object.keys(UpdateItemInputSchema.shape).filter(
         (k) => !skippedSingleKeys.has(k),
       );
