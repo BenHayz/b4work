@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -27,9 +28,15 @@ import {
   listBackups,
   syncBackupsToOffsiteDir,
 } from "../backup.ts";
-import { getEmailSettings, updateEmailSettings } from "../email.ts";
+import { addEmail, getEmailSettings, takeEmailAgentStarts, updateEmailSettings } from "../email.ts";
 import { addFile, findFile } from "../files.ts";
-import { restoreSqliteBackup } from "../restore.ts";
+import {
+  clearPendingEmailAgentStarts,
+  overwriteDatabase,
+  replaceDatabaseFile,
+  restoreSqliteBackup,
+  setAsideCurrentData,
+} from "../restore.ts";
 import { takeReply } from "../t3.ts";
 import { getT3Settings, updateT3Settings } from "../t3Settings.ts";
 
@@ -48,7 +55,7 @@ describe("Restoring a backup", () => {
 
   afterEach(() => {
     core.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   function backUp(): string {
@@ -621,6 +628,226 @@ describe("Restoring a backup", () => {
       });
       expect(recovered.preRestoreBackupPath).toMatch(/b4work-pre-restore-corrupt-/);
       expect(existsSync(`${recovered.preRestoreBackupPath ?? ""}-wal`)).toBe(false);
+    }
+  });
+
+  it("rethrows transient non-corruption errors in setAsideCurrentData instead of misclassifying as corruption or wiping local settings", async () => {
+    const localDriveRaw = join(dir, "keep-local-drive");
+    mkdirSync(localDriveRaw, { recursive: true });
+    const localDrive = realpathSync(localDriveRaw);
+
+    core.setBackupOffsiteConfig({
+      dir: localDrive,
+      autoCopy: true,
+      computerName: "My Laptop",
+    });
+    core.createItem({ title: "Original work" });
+    const backup = backUp();
+    core.createItem({ title: "Newer local work" });
+
+    // 1. Cross-platform: SQLITE_BUSY (exclusive lock held by an active connection) must throw
+    //    CONFLICT and MUST NOT create a b4work-pre-restore-corrupt-* raw copy.
+    core.conn.db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+    core.conn.db
+      .prepare("UPDATE app_state SET updated_at = updated_at WHERE key = 'backup_offsite_config'")
+      .run();
+    try {
+      expect(() => setAsideCurrentData(dbPath, undefined, { busyTimeoutMs: 50 })).toThrow(
+        /nothing was changed/i,
+      );
+      expect(
+        readdirSync(backupsDir).filter((name) => name.includes("pre-restore-corrupt")),
+      ).toEqual([]);
+      expect(readdirSync(backupsDir).filter((name) => name.endsWith(".partial"))).toEqual([]);
+    } finally {
+      core.conn.db.exec("ROLLBACK; PRAGMA locking_mode = NORMAL;");
+      // In SQLite WAL mode, leaving EXCLUSIVE locking_mode takes effect on the next write transaction.
+      core.conn.db.exec("BEGIN IMMEDIATE; COMMIT;");
+    }
+
+    // 2. Non-root POSIX: read-only backups dir causes VACUUM INTO to fail with a storage error ->
+    //    restore aborts without touching the DB, creating a corrupt copy, or wiping local settings.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      chmodSync(backupsDir, 0o555);
+      try {
+        await expect(core.restoreBackup(backup)).rejects.toThrow(/may not write|read-only/i);
+      } finally {
+        chmodSync(backupsDir, 0o755);
+      }
+      expect(
+        readdirSync(backupsDir).filter((name) => name.includes("pre-restore-corrupt")),
+      ).toEqual([]);
+      expect(titles()).toEqual(["Newer local work", "Original work"]);
+      expect(core.getBackupOffsiteConfig().dir).toBe(localDrive);
+    }
+  });
+
+  it("replaceDatabaseFile unlinks -wal, -shm, and -journal ONLY after renameSync succeeds", () => {
+    core.createItem({ title: "Source backup row" });
+    const targetDir = join(dir, "replace-atomic");
+    mkdirSync(targetDir, { recursive: true });
+    const targetPath = join(targetDir, "state.sqlite");
+    writeFileSync(targetPath, "original-main-bytes");
+    writeFileSync(`${targetPath}-wal`, "uncheckpointed-wal-bytes");
+    writeFileSync(`${targetPath}-shm`, "shm-bytes");
+    writeFileSync(`${targetPath}-journal`, "journal-bytes");
+
+    // 1. If renameSync fails, original file and ALL sidecars must survive untouched, and temp file is removed.
+    expect(() =>
+      replaceDatabaseFile(core.conn.db, targetPath, {
+        renameFile: () => {
+          const err = new Error("EPERM: simulated rename failure") as NodeJS.ErrnoException;
+          err.code = "EPERM";
+          throw err;
+        },
+      }),
+    ).toThrow(/simulated rename failure/);
+
+    expect(readFileSync(targetPath, "utf8")).toBe("original-main-bytes");
+    expect(readFileSync(`${targetPath}-wal`, "utf8")).toBe("uncheckpointed-wal-bytes");
+    expect(readFileSync(`${targetPath}-shm`, "utf8")).toBe("shm-bytes");
+    expect(readFileSync(`${targetPath}-journal`, "utf8")).toBe("journal-bytes");
+    expect(readdirSync(targetDir).filter((n) => n.startsWith(".b4work-restore-"))).toEqual([]);
+
+    // 2. When renameSync succeeds, new database is swapped in and all three sidecars are removed.
+    replaceDatabaseFile(core.conn.db, targetPath);
+    expect(existsSync(`${targetPath}-wal`)).toBe(false);
+    expect(existsSync(`${targetPath}-shm`)).toBe(false);
+    expect(existsSync(`${targetPath}-journal`)).toBe(false);
+    const check = new B4WorkCore(targetPath);
+    try {
+      expect(titles(check)).toEqual(["Source backup row"]);
+    } finally {
+      check.close();
+    }
+  });
+
+  it("overwriteDatabase retries transient SQLITE_BUSY during backup() and succeeds once writer clears", async () => {
+    core.createItem({ title: "Before overwrite" });
+    const srcPath = join(dir, "src.sqlite");
+    const srcCore = new B4WorkCore(srcPath);
+    try {
+      srcCore.createItem({ title: "Restored after busy retry" });
+
+      let attempts = 0;
+      await overwriteDatabase(srcCore.conn.db, dbPath, {
+        isOpen: true,
+        retryDelaysMs: [5, 5, 5],
+        backupFn: async (src, dst, opts) => {
+          attempts += 1;
+          if (attempts < 3) {
+            const busyErr = new Error("database is locked") as Error & {
+              errcode?: number;
+              errstr?: string;
+            };
+            busyErr.errcode = 5;
+            busyErr.errstr = "database is locked";
+            throw busyErr;
+          }
+          const { backup } = await import("node:sqlite");
+          return backup(src, dst, opts);
+        },
+      });
+      expect(attempts).toBe(3);
+      expect(titles()).toEqual(["Restored after busy retry"]);
+
+      // Exhausted retries fail cleanly with CONFLICT
+      await expect(
+        overwriteDatabase(srcCore.conn.db, dbPath, {
+          isOpen: true,
+          retryDelaysMs: [5, 5],
+          backupFn: async () => {
+            const busyErr = new Error("database is locked") as Error & { errcode?: number };
+            busyErr.errcode = 5;
+            throw busyErr;
+          },
+        }),
+      ).rejects.toThrow(/nothing was changed\. Try again/);
+    } finally {
+      srcCore.close();
+    }
+  });
+
+  it("clears email_messages.needs_agent on restore and handles older databases without email_messages", async () => {
+    updateEmailSettings(core, {
+      enabled: true,
+      address: "tasks@example.com",
+      approvedSenders: ["alex@example.com"],
+      since: "2026-12-01T00:00:00.000Z",
+    });
+    const added = addEmail(
+      core,
+      {
+        messageKey: "msg-restore-1",
+        threadKey: "thread-restore-1",
+        messageId: "<restore-1@example.com>",
+        from: "Alex <alex@example.com>",
+        fromAddress: "alex@example.com",
+        approvedSender: true,
+        subject: "Review backup restore",
+        receivedAt: "2026-12-20T10:00:00.000Z",
+        text: "Please check this",
+        replyText: "Please check this",
+        attachments: [],
+        url: null,
+      },
+      { spaceId: null, agentSince: "2026-12-01T00:00:00.000Z" },
+    );
+    expect(added.action).toBe("created");
+    expect(
+      (
+        core.conn.db
+          .prepare("SELECT COUNT(*) AS cnt FROM email_messages WHERE needs_agent = 1")
+          .get() as { cnt: number }
+      ).cnt,
+    ).toBe(1);
+
+    const backup = backUp();
+    core.createItem({ title: "Added after email backup" });
+
+    await core.restoreBackup(backup);
+
+    expect(
+      (
+        core.conn.db
+          .prepare("SELECT COUNT(*) AS cnt FROM email_messages WHERE needs_agent = 1")
+          .get() as { cnt: number }
+      ).cnt,
+    ).toBe(0);
+    expect(
+      takeEmailAgentStarts(core, {
+        since: "2026-12-01T00:00:00.000Z",
+        maxPerHour: 10,
+      }),
+    ).toEqual([]);
+
+    // Older backup without email_messages table restores cleanly
+    const olderBackupPath = join(dir, "older-no-email-messages.sqlite");
+    const olderCore = new B4WorkCore(olderBackupPath);
+    try {
+      olderCore.createItem({ title: "Older schema task" });
+    } finally {
+      olderCore.close();
+    }
+    const olderRaw = new DatabaseSync(olderBackupPath);
+    try {
+      olderRaw.exec("DROP TABLE email_messages;");
+      olderRaw.exec("DROP TABLE email_agent_starts;");
+      olderRaw.exec("DELETE FROM schema_migrations WHERE namespace = 'email';");
+    } finally {
+      olderRaw.close();
+    }
+
+    await core.restoreBackup(olderBackupPath);
+    expect(titles()).toEqual(["Older schema task"]);
+
+    // Guard itself is a safe no-op even if email_messages does not exist on the handle
+    const noEmailDb = new B4WorkCore(":memory:");
+    try {
+      noEmailDb.conn.db.exec("DROP TABLE email_messages;");
+      expect(() => clearPendingEmailAgentStarts(noEmailDb)).not.toThrow();
+    } finally {
+      noEmailDb.close();
     }
   });
 });

@@ -22,6 +22,7 @@ import {
   getT3SyncPollingHints,
   getT3WaitingThreadState,
   hasAgent,
+  isActiveAgentScope,
   listItemsInChats,
   listWaitingReplies,
   type MutationOptions,
@@ -82,6 +83,14 @@ export interface T3Work {
   /** Sends what is left to send, and gives items back whose agent has stopped. */
   check(): Promise<void>;
   stop(): void;
+  /** Stops polling and resolves once any in-flight check, sync, or delivery has finished. */
+  drain(): Promise<void>;
+  /**
+   * Pauses background T3 Code sync and deliveries, cancels pending 10-second undo timers, waits
+   * for in-flight work to finish without writing to the database, and clears in-memory caches
+   * before a backup restore. Call the returned callback to resume once the restore completes.
+   */
+  resetForRestore(): Promise<() => void>;
 }
 
 const CHECK_INTERVAL_MS = 60_000;
@@ -112,14 +121,18 @@ export function createT3Work(
   const problems = new Map<string, string>();
   /** The chats that get nothing for now, because the user can still take something back. */
   const paused = new Map<string, NodeJS.Timeout>();
+  const inFlightStarts = new Set<Promise<unknown>>();
   let lastDelivery: Promise<unknown> = Promise.resolve();
   let onItsWay: WaitingReply | null = null;
   /** Whether T3 Code wasn't open when B4Work last sent something there. */
   let isAway = false;
   let timer: NodeJS.Timeout | undefined;
   let isChecking = false;
+  let inFlightCheck: Promise<void> | null = null;
   let syncInFlight: Promise<T3SyncResult | null> | null = null;
   let stopped = false;
+  let restoringCount = 0;
+  let restoreGeneration = 0;
   let cachedProjects: T3ProjectDetails[] = [];
   let lastFullSweepAt = 0;
   let lastCandidateFingerprint = "";
@@ -127,12 +140,24 @@ export function createT3Work(
   let lastNewsAt: number | null = null;
   let nextSyncAt = 0;
 
+  const isPausedOrStopped = () => stopped || restoringCount > 0;
+  const isStaleGeneration = (gen: number) =>
+    stopped || restoringCount > 0 || gen !== restoreGeneration;
+
   const nowMs = () => Date.parse(core.nowIso());
   /** The user or an agent may have done something with it while T3 Code took its time to answer. */
-  const isUnchanged = ({ id, version }: Item) => !stopped && core.getItem(id)?.version === version;
+  const isUnchanged = ({ id, version }: Item, gen: number) =>
+    !isStaleGeneration(gen) && core.getItem(id)?.version === version;
 
-  function rememberEnvironment(environmentId: string | null | undefined): void {
-    if (stopped || !environmentId || environmentId === getT3Memory(core).environmentId) return;
+  function rememberEnvironment(environmentId: string | null | undefined, gen?: number): void {
+    if (
+      isPausedOrStopped() ||
+      (gen !== undefined && gen !== restoreGeneration) ||
+      !environmentId ||
+      environmentId === getT3Memory(core).environmentId
+    ) {
+      return;
+    }
     rememberT3(core, { environmentId });
   }
 
@@ -224,11 +249,23 @@ export function createT3Work(
     if (mutationOptions.actor && mutationOptions.actor.type !== "user") {
       throw new B4WorkError("FORBIDDEN", "Only a human user can start an agent on an item");
     }
+    if (isPausedOrStopped()) {
+      throw new B4WorkError("CONFLICT", "A backup is being restored. Try again in a moment.");
+    }
     const { enabled, maxPerHour } = getT3Settings(core);
     if (!enabled) {
       throw new B4WorkError("VALIDATION", "Switch on T3 Code in Settings > Connections first.");
     }
     const item = core.getItemForAgent(itemId);
+    if (item.spaceId !== null) {
+      const space = core.getSpace(item.spaceId);
+      if (space && space.archivedAt !== null) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `The Space "${space.name}" is archived. Unarchive it first.`,
+        );
+      }
+    }
     if (starting.has(item.id)) {
       throw new B4WorkError("CONFLICT", "An agent is starting on this already.");
     }
@@ -238,10 +275,14 @@ export function createT3Work(
         `B4Work has started ${maxPerHour} agents within an hour, which is your limit. You can change it in Settings > Connections.`,
       );
     }
+    const gen = restoreGeneration;
     starting.add(item.id);
+    const pending = startOn(item, input, mutationOptions, gen);
+    inFlightStarts.add(pending);
     try {
-      return await startOn(item, input, mutationOptions);
+      return await pending;
     } finally {
+      inFlightStarts.delete(pending);
       starting.delete(item.id);
     }
   }
@@ -250,8 +291,12 @@ export function createT3Work(
     item: Item,
     { projectId, isForSpace }: WorkOnItemInput,
     mutationOptions: MutationOptions,
+    gen: number,
   ): Promise<WorkOnItemResult> {
     const projects = await listProjects();
+    if (isStaleGeneration(gen)) {
+      throw new B4WorkError("CONFLICT", "A backup is being restored. Try again in a moment.");
+    }
     // The user should hear of the agent that has it, or of a chat that could go on with it
     const project = projectId
       ? projects.find(({ id }) => id === projectId)
@@ -268,6 +313,9 @@ export function createT3Work(
       model: getT3Settings(core).model,
       message: (hasOwnCopy) => buildWorkPrompt(item.id, hasOwnCopy ? project.folder : null),
     });
+    if (isStaleGeneration(gen)) {
+      throw new B4WorkError("CONFLICT", "A backup is being restored. Try again in a moment.");
+    }
     recordT3Start(core, { itemId: item.id, chatId, project, isForSpace }, mutationOptions);
     return { status: "started", projectTitle: project.title };
   }
@@ -277,45 +325,49 @@ export function createT3Work(
   // -------------------------------------------------------------------------
 
   async function deliver(commentId: string, { letsUndo = false } = {}): Promise<T3Delivery | null> {
-    if (stopped) return null;
+    if (isPausedOrStopped()) return null;
+    const gen = restoreGeneration;
     const reply = listWaitingReplies(core).find((waiting) => waiting.commentId === commentId);
     if (!reply) return null;
     clearTimeout(paused.get(reply.chatId));
     if (letsUndo) {
       pauseReply(core, reply);
-      pause(reply.chatId);
+      pause(reply.chatId, gen);
       return { status: "soon" };
     }
     // An earlier answer goes out before it, although the user could still take that one back
     paused.delete(reply.chatId);
     resumeChatReplies(core, reply.chatId);
-    await sendReplies();
-    if (stopped) return null;
+    await sendReplies(gen);
+    if (isStaleGeneration(gen)) return null;
     const problem = problems.get(commentId);
     if (problem) return { status: "refused", problem };
     const status = getReplyState(core, commentId);
     return status && { status };
   }
 
-  function pause(chatId: string): void {
+  function pause(chatId: string, gen: number): void {
     const goOn = () => {
       paused.delete(chatId);
-      if (stopped) return;
+      if (isStaleGeneration(gen)) return;
       resumeChatReplies(core, chatId);
-      sendReplies().catch((err) => console.warn("[b4work-t3] couldn't send a reply:", err));
+      sendReplies(gen).catch((err) => console.warn("[b4work-t3] couldn't send a reply:", err));
     };
     paused.set(chatId, setTimeout(goOn, options.undoMs ?? UNDO_MS).unref());
   }
 
   /** One after the other, so that an agent gets them in the right order. */
-  function sendReplies(): Promise<void> {
+  function sendReplies(gen = restoreGeneration): Promise<void> {
     const delivery = lastDelivery.then(async () => {
-      while (!stopped) {
+      while (!isStaleGeneration(gen)) {
         const reply = takeReply(core, (chatId) => paused.has(chatId));
         if (!reply) return;
         onItsWay = reply;
-        await sendReply(reply);
-        onItsWay = null;
+        try {
+          await sendReply(reply, gen);
+        } finally {
+          onItsWay = null;
+        }
         if (isAway) return;
       }
     });
@@ -323,13 +375,14 @@ export function createT3Work(
     return delivery;
   }
 
-  async function sendReply(reply: WaitingReply): Promise<void> {
+  async function sendReply(reply: WaitingReply, gen: number): Promise<void> {
     try {
       await t3.send(reply.chatId, buildReplyMessage(reply));
+      if (isStaleGeneration(gen)) return;
       isAway = false;
       lookAgainAt.set(reply.chatId, nowMs() + SETTLE_MS);
     } catch (err) {
-      if (stopped) return;
+      if (isStaleGeneration(gen)) return;
       const reason = err instanceof T3Error ? err.reason : null;
       isAway = reason === "away";
       if (isAway) {
@@ -346,7 +399,7 @@ export function createT3Work(
           ? `B4Work can't tell if your reply has reached the agent. ${said}`
           : `Your reply didn't reach the agent. ${said}`;
       const { state } = await t3.look(reply.chatId).catch(() => ({ state: null }));
-      if (stopped) return;
+      if (isStaleGeneration(gen)) return;
       const refused = refuseReply(core, reply, problem, { isWaiting: state === "needs_user" });
       for (const commentId of refused) problems.set(commentId, problem);
     }
@@ -370,8 +423,9 @@ export function createT3Work(
   }
 
   /** Nobody else would tell the user that an agent has stopped without a word in B4Work. */
-  async function lookAfterChats(): Promise<void> {
+  async function lookAfterChats(gen: number): Promise<void> {
     for (const [chatId, items] of listItemsInChats(core)) {
+      if (isStaleGeneration(gen)) return;
       const now = nowMs();
       const age = now - Math.max(...items.map(({ item }) => Date.parse(item.updatedAt)));
       if (age < SETTLE_MS || now < (lookAgainAt.get(chatId) ?? 0)) continue;
@@ -383,6 +437,7 @@ export function createT3Work(
         problem = await findProblem(
           chatId,
           items.some(({ isReturned }) => !isReturned),
+          gen,
         );
       } catch (err) {
         if (!(err instanceof T3Error)) throw err;
@@ -390,9 +445,10 @@ export function createT3Work(
         if (err.reason !== "gone") continue;
         problem = err.message;
       }
-      if (stopped) return;
+      if (isStaleGeneration(gen)) return;
       for (const [index, { item, isReturned }] of items.entries()) {
-        if (!isUnchanged(item)) continue;
+        if (!isUnchanged(item, gen)) continue;
+        if (!isActiveAgentScope(core, item.spaceId)) continue;
         if (problem !== null && !isReturned) returnFromChat(core, item.id, problem, chatId);
         // Nobody knows which of its items the agent goes on with, but most likely with the last one
         if (problem === null && isReturned && index === 0) resumeInChat(core, item.id);
@@ -401,9 +457,13 @@ export function createT3Work(
   }
 
   /** Why the agent in a chat doesn't go on, or null when it does. */
-  async function findProblem(chatId: string, hasItems: boolean): Promise<string | null> {
+  async function findProblem(
+    chatId: string,
+    hasItems: boolean,
+    gen: number,
+  ): Promise<string | null> {
     const chat = await t3.look(chatId);
-    rememberEnvironment(chat.environmentId);
+    rememberEnvironment(chat.environmentId, gen);
     if (chat.state === "working") return null;
     if (chat.state === "stopped" && hasItems) {
       const listed = (await t3.listChats(chat.projectId)).find(({ id }) => id === chatId);
@@ -416,7 +476,12 @@ export function createT3Work(
     manual: boolean;
     mutationOptions?: MutationOptions;
   }): Promise<T3SyncResult | null> {
-    if (stopped) return null;
+    if (isPausedOrStopped()) {
+      if (options.manual && restoringCount > 0) {
+        throw new B4WorkError("CONFLICT", "A backup is being restored. Try again in a moment.");
+      }
+      return null;
+    }
     const { enabled, syncThreads } = getT3Settings(core);
     if (!enabled) {
       if (options.manual) {
@@ -433,6 +498,7 @@ export function createT3Work(
       return null;
     }
     if (syncInFlight) return syncInFlight;
+    const gen = restoreGeneration;
     const run = (async (): Promise<T3SyncResult | null> => {
       try {
         const needsFullSweep =
@@ -451,7 +517,7 @@ export function createT3Work(
 
         if (needsFullSweep) {
           projects = getInUse(await t3.listProjects());
-          if (stopped) return null;
+          if (isStaleGeneration(gen)) return null;
           cachedProjects = projects;
           lastFullSweepAt = now;
           if (hints) lastCandidateFingerprint = hints.candidateFingerprint;
@@ -462,7 +528,7 @@ export function createT3Work(
           projectIdsToPoll = projects.filter(({ id }) => knownSet.has(id)).map(({ id }) => id);
           if (projectIdsToPoll.length === 0) {
             projects = getInUse(await t3.listProjects());
-            if (stopped) return null;
+            if (isStaleGeneration(gen)) return null;
             cachedProjects = projects;
             lastFullSweepAt = now;
             projectIdsToPoll = projects.map(({ id }) => id);
@@ -472,8 +538,8 @@ export function createT3Work(
         }
 
         const chats = (await inTurn(projectIdsToPoll, (id) => t3.listChats(id))).flat();
-        if (stopped) return null;
-        rememberEnvironment(chats.find(({ environmentId }) => environmentId)?.environmentId);
+        if (isStaleGeneration(gen)) return null;
+        rememberEnvironment(chats.find(({ environmentId }) => environmentId)?.environmentId, gen);
 
         // Re-read settings in case the user switched T3 Code off while we waited
         const latest = getT3Settings(core);
@@ -502,7 +568,7 @@ export function createT3Work(
                 // Best-effort: fallback to generic waiting note if look fails
               }
             });
-            if (stopped) return null;
+            if (isStaleGeneration(gen)) return null;
           }
         }
 
@@ -511,6 +577,7 @@ export function createT3Work(
           return lastMessage !== undefined ? { ...chat, lastMessage } : chat;
         });
 
+        if (isStaleGeneration(gen)) return null;
         const result = syncT3SnapshotToCore(
           core,
           {
@@ -522,6 +589,7 @@ export function createT3Work(
           options.mutationOptions,
         );
 
+        if (isStaleGeneration(gen)) return null;
         const digest = buildChatsDigest(chats);
         const hadNews =
           options.manual ||
@@ -543,6 +611,7 @@ export function createT3Work(
 
         return result;
       } catch (err) {
+        if (isStaleGeneration(gen)) return null;
         if (options.manual) throw err;
         if (err instanceof T3Error && (err.reason === "away" || err.reason === "unclear")) {
           return null;
@@ -562,6 +631,9 @@ export function createT3Work(
     if (mutationOptions.actor && mutationOptions.actor.type !== "user") {
       throw new B4WorkError("FORBIDDEN", "Only a human user can sync with T3 Code");
     }
+    if (isPausedOrStopped()) {
+      throw new B4WorkError("CONFLICT", "A backup is being restored. Try again in a moment.");
+    }
     lastNewsAt = nowMs();
     nextSyncAt = 0;
     const result = await syncWithT3({ manual: true, mutationOptions });
@@ -578,21 +650,27 @@ export function createT3Work(
   }
 
   function wake(): void {
-    if (stopped || !getT3Settings(core).enabled) return;
+    if (isPausedOrStopped() || !getT3Settings(core).enabled) return;
     lastNewsAt = nowMs();
     nextSyncAt = 0;
     void check().catch((err) => console.warn("[b4work-t3] couldn't wake T3 Code sync:", err));
   }
 
   async function check(): Promise<void> {
-    if (stopped || isChecking) return;
+    if (isPausedOrStopped() || isChecking) return;
+    const gen = restoreGeneration;
     isChecking = true;
+    const run = (async () => {
+      await sendReplies(gen);
+      if (!isStaleGeneration(gen)) await lookAfterChats(gen);
+      if (!isStaleGeneration(gen)) await syncWithT3({ manual: false });
+    })();
+    inFlightCheck = run;
     try {
-      await sendReplies();
-      if (!stopped) await lookAfterChats();
-      if (!stopped) await syncWithT3({ manual: false });
+      await run;
     } finally {
       isChecking = false;
+      if (inFlightCheck === run) inFlightCheck = null;
     }
   }
 
@@ -600,6 +678,7 @@ export function createT3Work(
     if (stopped || timer) return;
     resumeAllSoonReplies(core);
     const run = () => {
+      if (isPausedOrStopped()) return;
       check().catch((err) => console.warn("[b4work-t3] couldn't look after the chats:", err));
     };
     timer = setInterval(run, CHECK_INTERVAL_MS);
@@ -616,6 +695,58 @@ export function createT3Work(
     // T3 Code most likely still isn't open, so the reply waits on (unless T3 Code was switched off)
     if (onItsWay && isAway && getT3Settings(core).enabled) putReplyBack(core, onItsWay);
   };
+
+  const drain = async (): Promise<void> => {
+    stop();
+    const pending: Array<Promise<unknown>> = [lastDelivery.catch(() => {})];
+    if (inFlightCheck) pending.push(inFlightCheck.catch(() => {}));
+    if (syncInFlight) pending.push(syncInFlight.catch(() => {}));
+    for (const startPromise of inFlightStarts) pending.push(startPromise.catch(() => {}));
+    await Promise.allSettled(pending);
+  };
+
+  const clearRestoreState = () => {
+    for (const pausedTimer of paused.values()) clearTimeout(pausedTimer);
+    paused.clear();
+    lookAgainAt.clear();
+    problems.clear();
+    isAway = false;
+    cachedProjects = [];
+    lastFullSweepAt = 0;
+    lastCandidateFingerprint = "";
+    lastSnapshotDigest = null;
+    lastNewsAt = null;
+    nextSyncAt = 0;
+  };
+
+  const resetForRestore = async (): Promise<() => void> => {
+    restoringCount += 1;
+    restoreGeneration += 1;
+    clearRestoreState();
+    while (true) {
+      const prevDelivery = lastDelivery;
+      const pending: Array<Promise<unknown>> = [prevDelivery.catch(() => {})];
+      if (inFlightCheck) pending.push(inFlightCheck.catch(() => {}));
+      if (syncInFlight) pending.push(syncInFlight.catch(() => {}));
+      for (const startPromise of inFlightStarts) pending.push(startPromise.catch(() => {}));
+      await Promise.allSettled(pending);
+      if (
+        lastDelivery === prevDelivery &&
+        !inFlightCheck &&
+        !syncInFlight &&
+        inFlightStarts.size === 0
+      ) {
+        break;
+      }
+    }
+    clearRestoreState();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      restoringCount = Math.max(0, restoringCount - 1);
+    };
+  };
   options.shutdownSignal?.addEventListener("abort", stop, { once: true });
 
   return {
@@ -631,6 +762,8 @@ export function createT3Work(
     start,
     check,
     stop,
+    drain,
+    resetForRestore,
   };
 }
 

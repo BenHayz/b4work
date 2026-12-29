@@ -147,6 +147,38 @@ describe("the text of a page while it is edited", () => {
     expect(written(list("a"), list("b"), list("c"))).toBe("- a\n\n* b\n\n- c");
   });
 
+  it("preserves code-block leading indentation edits instead of collapsing them to the original piece", () => {
+    const markdown = ["~~~python", "def greet():", "  return 1", "~~~"].join("\n");
+    const page = new KeptMarkdown(markdown);
+    const deeperIndent: DocNode = {
+      type: "codeBlock",
+      attrs: { language: "python" },
+      content: [text("def greet():\n    return 1")],
+    };
+    expect(page.write([deeperIndent])).toBe("```python\ndef greet():\n    return 1\n```");
+
+    const tabbed = new KeptMarkdown("```go\n\tfmt.Println(1)\n```");
+    const spaced: DocNode = {
+      type: "codeBlock",
+      attrs: { language: "go" },
+      content: [text("  fmt.Println(1)")],
+    };
+    expect(tabbed.write([spaced])).toBe("```go\n  fmt.Println(1)\n```");
+
+    // Undoing back to exact original indentation still restores the untouched original source
+    expect(page.write([structuredClone(page.blocks[0] as DocNode)])).toBe(markdown);
+
+    // Nested code block inside a list item also persists indentation changes
+    const inList = "- Step\n\n  ```python\n  if ok:\n    run()\n  ```";
+    const listPage = new KeptMarkdown(inList);
+    const editedList = structuredClone(listPage.blocks[0] as DocNode);
+    const codeChild = editedList.content?.[0]?.content?.[1];
+    if (codeChild?.content?.[0]) {
+      codeChild.content[0].text = "if ok:\n      run()";
+    }
+    expect(listPage.write([editedList])).toContain("      run()");
+  });
+
   it("keeps Windows line ends", () => {
     const page = new KeptMarkdown("One\r\n\r\nTwo\r\n");
     expect(page.write([page.blocks[0] as DocNode, paragraph(text("Three"))])).toBe(
@@ -311,6 +343,42 @@ describe("what the editor writes", () => {
       const markdown = new MarkdownWriter().writeBlocks(blocks);
       expect(read(markdown), `page ${seed}:\n${markdown}`).toBe(blocksKey(blocks));
     }
+  });
+
+  it("strips disallowed link/code marks from inline atoms without dropping unrelated paragraph formatting", () => {
+    const webLink = link("https://example.com");
+    const otherLink = link("https://other.example.com");
+    const para = paragraph(
+      text("Read ", BOLD),
+      { ...pageLink("Recipes"), marks: [webLink, CODE] },
+      text(" and "),
+      { type: "itemMention", attrs: { id: "1234abcd", label: "Task" }, marks: [webLink, CODE] },
+      text(" "),
+      {
+        type: "picture",
+        attrs: { src: "https://example.com/a.png", alt: "Plan", title: null },
+        marks: [CODE],
+      },
+      text(" "),
+      { type: "sourceInline", attrs: { source: "<kbd>" }, marks: [CODE] },
+      text("key"),
+      { type: "sourceInline", attrs: { source: "</kbd>" }, marks: [CODE] },
+      text(" with "),
+      text("italic", ITALIC),
+      text(", "),
+      text("kept", CODE),
+      text(", and "),
+      text("other", otherLink),
+    );
+    const md = written(para);
+    expect(md).toContain("**Read**");
+    expect(md).toContain("[[Recipes]]");
+    expect(md).toContain("[Task](b4work://item/1234abcd)");
+    expect(md).toContain("![Plan](https://example.com/a.png)");
+    expect(md).toContain("<kbd>key</kbd>");
+    expect(md).toContain("*italic*");
+    expect(md).toContain("`kept`");
+    expect(md).toContain("[other](https://other.example.com)");
   });
 
   it("gives up formatting that Markdown cannot keep, but never the words", () => {

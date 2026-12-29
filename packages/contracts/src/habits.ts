@@ -196,14 +196,40 @@ export function isDateOnBreak(
   return findActiveBreak(breaks, dateKey) !== null;
 }
 
-/** Adds a break interval `[from, to]` (inclusive; `to = null` for open-ended) and normalizes. */
+/**
+ * Starts or updates a break interval `[from, to]` (inclusive; `to = null` for open-ended) and
+ * normalizes. When an existing break already covers `from`, its earlier start date is preserved
+ * while its end date from `from` onward is updated to `to` (supporting shortening, bounding an
+ * open-ended break, extending, or reopening). Any future break overlapping `[from, to]` is also
+ * folded into the updated interval so the break ends cleanly on `to`.
+ */
 export function startHabitBreak(
   breaks: readonly HabitBreak[] | null | undefined,
   from: string,
   to: string | null,
 ): HabitBreak[] {
-  if (to !== null && to < from) return normalizeHabitBreaks(breaks);
-  return normalizeHabitBreaks([...(breaks ?? []), { from, to }]);
+  const normalized = normalizeHabitBreaks(breaks);
+  if (to !== null && to < from) return normalized;
+
+  let effectiveFrom = from;
+  const kept: HabitBreak[] = [];
+  for (const entry of normalized) {
+    if (entry.to !== null && entry.to < from) {
+      kept.push(entry);
+      continue;
+    }
+    if (entry.from <= from) {
+      // Covers `from`: keep its original start date and replace its end from `from` onward with `to`.
+      effectiveFrom = entry.from;
+      continue;
+    }
+    // Starts strictly after `from`: drop if subsumed by open-ended or overlapping `[from, to]`.
+    if (to === null || entry.from <= to) {
+      continue;
+    }
+    kept.push(entry);
+  }
+  return normalizeHabitBreaks([...kept, { from: effectiveFrom, to }]);
 }
 
 /**
@@ -284,7 +310,8 @@ export function countAvailableDaysLeftInWeek(
 
 /** Rounds a numeric habit value cleanly to avoid floating-point artifacts (up to 2 decimal places). */
 export function roundHabitValue(value: number): number {
-  return Math.round(value * 100) / 100;
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /** Formats a numeric habit amount cleanly without trailing decimal zeros. */

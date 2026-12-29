@@ -13,13 +13,43 @@ import { isOpenGroup, subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import { compareNames } from "./collation.ts";
-import type { CoreContext } from "./context.ts";
+import type { AgentSpaceScope, CoreContext } from "./context.ts";
 import { getCycle, listOpenItemIds } from "./cycles.ts";
 import { hasLiveRepeat } from "./items.ts";
 import { findMatchingLabelForSpace, getLabel } from "./labels.ts";
 import { listRawModuleConfigs } from "./modules.ts";
+import { getFieldDefinition } from "./spaces.ts";
 import { getStatus, listStatuses } from "./statuses.ts";
 import { getTodaySummary } from "./today.ts";
+
+/** Whether `spaceId` (`null` for No Space) is readable within `scope`. */
+export function isSpaceInAgentScope(spaceId: string | null, scope?: AgentSpaceScope): boolean {
+  if (!scope) return true;
+  if (spaceId === null) return scope.allowsGlobal;
+  return scope.allowedSpaceIds.includes(spaceId);
+}
+
+function buildSpaceScopeSql(
+  column: string,
+  scope?: AgentSpaceScope,
+): { clause: string; params: string[] } {
+  if (!scope) return { clause: "1 = 1", params: [] };
+  const { allowsGlobal, allowedSpaceIds } = scope;
+  if (!allowsGlobal && allowedSpaceIds.length === 0) {
+    return { clause: "1 = 0", params: [] };
+  }
+  if (allowsGlobal && allowedSpaceIds.length === 0) {
+    return { clause: `${column} IS NULL`, params: [] };
+  }
+  const ph = allowedSpaceIds.map(() => "?").join(", ");
+  if (!allowsGlobal) {
+    return { clause: `${column} IN (${ph})`, params: [...allowedSpaceIds] };
+  }
+  return {
+    clause: `(${column} IS NULL OR ${column} IN (${ph}))`,
+    params: [...allowedSpaceIds],
+  };
+}
 
 /** The most IDs one bulk command accepts, so every item a proposal names gets listed. */
 const MAX_LISTED_ITEMS = 200;
@@ -194,32 +224,44 @@ export function classifyItemUpdateAction(
 }
 
 /** Direct targets, using the same visibility rule as `getItem`. */
-function liveItems(condition: string, ...params: Array<string | null>): AffectedQuery {
+function liveItems(
+  condition: string,
+  params: Array<string | null> = [],
+  agentSpaceScope?: AgentSpaceScope,
+): AffectedQuery {
+  const scope = buildSpaceScopeSql("i.space_id", agentSpaceScope);
   return {
     sql: `SELECT i.id, 1
           FROM items i
           LEFT JOIN spaces s ON s.id = i.space_id
           WHERE i.deleted_at IS NULL
             AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+            AND ${scope.clause}
             AND ${condition}`,
-    params,
+    params: [...scope.params, ...params],
   };
 }
 
-function itemsById(ids: readonly string[]): AffectedQuery {
-  return liveItems("i.id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
+function itemsById(ids: readonly string[], agentSpaceScope?: AgentSpaceScope): AffectedQuery {
+  return liveItems(
+    "i.id IN (SELECT value FROM json_each(?))",
+    [JSON.stringify(ids)],
+    agentSpaceScope,
+  );
 }
 
 /** Deleting an item also deletes every subtask under it, at any depth. */
-function withSubtasks(query: AffectedQuery): AffectedQuery {
+function withSubtasks(query: AffectedQuery, agentSpaceScope?: AgentSpaceScope): AffectedQuery {
+  const childScope = buildSpaceScopeSql("child.space_id", agentSpaceScope);
   return {
     sql: `${query.sql}
           UNION
           SELECT child.id, 0
           FROM items child
           JOIN affected a ON child.parent_id = a.id
-          WHERE child.deleted_at IS NULL`,
-    params: query.params,
+          WHERE child.deleted_at IS NULL
+            AND ${childScope.clause}`,
+    params: [...query.params, ...childScope.params],
   };
 }
 
@@ -253,10 +295,14 @@ function findAffectedWithCascade(
     cascadesParams?: Array<string | null>;
     childFilter: string;
     childParams?: Array<string | null>;
+    agentSpaceScope?: AgentSpaceScope;
   },
 ): AffectedRow[] {
   const cascadesParams = opts.cascadesParams ?? [];
   const childParams = opts.childParams ?? [];
+  const rootScope = buildSpaceScopeSql("i.space_id", opts.agentSpaceScope);
+  const childScope = buildSpaceScopeSql("child.space_id", opts.agentSpaceScope);
+  const parentScope = buildSpaceScopeSql("parent.space_id", opts.agentSpaceScope);
   const rows = ctx.conn.db
     .prepare(
       `WITH RECURSIVE tree(id, picked, cascades) AS (
@@ -266,6 +312,7 @@ function findAffectedWithCascade(
          LEFT JOIN statuses st ON st.id = i.status_id
          WHERE i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND ${rootScope.clause}
            AND i.id IN (SELECT value FROM json_each(?))
          UNION
          SELECT child.id, 0, 1
@@ -275,6 +322,7 @@ function findAffectedWithCascade(
          WHERE t.cascades = 1
            AND child.deleted_at IS NULL
            AND (child.space_id IS NULL OR cs.deleted_at IS NULL)
+           AND ${childScope.clause}
        ),
        dedup AS (
          SELECT id, MAX(picked) AS picked FROM tree GROUP BY id
@@ -297,7 +345,7 @@ function findAffectedWithCascade(
        JOIN items i ON i.id = k.id
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
-       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL AND ${parentScope.clause}
        ORDER BY k.picked DESC,
                 (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
                 i.scheduled_for IS NULL,
@@ -307,7 +355,14 @@ function findAffectedWithCascade(
                 i.id
        LIMIT ${MAX_LISTED_ITEMS}`,
     )
-    .all(...cascadesParams, JSON.stringify(ids), ...childParams) as unknown as AffectedRow[];
+    .all(
+      ...cascadesParams,
+      ...rootScope.params,
+      JSON.stringify(ids),
+      ...childScope.params,
+      ...childParams,
+      ...parentScope.params,
+    ) as unknown as AffectedRow[];
   return sortAffectedRows(rows);
 }
 
@@ -315,7 +370,14 @@ function findAffectedWithCascade(
  * Finds archived subtasks that auto-restore with an archived parent (mirrors `unarchiveSubtasks`
  * in `items.ts`: `archivedWithParentId === parentId || archivedAt === parent.archivedAt`).
  */
-function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): AffectedRow[] {
+function findAffectedForRestore(
+  ctx: CoreContext,
+  ids: readonly string[],
+  agentSpaceScope?: AgentSpaceScope,
+): AffectedRow[] {
+  const rootScope = buildSpaceScopeSql("i.space_id", agentSpaceScope);
+  const childScope = buildSpaceScopeSql("child.space_id", agentSpaceScope);
+  const parentScope = buildSpaceScopeSql("parent.space_id", agentSpaceScope);
   const rows = ctx.conn.db
     .prepare(
       `WITH RECURSIVE tree(id, picked, root_id, root_archived_at) AS (
@@ -324,6 +386,7 @@ function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): Affec
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND ${rootScope.clause}
            AND i.id IN (SELECT value FROM json_each(?))
          UNION
          SELECT child.id, 0, t.root_id, t.root_archived_at
@@ -333,6 +396,7 @@ function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): Affec
          WHERE t.root_archived_at IS NOT NULL
            AND child.deleted_at IS NULL
            AND (child.space_id IS NULL OR cs.deleted_at IS NULL)
+           AND ${childScope.clause}
        ),
        matched AS (
          SELECT t.id, t.picked
@@ -361,7 +425,7 @@ function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): Affec
        JOIN items i ON i.id = k.id
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
-       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL AND ${parentScope.clause}
        ORDER BY k.picked DESC,
                 (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
                 i.scheduled_for IS NULL,
@@ -371,12 +435,23 @@ function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): Affec
                 i.id
        LIMIT ${MAX_LISTED_ITEMS}`,
     )
-    .all(JSON.stringify(ids)) as unknown as AffectedRow[];
+    .all(
+      ...rootScope.params,
+      JSON.stringify(ids),
+      ...childScope.params,
+      ...parentScope.params,
+    ) as unknown as AffectedRow[];
   return sortAffectedRows(rows);
 }
 
 /** Direct targets first, then open before closed, then soonest scheduled. */
-function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
+function findAffected(
+  ctx: CoreContext,
+  query: AffectedQuery,
+  agentSpaceScope?: AgentSpaceScope,
+): AffectedRow[] {
+  const itemScope = buildSpaceScopeSql("i.space_id", agentSpaceScope);
+  const parentScope = buildSpaceScopeSql("parent.space_id", agentSpaceScope);
   const rows = ctx.conn.db
     .prepare(
       `WITH RECURSIVE affected(id, picked) AS (${query.sql})
@@ -391,7 +466,8 @@ function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
        JOIN items i ON i.id = a.id
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
-       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL AND ${parentScope.clause}
+       WHERE ${itemScope.clause}
        ORDER BY a.picked DESC,
                 (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
                 i.scheduled_for IS NULL,
@@ -401,7 +477,7 @@ function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
                 i.id
        LIMIT ${MAX_LISTED_ITEMS}`,
     )
-    .all(...query.params) as unknown as AffectedRow[];
+    .all(...query.params, ...parentScope.params, ...itemScope.params) as unknown as AffectedRow[];
   return sortAffectedRows(rows);
 }
 
@@ -451,7 +527,13 @@ function joinPhrases(parts: readonly string[]): string {
     : (parts[0] ?? "");
 }
 
-function countRows(ctx: CoreContext, table: "pages" | "habits", spaceId: string): number {
+function countRows(
+  ctx: CoreContext,
+  table: "pages" | "habits",
+  spaceId: string,
+  agentSpaceScope?: AgentSpaceScope,
+): number {
+  if (!isSpaceInAgentScope(spaceId, agentSpaceScope)) return 0;
   const row = ctx.conn.db
     .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE space_id = ? AND deleted_at IS NULL`)
     .get(spaceId) as { cnt: number };
@@ -477,9 +559,13 @@ export function findSpaceMoveDrops(
     explicitLabelIds?: boolean;
     explicitCycleId?: boolean;
     explicitProjectId?: boolean;
+    agentSpaceScope?: AgentSpaceScope;
   } = {},
 ): { hasDrops: boolean; notes: string[] } {
-  const movingRoots = targets.filter((t) => t.spaceId !== nextSpaceId);
+  const { agentSpaceScope } = options;
+  const movingRoots = targets.filter(
+    (t) => t.spaceId !== nextSpaceId && isSpaceInAgentScope(t.spaceId, agentSpaceScope),
+  );
   if (movingRoots.length === 0) return { hasDrops: false, notes: [] };
 
   const rootIds = new Set(movingRoots.map((t) => t.id));
@@ -491,12 +577,17 @@ export function findSpaceMoveDrops(
       cascadesParams: [nextSpaceId],
       childFilter: "i.space_id IS NOT ?",
       childParams: [nextSpaceId],
+      agentSpaceScope,
     },
   );
   const itemsToInspect: Item[] = [];
   for (const row of moveRows) {
     const item = ctx.getItem(row.id);
-    if (item && item.spaceId !== nextSpaceId) {
+    if (
+      item &&
+      item.spaceId !== nextSpaceId &&
+      isSpaceInAgentScope(item.spaceId, agentSpaceScope)
+    ) {
       itemsToInspect.push(item);
     }
   }
@@ -506,6 +597,7 @@ export function findSpaceMoveDrops(
   const droppedProjectsBySpace = new Map<string, Set<string>>();
   const spaceOrder: string[] = [];
   const noteSpace = (spaceId: string) => {
+    if (!isSpaceInAgentScope(spaceId, agentSpaceScope)) return;
     if (!spaceOrder.includes(spaceId)) spaceOrder.push(spaceId);
   };
 
@@ -514,7 +606,12 @@ export function findSpaceMoveDrops(
     if (!(isDirect && options.explicitLabelIds)) {
       for (const labelId of item.labelIds) {
         const label = getLabel(ctx, labelId);
-        if (label && label.spaceId !== null && label.spaceId !== nextSpaceId) {
+        if (
+          label &&
+          label.spaceId !== null &&
+          label.spaceId !== nextSpaceId &&
+          isSpaceInAgentScope(label.spaceId, agentSpaceScope)
+        ) {
           if (findMatchingLabelForSpace(ctx, label.name, nextSpaceId)) continue;
           noteSpace(label.spaceId);
           let set = droppedLabelsBySpace.get(label.spaceId);
@@ -528,7 +625,11 @@ export function findSpaceMoveDrops(
     }
     if (!(isDirect && options.explicitCycleId) && item.cycleId !== null) {
       const cycle = getCycle(ctx, item.cycleId);
-      if (cycle && cycle.spaceId !== nextSpaceId) {
+      if (
+        cycle &&
+        cycle.spaceId !== nextSpaceId &&
+        isSpaceInAgentScope(cycle.spaceId, agentSpaceScope)
+      ) {
         noteSpace(cycle.spaceId);
         let set = droppedCyclesBySpace.get(cycle.spaceId);
         if (!set) {
@@ -544,7 +645,11 @@ export function findSpaceMoveDrops(
       item.projectId !== undefined
     ) {
       const project = ctx.getProject(item.projectId);
-      if (project && project.spaceId !== nextSpaceId) {
+      if (
+        project &&
+        project.spaceId !== nextSpaceId &&
+        isSpaceInAgentScope(project.spaceId, agentSpaceScope)
+      ) {
         noteSpace(project.spaceId);
         let set = droppedProjectsBySpace.get(project.spaceId);
         if (!set) {
@@ -558,6 +663,7 @@ export function findSpaceMoveDrops(
 
   const notes: string[] = [];
   for (const spaceId of spaceOrder) {
+    if (!isSpaceInAgentScope(spaceId, agentSpaceScope)) continue;
     const spaceName = ctx.getSpace(spaceId)?.name ?? "its old Space";
     const labels = [...(droppedLabelsBySpace.get(spaceId) ?? [])];
     const cycles = [...(droppedCyclesBySpace.get(spaceId) ?? [])];
@@ -589,9 +695,17 @@ export function findSpaceMoveDrops(
   return { hasDrops: notes.length > 0, notes };
 }
 
-function describeBulkDelete(ctx: CoreContext, payload: Record<string, unknown>): ProposalAffected {
+function describeBulkDelete(
+  ctx: CoreContext,
+  payload: Record<string, unknown>,
+  agentSpaceScope?: AgentSpaceScope,
+): ProposalAffected {
   const ids = readPayloadIds(payload.ids);
-  const rows = findAffected(ctx, withSubtasks(itemsById(ids)));
+  const rows = findAffected(
+    ctx,
+    withSubtasks(itemsById(ids, agentSpaceScope), agentSpaceScope),
+    agentSpaceScope,
+  );
   const subtasks = (rows[0]?.total ?? 0) - (rows[0]?.picked_total ?? 0);
   return {
     label: `Deletes ${joinPhrases([
@@ -603,13 +717,21 @@ function describeBulkDelete(ctx: CoreContext, payload: Record<string, unknown>):
   };
 }
 
-function describeBulkUpdate(ctx: CoreContext, payload: Record<string, unknown>): ProposalAffected {
+function describeBulkUpdate(
+  ctx: CoreContext,
+  payload: Record<string, unknown>,
+  agentSpaceScope?: AgentSpaceScope,
+): ProposalAffected {
   const ids = readPayloadIds(payload.ids);
   const patch =
     payload.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)
       ? (payload.patch as Record<string, unknown>)
       : {};
-  const targets = ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null);
+  const targets = ids
+    .map((id) => ctx.getItem(id))
+    .filter(
+      (item): item is Item => item !== null && isSpaceInAgentScope(item.spaceId, agentSpaceScope),
+    );
   const action = classifyItemUpdateAction(ctx, patch, targets, "bulk");
   const hasSpaceMove =
     patch.spaceId !== undefined &&
@@ -622,23 +744,26 @@ function describeBulkUpdate(ctx: CoreContext, payload: Record<string, unknown>):
     rows = findAffectedWithCascade(ctx, ids, {
       cascadesExpr: "i.archived_at IS NULL",
       childFilter: OPEN_ITEM_SQL,
+      agentSpaceScope,
     });
   } else if (action === "cancel") {
     rows = findAffectedWithCascade(ctx, ids, {
       cascadesExpr: '(st."group" IS NULL OR st."group" != \'canceled\')',
       childFilter: OPEN_ITEM_SQL,
+      agentSpaceScope,
     });
   } else if (action === "restore") {
-    rows = findAffectedForRestore(ctx, ids);
+    rows = findAffectedForRestore(ctx, ids, agentSpaceScope);
   } else if (hasSpaceMove) {
     rows = findAffectedWithCascade(ctx, ids, {
       cascadesExpr: "i.space_id IS NOT ?",
       cascadesParams: [nextSpaceId],
       childFilter: "i.space_id IS NOT ?",
       childParams: [nextSpaceId],
+      agentSpaceScope,
     });
   } else {
-    rows = findAffected(ctx, itemsById(ids));
+    rows = findAffected(ctx, itemsById(ids, agentSpaceScope), agentSpaceScope);
   }
 
   const subtasks = Math.max(0, (rows[0]?.total ?? 0) - (rows[0]?.picked_total ?? 0));
@@ -693,7 +818,11 @@ function describeBulkUpdate(ctx: CoreContext, payload: Record<string, unknown>):
   };
 }
 
-function describeReorder(ctx: CoreContext, payload: Record<string, unknown>): ProposalAffected {
+function describeReorder(
+  ctx: CoreContext,
+  payload: Record<string, unknown>,
+  agentSpaceScope?: AgentSpaceScope,
+): ProposalAffected {
   const moves = (Array.isArray(payload.moves) ? payload.moves : []) as Array<{
     id?: unknown;
     statusId?: unknown;
@@ -702,13 +831,14 @@ function describeReorder(ctx: CoreContext, payload: Record<string, unknown>): Pr
   const nextStatusId = new Map(
     moves.flatMap((move) => (typeof move.statusId === "string" ? [[move.id, move.statusId]] : [])),
   );
+  const statusScope = buildSpaceScopeSql("space_id", agentSpaceScope);
   const statusesById = new Map(
     (
       ctx.conn.db
         .prepare(
-          'SELECT id, name, "group" FROM statuses WHERE id IN (SELECT value FROM json_each(?))',
+          `SELECT id, name, "group" FROM statuses WHERE id IN (SELECT value FROM json_each(?)) AND ${statusScope.clause}`,
         )
-        .all(JSON.stringify([...nextStatusId.values()])) as Array<{
+        .all(JSON.stringify([...nextStatusId.values()]), ...statusScope.params) as Array<{
         id: string;
         name: string;
         group: StatusGroup;
@@ -716,7 +846,7 @@ function describeReorder(ctx: CoreContext, payload: Record<string, unknown>): Pr
     ).map((status) => [status.id, status]),
   );
   const todayKey = ctx.todayDateKey();
-  const rows = findAffected(ctx, itemsById(ids));
+  const rows = findAffected(ctx, itemsById(ids, agentSpaceScope), agentSpaceScope);
   return {
     label: `Moves ${countOf(ids.length, "item")}`,
     total: ids.length,
@@ -746,12 +876,14 @@ function describeReorder(ctx: CoreContext, payload: Record<string, unknown>): Pr
 function describeWelcomeBackClear(
   ctx: CoreContext,
   payload: Record<string, unknown>,
+  agentSpaceScope?: AgentSpaceScope,
 ): ProposalAffected {
   const todayKey = ctx.todayDateKey();
   const dateKey = typeof payload.dateKey === "string" ? payload.dateKey : todayKey;
   const only = payload.itemIds === undefined ? null : new Set(readPayloadIds(payload.itemIds));
   // The command picks its targets from this same list, so what is shown is what would be cleared.
   const ids = (ctx.isModuleEnabled("today") ? getTodaySummary(ctx, dateKey).rolloverItems : [])
+    .filter((item) => isSpaceInAgentScope(item.spaceId, agentSpaceScope))
     .map((item) => item.id)
     .filter((id) => only === null || only.has(id));
   const unfinished = `${countOf(ids.length, "unfinished item")} from earlier days`;
@@ -765,7 +897,7 @@ function describeWelcomeBackClear(
             ? `Unschedules ${unfinished}`
             : `Moves ${unfinished} to ${dateKey === todayKey ? "today" : dateKey}`,
     total: ids.length,
-    items: toItems(ctx, findAffected(ctx, itemsById(ids))),
+    items: toItems(ctx, findAffected(ctx, itemsById(ids, agentSpaceScope), agentSpaceScope)),
   };
 }
 
@@ -773,8 +905,9 @@ function describeReach(
   ctx: CoreContext,
   query: AffectedQuery,
   label: (total: number) => string,
+  agentSpaceScope?: AgentSpaceScope,
 ): ProposalAffected {
-  const rows = findAffected(ctx, query);
+  const rows = findAffected(ctx, query, agentSpaceScope);
   const total = rows[0]?.total ?? 0;
   return { label: label(total), total, items: toItems(ctx, rows) };
 }
@@ -784,26 +917,30 @@ function describeSingleSubtaskCascade(
   id: string,
   kind: "archive" | "cancel" | "restore" | "move",
   nextSpaceId?: string | null,
+  agentSpaceScope?: AgentSpaceScope,
 ): ProposalAffected | undefined {
   let rows: AffectedRow[];
   if (kind === "archive") {
     rows = findAffectedWithCascade(ctx, [id], {
       cascadesExpr: "i.archived_at IS NULL",
       childFilter: OPEN_ITEM_SQL,
+      agentSpaceScope,
     });
   } else if (kind === "cancel") {
     rows = findAffectedWithCascade(ctx, [id], {
       cascadesExpr: '(st."group" IS NULL OR st."group" != \'canceled\')',
       childFilter: OPEN_ITEM_SQL,
+      agentSpaceScope,
     });
   } else if (kind === "restore") {
-    rows = findAffectedForRestore(ctx, [id]);
+    rows = findAffectedForRestore(ctx, [id], agentSpaceScope);
   } else {
     rows = findAffectedWithCascade(ctx, [id], {
       cascadesExpr: "i.space_id IS NOT ?",
       cascadesParams: [nextSpaceId ?? null],
       childFilter: "i.space_id IS NOT ?",
       childParams: [nextSpaceId ?? null],
+      agentSpaceScope,
     });
   }
   const subtasks = rows.filter((row) => row.picked === 0);
@@ -845,7 +982,7 @@ function countEndingRepeatsForTargets(
   ctx: CoreContext,
   targets: readonly Item[],
   action: "archive" | "cancel",
-  options: { completing?: boolean; clearsRepeat?: boolean } = {},
+  options: { completing?: boolean; clearsRepeat?: boolean; agentSpaceScope?: AgentSpaceScope } = {},
 ): { directRepeating: number; subtaskRepeating: number } {
   if (options.completing || options.clearsRepeat) {
     return { directRepeating: 0, subtaskRepeating: 0 };
@@ -854,6 +991,7 @@ function countEndingRepeatsForTargets(
   let directRepeating = 0;
   const cascadingIds: string[] = [];
   for (const target of targets) {
+    if (!isSpaceInAgentScope(target.spaceId, options.agentSpaceScope)) continue;
     if (hasLiveRepeat(ctx, target) && !seen.has(target.id)) {
       seen.add(target.id);
       directRepeating += 1;
@@ -872,11 +1010,16 @@ function countEndingRepeatsForTargets(
           ? "i.archived_at IS NULL"
           : '(st."group" IS NULL OR st."group" != \'canceled\')',
       childFilter: OPEN_ITEM_SQL,
+      agentSpaceScope: options.agentSpaceScope,
     });
     for (const row of rows) {
       if (row.picked !== 0 || seen.has(row.id)) continue;
       const sub = ctx.getItem(row.id);
-      if (sub && hasLiveRepeat(ctx, sub)) {
+      if (
+        sub &&
+        isSpaceInAgentScope(sub.spaceId, options.agentSpaceScope) &&
+        hasLiveRepeat(ctx, sub)
+      ) {
         seen.add(sub.id);
         subtaskRepeating += 1;
       }
@@ -920,12 +1063,14 @@ export function describeProposalNotes(
   ctx: CoreContext,
   { commandId, payload }: Pick<Proposal, "commandId" | "payload">,
   action: ProposalDiffAction,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
 ): string[] {
+  const { agentSpaceScope } = options;
   const notes: string[] = [];
   if (commandId === "items.update" || commandId === "intake.triage") {
     const id = typeof payload.id === "string" ? payload.id : "";
     const existing = id ? ctx.getItem(id) : null;
-    if (!existing) return notes;
+    if (!existing || !isSpaceInAgentScope(existing.spaceId, agentSpaceScope)) return notes;
     if (
       payload.spaceId !== undefined &&
       (typeof payload.spaceId === "string" || payload.spaceId === null) &&
@@ -935,6 +1080,7 @@ export function describeProposalNotes(
         explicitLabelIds: payload.labelIds !== undefined,
         explicitCycleId: payload.cycleId !== undefined,
         explicitProjectId: payload.projectId !== undefined,
+        agentSpaceScope,
       });
       notes.push(...drops.notes);
     }
@@ -943,6 +1089,7 @@ export function describeProposalNotes(
         countEndingRepeatsForTargets(ctx, [existing], action, {
           completing: isPatchCompleting(ctx, payload),
           clearsRepeat: payload.repeatRule === null,
+          agentSpaceScope,
         }),
       );
       if (note) notes.push(note);
@@ -956,9 +1103,9 @@ export function describeProposalNotes(
     typeof payload.id === "string"
   ) {
     const existing = ctx.getItem(payload.id);
-    if (existing) {
+    if (existing && isSpaceInAgentScope(existing.spaceId, agentSpaceScope)) {
       const note = formatSingleRepeatEndingNote(
-        countEndingRepeatsForTargets(ctx, [existing], "archive"),
+        countEndingRepeatsForTargets(ctx, [existing], "archive", { agentSpaceScope }),
       );
       if (note) notes.push(note);
     }
@@ -971,7 +1118,11 @@ export function describeProposalNotes(
       payload.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)
         ? (payload.patch as Record<string, unknown>)
         : {};
-    const targets = ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null);
+    const targets = ids
+      .map((id) => ctx.getItem(id))
+      .filter(
+        (item): item is Item => item !== null && isSpaceInAgentScope(item.spaceId, agentSpaceScope),
+      );
     if (
       patch.spaceId !== undefined &&
       (typeof patch.spaceId === "string" || patch.spaceId === null)
@@ -979,6 +1130,7 @@ export function describeProposalNotes(
       const drops = findSpaceMoveDrops(ctx, targets, patch.spaceId, {
         explicitCycleId: patch.cycleId !== undefined,
         explicitProjectId: patch.projectId !== undefined,
+        agentSpaceScope,
       });
       notes.push(...drops.notes);
     }
@@ -987,6 +1139,7 @@ export function describeProposalNotes(
         ids.length,
         countEndingRepeatsForTargets(ctx, targets, action, {
           completing: isPatchCompleting(ctx, patch),
+          agentSpaceScope,
         }),
       );
       if (note) notes.push(note);
@@ -1000,10 +1153,13 @@ export function describeProposalNotes(
     const only = payload.itemIds === undefined ? null : new Set(readPayloadIds(payload.itemIds));
     const targets = (
       ctx.isModuleEnabled("today") ? getTodaySummary(ctx, dateKey).rolloverItems : []
-    ).filter((item) => only === null || only.has(item.id));
+    ).filter(
+      (item) =>
+        isSpaceInAgentScope(item.spaceId, agentSpaceScope) && (only === null || only.has(item.id)),
+    );
     const note = formatBulkRepeatEndingNote(
       targets.length,
-      countEndingRepeatsForTargets(ctx, targets, "archive"),
+      countEndingRepeatsForTargets(ctx, targets, "archive", { agentSpaceScope }),
     );
     if (note) notes.push(note);
     return notes;
@@ -1026,10 +1182,13 @@ export function describeProposalNotes(
     if (canceledIds.length > 0) {
       const targets = canceledIds
         .map((id) => ctx.getItem(id))
-        .filter((item): item is Item => item !== null);
+        .filter(
+          (item): item is Item =>
+            item !== null && isSpaceInAgentScope(item.spaceId, agentSpaceScope),
+        );
       const note = formatBulkRepeatEndingNote(
         readPayloadIds(moves.map((move) => move.id)).length,
-        countEndingRepeatsForTargets(ctx, targets, "cancel"),
+        countEndingRepeatsForTargets(ctx, targets, "cancel", { agentSpaceScope }),
       );
       if (note) notes.push(note);
     }
@@ -1037,10 +1196,10 @@ export function describeProposalNotes(
   }
 
   if (commandId === "habits.delete" && typeof payload.id === "string") {
-    const exists = ctx.conn.db
-      .prepare("SELECT 1 FROM habits WHERE id = ? AND deleted_at IS NULL")
-      .get(payload.id);
-    if (exists) {
+    const habitRow = ctx.conn.db
+      .prepare("SELECT space_id FROM habits WHERE id = ? AND deleted_at IS NULL")
+      .get(payload.id) as { space_id: string | null } | undefined;
+    if (habitRow && isSpaceInAgentScope(habitRow.space_id, agentSpaceScope)) {
       const { cnt } = ctx.conn.db
         .prepare("SELECT COUNT(*) AS cnt FROM habit_entries WHERE habit_id = ? AND completed = 1")
         .get(payload.id) as { cnt: number };
@@ -1054,6 +1213,7 @@ export function describeProposalNotes(
     const existing = id ? ctx.getPage(id) : null;
     if (
       existing &&
+      isSpaceInAgentScope(existing.spaceId, agentSpaceScope) &&
       typeof payload.title === "string" &&
       payload.title.trim().length > 0 &&
       payload.title.trim() !== existing.title.trim()
@@ -1086,11 +1246,21 @@ export function describeProposalNotes(
 export function describeAffectedItems(
   ctx: CoreContext,
   { commandId, payload }: Pick<Proposal, "commandId" | "payload">,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
 ): ProposalAffected | undefined {
+  const { agentSpaceScope } = options;
   const id = typeof payload.id === "string" ? payload.id : "";
   switch (commandId) {
     case "items.delete": {
-      const rows = findAffected(ctx, withSubtasks(itemsById([id])));
+      if (agentSpaceScope) {
+        const existing = id ? ctx.getItem(id) : null;
+        if (!existing || !isSpaceInAgentScope(existing.spaceId, agentSpaceScope)) return undefined;
+      }
+      const rows = findAffected(
+        ctx,
+        withSubtasks(itemsById([id], agentSpaceScope), agentSpaceScope),
+        agentSpaceScope,
+      );
       const subtasks = rows.filter((row) => row.picked === 0);
       if (subtasks.length === 0) return undefined;
       const total = (rows[0]?.total ?? 0) - (rows[0]?.picked_total ?? 0);
@@ -1100,41 +1270,57 @@ export function describeAffectedItems(
         items: toItems(ctx, subtasks),
       };
     }
-    case "items.archive":
-      return id ? describeSingleSubtaskCascade(ctx, id, "archive") : undefined;
-    case "today.rollover":
-      return id && payload.action === "drop"
-        ? describeSingleSubtaskCascade(ctx, id, "archive")
-        : undefined;
+    case "items.archive": {
+      if (!id) return undefined;
+      if (agentSpaceScope) {
+        const existing = ctx.getItem(id);
+        if (!existing || !isSpaceInAgentScope(existing.spaceId, agentSpaceScope)) return undefined;
+      }
+      return describeSingleSubtaskCascade(ctx, id, "archive", undefined, agentSpaceScope);
+    }
+    case "today.rollover": {
+      if (!id || payload.action !== "drop") return undefined;
+      if (agentSpaceScope) {
+        const existing = ctx.getItem(id);
+        if (!existing || !isSpaceInAgentScope(existing.spaceId, agentSpaceScope)) return undefined;
+      }
+      return describeSingleSubtaskCascade(ctx, id, "archive", undefined, agentSpaceScope);
+    }
     case "items.update": {
       if (!id) return undefined;
       const existing = ctx.getItem(id);
-      if (!existing) return undefined;
+      if (!existing || !isSpaceInAgentScope(existing.spaceId, agentSpaceScope)) return undefined;
       const action = classifyItemUpdateAction(ctx, payload, [existing], "single");
-      if (action === "archive") return describeSingleSubtaskCascade(ctx, id, "archive");
-      if (action === "cancel") return describeSingleSubtaskCascade(ctx, id, "cancel");
-      if (action === "restore") return describeSingleSubtaskCascade(ctx, id, "restore");
+      if (action === "archive") {
+        return describeSingleSubtaskCascade(ctx, id, "archive", undefined, agentSpaceScope);
+      }
+      if (action === "cancel") {
+        return describeSingleSubtaskCascade(ctx, id, "cancel", undefined, agentSpaceScope);
+      }
+      if (action === "restore") {
+        return describeSingleSubtaskCascade(ctx, id, "restore", undefined, agentSpaceScope);
+      }
       if (
         payload.spaceId !== undefined &&
         (typeof payload.spaceId === "string" || payload.spaceId === null) &&
         payload.spaceId !== existing.spaceId
       ) {
-        return describeSingleSubtaskCascade(ctx, id, "move", payload.spaceId);
+        return describeSingleSubtaskCascade(ctx, id, "move", payload.spaceId, agentSpaceScope);
       }
       return undefined;
     }
     case "items.bulk_delete":
-      return describeBulkDelete(ctx, payload);
+      return describeBulkDelete(ctx, payload, agentSpaceScope);
     case "items.bulk_update":
-      return describeBulkUpdate(ctx, payload);
+      return describeBulkUpdate(ctx, payload, agentSpaceScope);
     case "board.reorder_items":
     case "items.reorder_subtasks":
-      return describeReorder(ctx, payload);
+      return describeReorder(ctx, payload, agentSpaceScope);
     case "today.welcome_back_clear":
-      return describeWelcomeBackClear(ctx, payload);
+      return describeWelcomeBackClear(ctx, payload, agentSpaceScope);
     case "statuses.delete": {
       const existing = id ? getStatus(ctx, id) : null;
-      if (!existing) return undefined;
+      if (!existing || !isSpaceInAgentScope(existing.spaceId, agentSpaceScope)) return undefined;
       const others = listStatuses(ctx, existing.spaceId).filter((s) => s.id !== existing.id);
       const fallbackId =
         typeof payload.fallbackStatusId === "string" ? payload.fallbackStatusId : null;
@@ -1143,45 +1329,105 @@ export function describeAffectedItems(
         others.find((s) => s.group === existing.group) ??
         others.find((s) => s.isDefault) ??
         others.find((s) => isOpenGroup(s.group));
-      return describeReach(ctx, liveItems("i.status_id = ?", id), (total) =>
-        total > 0
-          ? fallback
-            ? `Moves ${countOf(total, "item")} to ${fallback.name}`
-            : `Reassigns ${countOf(total, "item")}`
-          : "No items have this status",
-      );
-    }
-    case "labels.delete":
       return describeReach(
         ctx,
-        liveItems("EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)", id),
+        liveItems("i.status_id = ?", [id], agentSpaceScope),
+        (total) =>
+          total > 0
+            ? fallback
+              ? `Moves ${countOf(total, "item")} to ${fallback.name}`
+              : `Reassigns ${countOf(total, "item")}`
+            : "No items have this status",
+        agentSpaceScope,
+      );
+    }
+    case "labels.delete": {
+      if (agentSpaceScope) {
+        const label = id ? getLabel(ctx, id) : null;
+        if (
+          label &&
+          label.spaceId !== null &&
+          !isSpaceInAgentScope(label.spaceId, agentSpaceScope)
+        ) {
+          return undefined;
+        }
+      }
+      return describeReach(
+        ctx,
+        liveItems(
+          "EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)",
+          [id],
+          agentSpaceScope,
+        ),
         (total) =>
           total > 0
             ? `Removes this label from ${countOf(total, "item")}`
             : "No items use this label",
+        agentSpaceScope,
       );
-    case "projects.delete":
-      return describeReach(ctx, liveItems("i.project_id = ?", id), (total) =>
-        total > 0
-          ? `Takes ${countOf(total, "item")} out of this project`
-          : "No items are in this project",
-      );
-    case "cycles.finish": {
-      const next = payload.moveOpenItemsTo;
-      return describeReach(ctx, itemsById(listOpenItemIds(ctx, id)), (total) => {
-        const items = countOf(total, "open item");
-        if (total === 0) return "Nothing in this cycle is open";
-        if (typeof next === "string") return `Moves ${items} to ${getCycle(ctx, next)?.name}`;
-        return next === null ? `Takes ${items} out of this cycle` : `Leaves ${items} in this cycle`;
-      });
     }
-    case "cycles.delete":
-      return describeReach(ctx, liveItems("i.cycle_id = ?", id), (total) =>
-        total > 0
-          ? `Takes ${countOf(total, "item")} out of this cycle`
-          : "No items are in this cycle",
+    case "projects.delete": {
+      if (agentSpaceScope) {
+        const proj = id ? ctx.getProject(id) : null;
+        if (!proj || !isSpaceInAgentScope(proj.spaceId, agentSpaceScope)) return undefined;
+      }
+      return describeReach(
+        ctx,
+        liveItems("i.project_id = ?", [id], agentSpaceScope),
+        (total) =>
+          total > 0
+            ? `Takes ${countOf(total, "item")} out of this project`
+            : "No items are in this project",
+        agentSpaceScope,
       );
-    case "fields.delete_definition":
+    }
+    case "cycles.finish": {
+      if (agentSpaceScope) {
+        const cyc = id ? getCycle(ctx, id) : null;
+        if (!cyc || !isSpaceInAgentScope(cyc.spaceId, agentSpaceScope)) return undefined;
+      }
+      const next = payload.moveOpenItemsTo;
+      return describeReach(
+        ctx,
+        itemsById(listOpenItemIds(ctx, id), agentSpaceScope),
+        (total) => {
+          const items = countOf(total, "open item");
+          if (total === 0) return "Nothing in this cycle is open";
+          if (typeof next === "string") {
+            const nextCycle = getCycle(ctx, next);
+            const nextName =
+              nextCycle && isSpaceInAgentScope(nextCycle.spaceId, agentSpaceScope)
+                ? nextCycle.name
+                : undefined;
+            return nextName ? `Moves ${items} to ${nextName}` : `Moves ${items}`;
+          }
+          return next === null
+            ? `Takes ${items} out of this cycle`
+            : `Leaves ${items} in this cycle`;
+        },
+        agentSpaceScope,
+      );
+    }
+    case "cycles.delete": {
+      if (agentSpaceScope) {
+        const cyc = id ? getCycle(ctx, id) : null;
+        if (!cyc || !isSpaceInAgentScope(cyc.spaceId, agentSpaceScope)) return undefined;
+      }
+      return describeReach(
+        ctx,
+        liveItems("i.cycle_id = ?", [id], agentSpaceScope),
+        (total) =>
+          total > 0
+            ? `Takes ${countOf(total, "item")} out of this cycle`
+            : "No items are in this cycle",
+        agentSpaceScope,
+      );
+    }
+    case "fields.delete_definition": {
+      if (agentSpaceScope) {
+        const def = id ? getFieldDefinition(ctx, id) : null;
+        if (!def || !isSpaceInAgentScope(def.spaceId, agentSpaceScope)) return undefined;
+      }
       return describeReach(
         ctx,
         liveItems(
@@ -1189,28 +1435,34 @@ export function describeAffectedItems(
                    FROM field_definitions fd
                    JOIN json_each(i.fields_json) stored ON stored.key = fd.key
                    WHERE fd.id = ? AND fd.space_id = i.space_id)`,
-          id,
+          [id],
+          agentSpaceScope,
         ),
         (total) =>
           total > 0
             ? `Hides this field's value on ${countOf(total, "item")}`
             : "No items have a value for this field",
+        agentSpaceScope,
       );
-    case "spaces.delete":
+    }
+    case "spaces.delete": {
+      if (!isSpaceInAgentScope(id, agentSpaceScope)) return undefined;
       return describeReach(
         ctx,
-        liveItems("i.space_id = ? AND i.archived_at IS NULL", id),
+        liveItems("i.space_id = ? AND i.archived_at IS NULL", [id], agentSpaceScope),
         (total) => {
           const contents = [
             { total, noun: "item" },
-            { total: countRows(ctx, "pages", id), noun: "page" },
-            { total: countRows(ctx, "habits", id), noun: "habit" },
+            { total: countRows(ctx, "pages", id, agentSpaceScope), noun: "page" },
+            { total: countRows(ctx, "habits", id, agentSpaceScope), noun: "habit" },
           ].filter((entry) => entry.total > 0);
           return contents.length > 0
             ? `Hides ${joinPhrases(contents.map((c) => countOf(c.total, c.noun)))} in this Space`
             : "This Space is empty";
         },
+        agentSpaceScope,
       );
+    }
     default:
       return undefined;
   }

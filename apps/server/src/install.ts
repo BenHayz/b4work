@@ -1,8 +1,12 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -18,12 +22,14 @@ import {
   classifyStorageError,
   diagnoseStartupStorageProblem,
   getBackupsDir,
+  isReadOnlyRecoveryError,
   newBackupPath,
   verifyPartialBackupFile,
 } from "@b4work/core";
 import { type Background, replaceFile } from "./background.ts";
 import { findOwnDaemon, stopDaemon, whyPortIsTaken } from "./daemonDiscovery.ts";
 import { EMAIL_PASSWORD_FILE } from "./emailWatcher.ts";
+import { acquireInstallLock, INSTALL_LOCK_BUSY_MESSAGE } from "./installLock.ts";
 import type { Layout } from "./paths.ts";
 import { readPrivateFile } from "./security.ts";
 
@@ -101,66 +107,82 @@ export async function install(options: {
 
   mkdirSync(dataDir, { recursive: true });
   chmodSync(dataDir, 0o700);
-  // Left behind by an update that was cut off, for example when the computer lost power
-  if (existsSync(oldDir) && !existsSync(appDir)) await move(oldDir, appDir);
-  for (const dir of [newDir, oldDir]) removeFolder(dir);
 
-  const isNew = !existsSync(appDir);
-  const running = await findOwnDaemon(dbPath);
-  const wasStarted = running !== null && background.isRegistered();
-  const port = options.port ?? readPort(dataDir);
-  if (running?.port !== port) await checkPort(port);
+  const lock = acquireInstallLock(dataDir, { source: "install" });
+  if (!lock) {
+    throw new Error(INSTALL_LOCK_BUSY_MESSAGE);
+  }
 
-  const undo: Array<() => unknown> = [];
   try {
-    // The installed app can also do this to itself, for example to use another port
-    const hasNewFiles = releaseDir !== appDir;
-    if (hasNewFiles) {
-      await cp(releaseDir, newDir, { recursive: true });
-      chmodSync(join(newDir, "b4work.mjs"), 0o755); // So that it can be a command in the terminal
-      if (!isNew) keepOldEntryPoints(appDir, newDir);
-    }
-    signal?.throwIfAborted();
+    // Left behind by an update that was cut off, for example when the computer lost power
+    if (existsSync(oldDir) && !existsSync(appDir)) await move(oldDir, appDir);
+    for (const dir of [newDir, oldDir]) removeFolder(dir);
 
-    if (wasStarted) undo.push(() => startApp(background, layout));
-    await stopApp(background, dbPath);
-    signal?.throwIfAborted();
+    const isNew = !existsSync(appDir);
+    const running = await findOwnDaemon(dbPath);
+    const wasStarted = running !== null && background.isRegistered();
+    const port = options.port ?? readPort(dataDir);
+    if (running?.port !== port) await checkPort(port);
 
-    const backup = existsSync(dbPath) ? await keepTrying(() => saveData(dbPath)) : null;
-    if (backup) undo.push(() => putDataBack(dbPath, backup));
-
-    if (hasNewFiles) {
-      if (!isNew) await move(appDir, oldDir);
-      undo.push(async () => {
-        removeFolder(appDir);
-        if (!isNew) await move(oldDir, appDir);
-      });
-      await move(newDir, appDir);
-    }
-    if (port !== readPort(dataDir)) undo.push(replaceFile(portFile(dataDir), `${port}\n`));
-    undo.push(background.register());
-
-    undo.push(() => stopApp(background, dbPath));
-    const url = await startApp(background, layout, {
-      signal,
-      seconds: options.secondsToStart,
-    });
-    tidyUp(oldDir);
-    return { url, isNew };
-  } catch (err) {
-    const problem = err instanceof Error ? err.message : String(err);
+    const undo: Array<() => unknown> = [];
+    let newAppStarted = false;
     try {
-      for (const step of undo.reverse()) await step();
-    } catch (undoErr) {
-      const undoProblem = undoErr instanceof Error ? undoErr.message : String(undoErr);
-      throw new Error(`${problem}\nPutting the old version back failed too. ${undoProblem}`);
+      // The installed app can also do this to itself, for example to use another port
+      const hasNewFiles = releaseDir !== appDir;
+      if (hasNewFiles) {
+        await cp(releaseDir, newDir, { recursive: true });
+        chmodSync(join(newDir, "b4work.mjs"), 0o755); // So that it can be a command in the terminal
+        if (!isNew) keepOldEntryPoints(appDir, newDir);
+      }
+      signal?.throwIfAborted();
+
+      if (wasStarted) undo.push(() => startApp(background, layout));
+      await stopApp(background, dbPath);
+      signal?.throwIfAborted();
+
+      const backup = existsSync(dbPath) ? await keepTrying(() => saveData(dbPath)) : null;
+      if (backup) {
+        undo.push(() =>
+          keepTrying(() => putDataBack(dbPath, backup, { forceRestore: newAppStarted })),
+        );
+      }
+
+      if (hasNewFiles) {
+        if (!isNew) await move(appDir, oldDir);
+        undo.push(async () => {
+          removeFolder(appDir);
+          if (!isNew) await move(oldDir, appDir);
+        });
+        await move(newDir, appDir);
+      }
+      if (port !== readPort(dataDir)) undo.push(replaceFile(portFile(dataDir), `${port}\n`));
+      undo.push(background.register());
+
+      undo.push(() => stopApp(background, dbPath));
+      newAppStarted = true;
+      const url = await startApp(background, layout, {
+        signal,
+        seconds: options.secondsToStart,
+      });
+      tidyUp(oldDir);
+      return { url, isNew };
+    } catch (err) {
+      const problem = err instanceof Error ? err.message : String(err);
+      try {
+        for (const step of undo.reverse()) await step();
+      } catch (undoErr) {
+        const undoProblem = undoErr instanceof Error ? undoErr.message : String(undoErr);
+        throw new Error(`${problem}\nPutting the old version back failed too. ${undoProblem}`);
+      }
+      const outcome = isNew
+        ? "Nothing was installed."
+        : `The version you had is ${wasStarted ? "running again" : "still there"}.`;
+      throw new Error(`${problem}\n${outcome}`);
+    } finally {
+      tidyUp(newDir);
     }
-    const outcome = isNew
-      ? "Nothing was installed."
-      : `The version you had is ${wasStarted ? "running again" : "still there"}.`;
-    throw new Error(`${problem}\n${outcome}`);
   } finally {
-    tidyUp(newDir);
+    lock.release();
   }
 }
 
@@ -172,14 +194,24 @@ export interface UninstallResult {
 
 /** Removes the app. The data stays. */
 export async function uninstall(layout: Layout, background: Background): Promise<UninstallResult> {
-  await stopApp(background, layout.dbPath);
-  background.unregister();
-  removeFolder(layout.appDir);
-  const passwordPath = join(layout.dataDir, EMAIL_PASSWORD_FILE);
-  return {
-    dataDir: layout.dataDir,
-    emailPasswordPath: existsSync(passwordPath) ? passwordPath : null,
-  };
+  const lock = existsSync(layout.dataDir)
+    ? acquireInstallLock(layout.dataDir, { source: "uninstall" })
+    : null;
+  if (existsSync(layout.dataDir) && !lock) {
+    throw new Error(INSTALL_LOCK_BUSY_MESSAGE);
+  }
+  try {
+    await stopApp(background, layout.dbPath);
+    background.unregister();
+    removeFolder(layout.appDir);
+    const passwordPath = join(layout.dataDir, EMAIL_PASSWORD_FILE);
+    return {
+      dataDir: layout.dataDir,
+      emailPasswordPath: existsSync(passwordPath) ? passwordPath : null,
+    };
+  } finally {
+    lock?.release();
+  }
 }
 
 /** Plain-language summary printed by `b4work uninstall`. */
@@ -234,21 +266,37 @@ export async function checkPort(port: number): Promise<void> {
 }
 
 /** Unlike the usual backup, this doesn't upgrade the database first. */
-function saveData(dbPath: string): string {
+export function saveData(
+  dbPath: string,
+  deps: { openDb?: (path: string, options?: { readOnly?: boolean }) => DatabaseSync } = {},
+): string {
   const dir = getBackupsDir(dbPath) ?? dirname(dbPath);
   mkdirSync(dir, { recursive: true });
   const backup = newBackupPath(dir);
   const partial = `${backup}.partial`;
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const openDb =
+    deps.openDb ??
+    ((path: string, options?: { readOnly?: boolean }) =>
+      options?.readOnly ? new DatabaseSync(path, { readOnly: true }) : new DatabaseSync(path));
+  const vacuumInto = (readOnly: boolean) => {
+    const db = openDb(dbPath, { readOnly });
+    try {
+      db.exec("PRAGMA busy_timeout = 5000;");
+      db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
+    } finally {
+      db.close();
+    }
+  };
   try {
-    db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
-  } catch (err) {
-    rmSync(partial, { force: true }); // Half of a copy would look like a whole one
-    throw err;
-  } finally {
-    db.close();
-  }
-  try {
+    try {
+      vacuumInto(true);
+    } catch (err) {
+      rmSync(partial, { force: true }); // Half of a copy would look like a whole one
+      if (!isReadOnlyRecoveryError(err, dbPath)) throw err;
+      // Unrecovered WAL without -shm rejects SQLITE_OPEN_READONLY with SQLITE_READONLY_RECOVERY;
+      // retry read-write so SQLite can recover the WAL cleanly before snapshotting.
+      vacuumInto(false);
+    }
     verifyPartialBackupFile(partial);
     renameSync(partial, backup);
   } catch (err) {
@@ -258,16 +306,80 @@ function saveData(dbPath: string): string {
   return backup;
 }
 
-/** Once a newer version has upgraded the database, an older one refuses to open it. */
-function putDataBack(dbPath: string, backup: string): void {
-  if (countUpgrades(dbPath) === countUpgrades(backup)) return;
-  for (const suffix of ["-wal", "-shm"]) rmSync(`${dbPath}${suffix}`, { force: true });
-  copyFileSync(backup, dbPath);
+export interface PutDataBackOptions {
+  /**
+   * Always restore `backup` even when `schema_migrations` count did not change (for example, when
+   * the new daemon started and may have partially mutated data or `app_state` before failing).
+   */
+  forceRestore?: boolean;
+  /** Optional rename override for deterministic failure-recovery tests. */
+  renameFile?: typeof renameSync;
+}
+
+/**
+ * Restores the pre-upgrade backup atomically when rollback is needed.
+ *
+ * Any error opening or querying `dbPath` (damaged file, truncated write, or corrupted/unrecovered
+ * WAL) unconditionally restores `backup` so rollback never aborts recovery.
+ */
+export function putDataBack(
+  dbPath: string,
+  backup: string,
+  options: PutDataBackOptions = {},
+): void {
+  const hasSidecar =
+    existsSync(`${dbPath}-wal`) || existsSync(`${dbPath}-shm`) || existsSync(`${dbPath}-journal`);
+  let shouldRestore = options.forceRestore === true || hasSidecar;
+  if (!shouldRestore) {
+    try {
+      const currentCount = countUpgrades(dbPath);
+      const backupCount = countUpgrades(backup);
+      shouldRestore =
+        typeof currentCount !== "number" ||
+        typeof backupCount !== "number" ||
+        currentCount !== backupCount;
+    } catch {
+      shouldRestore = true;
+    }
+  }
+  if (!shouldRestore) return;
+
+  const partial = `${dbPath}.restore-${randomUUID().slice(0, 8)}.partial`;
+  const doRename = options.renameFile ?? renameSync;
+  try {
+    copyFileSync(backup, partial);
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(partial, 0o600);
+      } catch {
+        // Ignore platform chmod limitations
+      }
+    }
+    const fd = openSync(partial, "r+");
+    try {
+      fsyncSync(fd);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EINVAL" && code !== "ENOTSUP") throw err;
+    } finally {
+      closeSync(fd);
+    }
+    doRename(partial, dbPath);
+    // Remove stale sidecars ONLY after renameSync succeeds so a failed rename never destroys
+    // the existing database's uncheckpointed WAL or rollback journal.
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      rmSync(`${dbPath}${suffix}`, { force: true });
+    }
+  } catch (err) {
+    rmSync(partial, { force: true });
+    throw err;
+  }
 }
 
 function countUpgrades(dbPath: string): unknown {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    db.exec("PRAGMA busy_timeout = 5000;");
     return db.prepare("SELECT count(*) AS count FROM schema_migrations").get()?.count;
   } finally {
     db.close();

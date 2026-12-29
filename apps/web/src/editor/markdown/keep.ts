@@ -131,9 +131,10 @@ export class KeptMarkdown {
   ): number | undefined {
     let index = this.pieceOf.get(block);
     if (index === undefined) {
-      // After an undo, a block has its first content again
+      // After an undo, a block has its first content again; keep exact code indentation so
+      // whitespace-only edits inside code blocks are never mistaken for the original source.
       this.pieceByKey ??= this.collectKeys();
-      const candidates = this.pieceByKey.get(blocksKey([tidy])) ?? [];
+      const candidates = this.pieceByKey.get(blocksKey([tidy], { exactCode: true })) ?? [];
       const following = pieceBefore === undefined ? undefined : pieceBefore + 1;
       index = candidates.find((candidate) => candidate === following) ?? candidates[0];
     }
@@ -148,7 +149,7 @@ export class KeptMarkdown {
     this.pieces.forEach((piece, index) => {
       const tidy = tidyBlock(piece.node);
       if (!tidy) return;
-      const key = blocksKey([tidy]);
+      const key = blocksKey([tidy], { exactCode: true });
       keys.set(key, [...(keys.get(key) ?? []), index]);
     });
     return keys;

@@ -1659,7 +1659,96 @@ const MIGRATIONS: readonly Migration[] = [
         ON items(project_id) WHERE deleted_at IS NULL;
     `,
   },
+  {
+    id: 29,
+    namespace: "core",
+    name: "foreign_key_indexes",
+    // Non-partial indexes on every foreign key column previously hidden behind a partial
+    // `WHERE deleted_at IS NULL` index or non-leading composite column, so SQLite's FK
+    // enforcement on DELETE/UPDATE uses index SEARCH instead of full table SCANs.
+    sql: `
+      -- items foreign keys
+      DROP INDEX IF EXISTS idx_items_parent;
+      CREATE INDEX IF NOT EXISTS idx_items_parent ON items(parent_id);
+
+      CREATE INDEX IF NOT EXISTS idx_items_status_id ON items(status_id);
+
+      DROP INDEX IF EXISTS idx_items_cycle;
+      CREATE INDEX IF NOT EXISTS idx_items_cycle ON items(cycle_id);
+
+      DROP INDEX IF EXISTS idx_items_project;
+      CREATE INDEX IF NOT EXISTS idx_items_project ON items(project_id);
+
+      CREATE INDEX IF NOT EXISTS idx_items_space_id ON items(space_id);
+
+      -- item_comments foreign key
+      DROP INDEX IF EXISTS idx_item_comments_item;
+      CREATE INDEX IF NOT EXISTS idx_item_comments_item ON item_comments(item_id, created_at ASC);
+
+      -- focus_sessions foreign keys
+      DROP INDEX IF EXISTS idx_focus_item;
+      CREATE INDEX IF NOT EXISTS idx_focus_item ON focus_sessions(item_id);
+      CREATE INDEX IF NOT EXISTS idx_focus_space ON focus_sessions(space_id);
+
+      -- pages foreign keys
+      DROP INDEX IF EXISTS idx_pages_linked_item;
+      CREATE INDEX IF NOT EXISTS idx_pages_linked_item ON pages(linked_item_id);
+      DROP INDEX IF EXISTS idx_pages_space;
+      CREATE INDEX IF NOT EXISTS idx_pages_space ON pages(space_id);
+
+      -- proposals foreign keys
+      CREATE INDEX IF NOT EXISTS idx_proposals_based_on_item ON proposals(based_on_item_id);
+      CREATE INDEX IF NOT EXISTS idx_proposals_space ON proposals(space_id);
+
+      -- remaining spaces(id) foreign keys
+      CREATE INDEX IF NOT EXISTS idx_standing_orders_space ON standing_orders(space_id);
+      DROP INDEX IF EXISTS idx_labels_space;
+      CREATE INDEX IF NOT EXISTS idx_labels_space ON labels(space_id);
+      DROP INDEX IF EXISTS idx_cycles_space;
+      CREATE INDEX IF NOT EXISTS idx_cycles_space ON cycles(space_id, start_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_habits_space ON habits(space_id);
+      CREATE INDEX IF NOT EXISTS idx_field_defs_space ON field_definitions(space_id);
+      CREATE INDEX IF NOT EXISTS idx_module_configs_space_fk ON module_configs(space_id);
+      CREATE INDEX IF NOT EXISTS idx_projects_space_fk ON projects(space_id);
+    `,
+  },
+  {
+    id: 30,
+    namespace: "core",
+    name: "items_updated_index",
+    // Partial ordering index for filter-only item searches (`ORDER BY i.updated_at DESC, i.id ASC`),
+    // mirroring `idx_pages_updated_id` so SQLite avoids full-table scans and temp B-tree sorts.
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_items_updated_id
+        ON items(updated_at DESC, id ASC)
+        WHERE deleted_at IS NULL;
+    `,
+  },
 ];
+
+/**
+ * Non-recoverable storage error thrown when SQLite rolls back an active outer transaction
+ * mid-flight (for example, `SQLITE_FULL`, `SQLITE_IOERR`, `SQLITE_CORRUPT`, `ON CONFLICT ROLLBACK`,
+ * or an explicit `ROLLBACK` inside a nested savepoint). Intentionally NOT a domain `B4WorkError`
+ * so outer domain catch blocks cannot swallow it and continue executing in autocommit mode.
+ */
+export class SqliteTransactionAbortedError extends Error {
+  readonly code = "SQLITE_TRANSACTION_ABORTED";
+
+  constructor(
+    message = "SQLite transaction was aborted and rolled back by SQLite.",
+    cause?: unknown,
+  ) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = "SqliteTransactionAbortedError";
+  }
+}
+
+interface CommitFrame {
+  callbacks: Array<() => void>;
+  aborted: boolean;
+  abortCause?: unknown;
+}
 
 export class SqliteConnection {
   readonly db: DatabaseSync;
@@ -1669,7 +1758,9 @@ export class SqliteConnection {
   private readonly allowMigrate: boolean;
   private readonly backupBeforeMigrate: boolean;
   private readonly clock: () => Date;
-  private readonly commitFrames: Array<Array<() => void>> = [];
+  private readonly commitFrames: CommitFrame[] = [];
+  private readonly rawExec: DatabaseSync["exec"];
+  private readonly rawPrepare: DatabaseSync["prepare"];
 
   constructor(dbPath: string, options: SqliteConnectionOptions = {}) {
     this.dbPath = dbPath;
@@ -1680,11 +1771,90 @@ export class SqliteConnection {
       mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
     }
     this.db = new DatabaseSync(dbPath);
+    this.rawExec = this.db.exec.bind(this.db);
+    this.rawPrepare = this.db.prepare.bind(this.db);
+    this.installTransactionGuards();
     try {
       this.prepare();
     } catch (err) {
       this.db.close(); // Windows can't move or delete a file that is still open
       throw err;
+    }
+  }
+
+  private installTransactionGuards(): void {
+    this.db.exec = ((sql: string) => {
+      this.assertTransactionHealthy();
+      return this.rawExec(sql);
+    }) as DatabaseSync["exec"];
+
+    this.db.prepare = ((sql: string) => {
+      this.assertTransactionHealthy();
+      const stmt = this.rawPrepare(sql);
+      const origRun = stmt.run.bind(stmt);
+      const origGet = stmt.get.bind(stmt);
+      const origAll = stmt.all.bind(stmt);
+      const origIterate = stmt.iterate.bind(stmt);
+      stmt.run = ((...args: Parameters<typeof stmt.run>) => {
+        this.assertTransactionHealthy();
+        return origRun(...args);
+      }) as typeof stmt.run;
+      stmt.get = ((...args: Parameters<typeof stmt.get>) => {
+        this.assertTransactionHealthy();
+        return origGet(...args);
+      }) as typeof stmt.get;
+      stmt.all = ((...args: Parameters<typeof stmt.all>) => {
+        this.assertTransactionHealthy();
+        return origAll(...args);
+      }) as typeof stmt.all;
+      stmt.iterate = ((...args: Parameters<typeof stmt.iterate>) => {
+        this.assertTransactionHealthy();
+        return origIterate(...args);
+      }) as typeof stmt.iterate;
+      return stmt;
+    }) as DatabaseSync["prepare"];
+  }
+
+  private isInSqliteTransaction(): boolean {
+    try {
+      return this.db.isTransaction;
+    } catch {
+      return false;
+    }
+  }
+
+  private isOuterTransactionAborted(): boolean {
+    return this.commitFrames[0]?.aborted === true;
+  }
+
+  private markOuterTransactionAborted(
+    cause?: unknown,
+    message?: string,
+  ): SqliteTransactionAbortedError {
+    const outer = this.commitFrames[0];
+    const existingCause = outer?.abortCause;
+    const rootCause =
+      cause instanceof SqliteTransactionAbortedError ? cause.cause : (cause ?? existingCause);
+    if (outer) {
+      outer.aborted = true;
+      if (outer.abortCause === undefined && rootCause !== undefined) {
+        outer.abortCause = rootCause;
+      }
+    }
+    if (cause instanceof SqliteTransactionAbortedError && !message) {
+      return cause;
+    }
+    return new SqliteTransactionAbortedError(
+      message ?? "SQLite transaction was aborted and rolled back by SQLite.",
+      rootCause,
+    );
+  }
+
+  private assertTransactionHealthy(): void {
+    if (this.commitFrames.length === 0) return;
+    const outer = this.commitFrames[0];
+    if (outer?.aborted || !this.isInSqliteTransaction()) {
+      throw this.markOuterTransactionAborted(outer?.abortCause);
     }
   }
 
@@ -1852,7 +2022,9 @@ export class SqliteConnection {
   afterCommit(callback: () => void): void {
     const current = this.commitFrames[this.commitFrames.length - 1];
     if (current) {
-      current.push(callback);
+      if (!this.isOuterTransactionAborted()) {
+        current.callbacks.push(callback);
+      }
       return;
     }
     safeInvoke(callback);
@@ -1861,37 +2033,73 @@ export class SqliteConnection {
   transaction<T>(fn: () => T): T {
     const depth = this.commitFrames.length;
     const isOuter = depth === 0;
+    if (!isOuter) {
+      this.assertTransactionHealthy();
+    }
     const savepoint = `sp_${depth}`;
     // Begin transaction BEFORE pushing commit frame so a lock/busy error on BEGIN never corrupts frame depth!
-    this.db.exec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
-    this.commitFrames.push([]);
+    this.rawExec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
+    this.commitFrames.push({ callbacks: [], aborted: false });
 
+    let popped = false;
     try {
       const result = fn();
-      this.db.exec(isOuter ? "COMMIT;" : `RELEASE SAVEPOINT ${savepoint};`);
-      const frame = this.commitFrames.pop() ?? [];
+
+      if (!this.isInSqliteTransaction() || this.isOuterTransactionAborted()) {
+        throw this.markOuterTransactionAborted(
+          undefined,
+          isOuter
+            ? "SQLite transaction was unexpectedly rolled back before COMMIT."
+            : "Enclosing SQLite transaction was aborted inside nested savepoint.",
+        );
+      }
+
+      this.rawExec(isOuter ? "COMMIT;" : `RELEASE SAVEPOINT ${savepoint};`);
+      const frame = this.commitFrames.pop();
+      popped = true;
 
       if (isOuter) {
-        for (const cb of frame) {
+        for (const cb of frame?.callbacks ?? []) {
           safeInvoke(cb);
         }
       } else {
         const parent = this.commitFrames[this.commitFrames.length - 1];
-        if (parent) {
-          parent.push(...frame);
+        if (parent && frame) {
+          parent.callbacks.push(...frame.callbacks);
         }
       }
 
       return result;
     } catch (err) {
-      this.commitFrames.pop();
-      try {
-        this.db.exec(isOuter ? "ROLLBACK;" : `ROLLBACK TO SAVEPOINT ${savepoint};`);
-        if (!isOuter) {
-          this.db.exec(`RELEASE SAVEPOINT ${savepoint};`);
+      if (!popped) {
+        this.commitFrames.pop();
+      }
+
+      if (isOuter) {
+        if (this.isInSqliteTransaction()) {
+          try {
+            this.rawExec("ROLLBACK;");
+          } catch {
+            // Connection may have already reset the transaction
+          }
         }
-      } catch {
-        // Connection may have already reset the transaction
+        throw err;
+      }
+
+      // Nested savepoint (!isOuter): if SQLite auto-rolled back the enclosing transaction,
+      // mark the outer frame aborted and throw a non-recoverable error instead of swallowing
+      // "no such savepoint" and letting outer callers continue in autocommit mode.
+      if (!this.isInSqliteTransaction() || this.isOuterTransactionAborted()) {
+        throw this.markOuterTransactionAborted(err);
+      }
+
+      try {
+        this.rawExec(`ROLLBACK TO SAVEPOINT ${savepoint};`);
+        this.rawExec(`RELEASE SAVEPOINT ${savepoint};`);
+      } catch (rollbackErr) {
+        throw this.markOuterTransactionAborted(
+          !this.isInSqliteTransaction() ? (err ?? rollbackErr) : rollbackErr,
+        );
       }
       throw err;
     }
@@ -1900,28 +2108,65 @@ export class SqliteConnection {
   /**
    * Runs `fn` inside a SQLite transaction or savepoint and unconditionally rolls it back,
    * discarding all database mutations and `afterCommit` callbacks. Any error thrown by `fn`
-   * propagates unchanged so callers can validate preconditions against the live execution path.
+   * propagates unchanged so callers can validate preconditions against the live execution path,
+   * unless SQLite auto-rolled back an enclosing outer transaction (in which case a non-recoverable
+   * `SqliteTransactionAbortedError` is thrown and the outer transaction is marked aborted).
    */
   dryRun<T>(fn: () => T): T {
     const depth = this.commitFrames.length;
     const isOuter = depth === 0;
+    if (!isOuter) {
+      this.assertTransactionHealthy();
+    }
     const savepoint = `sp_dry_${depth}`;
-    this.db.exec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
-    this.commitFrames.push([]);
+    this.rawExec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
+    this.commitFrames.push({ callbacks: [], aborted: false });
+
+    let fnError: unknown;
+    let fnThrew = false;
+    let result!: T;
+    try {
+      result = fn();
+    } catch (err) {
+      fnError = err;
+      fnThrew = true;
+    }
+
+    this.commitFrames.pop();
+
+    if (isOuter) {
+      const stillInTx = this.isInSqliteTransaction();
+      if (stillInTx) {
+        try {
+          this.rawExec("ROLLBACK;");
+        } catch {
+          // Connection may have already reset the transaction
+        }
+      }
+      if (fnThrew) throw fnError;
+      if (!stillInTx) {
+        throw new SqliteTransactionAbortedError(
+          "SQLite transaction was unexpectedly rolled back during dryRun.",
+        );
+      }
+      return result;
+    }
+
+    if (!this.isInSqliteTransaction() || this.isOuterTransactionAborted()) {
+      throw this.markOuterTransactionAborted(fnThrew ? fnError : undefined);
+    }
 
     try {
-      return fn();
-    } finally {
-      this.commitFrames.pop();
-      try {
-        this.db.exec(isOuter ? "ROLLBACK;" : `ROLLBACK TO SAVEPOINT ${savepoint};`);
-        if (!isOuter) {
-          this.db.exec(`RELEASE SAVEPOINT ${savepoint};`);
-        }
-      } catch {
-        // Connection may have already reset the transaction
-      }
+      this.rawExec(`ROLLBACK TO SAVEPOINT ${savepoint};`);
+      this.rawExec(`RELEASE SAVEPOINT ${savepoint};`);
+    } catch (rollbackErr) {
+      throw this.markOuterTransactionAborted(
+        !this.isInSqliteTransaction() ? (fnThrew ? fnError : rollbackErr) : rollbackErr,
+      );
     }
+
+    if (fnThrew) throw fnError;
+    return result;
   }
 
   close(): void {

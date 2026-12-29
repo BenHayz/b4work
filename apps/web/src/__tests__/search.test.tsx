@@ -365,6 +365,47 @@ describe("the search window", () => {
     fireEvent.click(button("Try again"));
     await screen.findByRole("option", { name: /^Paint the fence/ });
   });
+
+  it("keeps listbox/option ARIA valid: no nested buttons in options, LoadError/Note outside listbox, dynamic aria-expanded", async () => {
+    const { id } = await addItem("Paint the fence");
+    await openSearch();
+
+    // Active option with an alternative action has NO interactive descendants inside role="option",
+    // does not mutate its accessible name, and exposes a clickable button outside role="listbox"
+    type("fence");
+    const option = await screen.findByRole("option", { name: /^Paint the fence/ });
+    expect(field().getAttribute("aria-expanded")).toBe("true");
+    expect(option.querySelector("button, a, input, [role='button']")).toBeNull();
+    expect(option.getAttribute("aria-selected")).toBe("true");
+    const listbox = screen.getByRole("listbox");
+    const altButton = button("Plan it for today");
+    expect(listbox.contains(altButton)).toBe(false);
+    fireEvent.click(altButton);
+    await message('Scheduled "Paint the fence" for today');
+    await isClosed();
+    expect((await api.getItem(id)).item).toMatchObject({ scheduledFor: TODAY });
+
+    // LoadError and Try again button render OUTSIDE role="listbox"
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+    await screen.findByRole("combobox");
+    server.answerInstead = (request) =>
+      request.includes("/api/search?") ? new Response("{}", { status: 500 }) : undefined;
+    type("zzzz-no-match");
+    const errorMsg = await screen.findByText("The search doesn't work right now.");
+    const retryBtn = button("Try again");
+    const currentListbox = document.querySelector("[role='listbox']");
+    expect(currentListbox?.contains(errorMsg)).toBe(false);
+    expect(currentListbox?.contains(retryBtn)).toBe(false);
+    server.answerInstead = null;
+
+    // When there are zero options (empty Add mode or filtered empty results), aria-expanded is false
+    // and empty-state Note lives outside role="listbox"
+    type("is:done in:none");
+    const emptyNote = await screen.findByText("There are no items, pages or habits like that.");
+    expect(field().getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector("[role='listbox']")?.contains(emptyNote)).toBe(false);
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
 });
 
 describe("adding an item", () => {

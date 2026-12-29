@@ -1,11 +1,17 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { B4WORK_VERSION, normalizeGithubRepo } from "@b4work/contracts";
 import { UPDATE_SETTINGS_KEY } from "@b4work/core";
 import { type CliIo, createTerminalIo } from "./cliApi.ts";
+import {
+  acquireInstallLock,
+  INSTALL_LOCK_BUSY_MESSAGE,
+  INSTALL_LOCK_TOKEN_ENV,
+  isInstallLocked,
+} from "./installLock.ts";
 import { isUsualDbPath, lastingNodePath, RELEASE_DIR, usualDbPath } from "./paths.ts";
 import {
   defaultDownloadReleaseTarball,
@@ -18,6 +24,8 @@ import {
 import { extractReleaseTarball } from "./updateTarball.ts";
 
 const INSTALLER_TIMEOUT_MS = 120_000;
+const INSTALLER_KILL_GRACE_MS = 30_000;
+const POST_SIGKILL_SETTLE_MS = 2_000;
 
 export interface CliUpdateInstallerParams {
   nodePath: string;
@@ -25,6 +33,12 @@ export interface CliUpdateInstallerParams {
   stagingDir: string;
   targetVersion: string;
   signal?: AbortSignal;
+  /** Inherited install-lock token passed to the child `b4work install` process. */
+  lockToken?: string;
+  /** Override overall install timeout (ms); defaults to 120_000. */
+  timeoutMs?: number;
+  /** Override grace period (ms) between SIGTERM and SIGKILL; defaults to 30_000. */
+  killGraceMs?: number;
 }
 
 export type CliUpdateInstaller = (
@@ -57,6 +71,7 @@ function readCustomUpdateRepository(dbPath: string): string | null {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000;");
     const row = db
       .prepare("SELECT value_json FROM app_state WHERE key = ?")
       .get(UPDATE_SETTINGS_KEY) as { value_json?: unknown } | undefined;
@@ -78,10 +93,22 @@ function readCustomUpdateRepository(dbPath: string): string | null {
 export function defaultRunUpdateInstaller(
   params: CliUpdateInstallerParams,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
+  if (params.signal?.aborted) {
+    return Promise.resolve({ code: 1, stdout: "", stderr: "Cancelled." });
+  }
+
   return new Promise((resolveResult) => {
     const env = { ...process.env };
     delete env.B4WORK_DB_PATH;
     delete env.B4WORK_PORT;
+    if (params.lockToken) {
+      env[INSTALL_LOCK_TOKEN_ENV] = params.lockToken;
+    } else {
+      delete env[INSTALL_LOCK_TOKEN_ENV];
+    }
+
+    const timeoutMs = params.timeoutMs ?? INSTALLER_TIMEOUT_MS;
+    const killGraceMs = params.killGraceMs ?? INSTALLER_KILL_GRACE_MS;
 
     const child = spawn(params.nodePath, [params.cliPath, "install", "--no-open"], {
       cwd: params.stagingDir,
@@ -93,42 +120,70 @@ export function defaultRunUpdateInstaller(
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let stopReason: "abort" | "timeout" | null = null;
+    let stopMessage: string | null = null;
+    let killGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    let postKillTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (code: number) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      if (killGraceTimer) clearTimeout(killGraceTimer);
+      if (postKillTimer) clearTimeout(postKillTimer);
       params.signal?.removeEventListener("abort", onAbort);
-      resolveResult({ code, stdout, stderr });
+
+      let finalStderr = stderr;
+      if (stopReason === "timeout" && stopMessage) {
+        const trimmed = stderr.trim();
+        finalStderr = trimmed ? `${stopMessage}\n${trimmed}` : stopMessage;
+      } else if (stopReason === "abort" && stopMessage && stderr.trim().length === 0) {
+        finalStderr = stopMessage;
+      }
+      resolveResult({ code, stdout, stderr: finalStderr });
+    };
+
+    const requestStop = (reason: "abort" | "timeout", message: string) => {
+      if (settled || stopReason !== null) return;
+      stopReason = reason;
+      stopMessage = message;
+      clearTimeout(timeout);
+      params.signal?.removeEventListener("abort", onAbort);
+
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore if already exited
+      }
+
+      // Wait for the child installer to finish rolling back and emit "close" before resolving,
+      // escalating to SIGKILL only if it hangs past the grace window.
+      killGraceTimer = setTimeout(() => {
+        if (settled) return;
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore if already exited
+        }
+        postKillTimer = setTimeout(() => {
+          finish(1);
+        }, POST_SIGKILL_SETTLE_MS);
+        postKillTimer.unref();
+      }, killGraceMs);
     };
 
     const onAbort = () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore if already exited
-      }
-      stderr = stderr || "Cancelled.";
-      finish(1);
+      requestStop("abort", "Cancelled.");
     };
 
     const timeout = setTimeout(() => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore if already exited
-      }
-      stderr =
-        stderr ||
-        "Update timed out while installing. Your previous version should still be intact.";
-      finish(1);
-    }, INSTALLER_TIMEOUT_MS);
+      requestStop(
+        "timeout",
+        "Update timed out while installing. Your previous version should still be intact.",
+      );
+    }, timeoutMs);
     timeout.unref();
 
-    if (params.signal?.aborted) {
-      onAbort();
-      return;
-    }
     params.signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout?.on("data", (chunk) => {
@@ -138,11 +193,11 @@ export function defaultRunUpdateInstaller(
       stderr += String(chunk);
     });
     child.on("error", (err) => {
-      stderr = stderr || err.message;
+      if (!stderr) stderr = err.message;
       finish(1);
     });
     child.on("close", (code) => {
-      finish(code ?? 1);
+      finish(stopReason !== null ? 1 : (code ?? 1));
     });
   });
 }
@@ -174,6 +229,9 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions): Promis
     return code;
   };
 
+  const dataDir =
+    options.dbPath && options.dbPath !== ":memory:" ? dirname(resolve(options.dbPath)) : null;
+
   if (!checkOnly) {
     if (!releaseDir) {
       const error =
@@ -191,6 +249,18 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions): Promis
     if (sudoUser) {
       const error = "B4Work is installed for one user, so run this without sudo.";
       return emit(1, { status: "blocked", reason: "sudo", currentVersion, error }, [error]);
+    }
+    if (dataDir && isInstallLocked(dataDir)) {
+      return emit(
+        1,
+        {
+          status: "blocked",
+          reason: "in_progress",
+          currentVersion,
+          error: INSTALL_LOCK_BUSY_MESSAGE,
+        },
+        [INSTALL_LOCK_BUSY_MESSAGE],
+      );
     }
   }
 
@@ -334,101 +404,124 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions): Promis
     );
   }
 
-  if (!json) io.stdout(`Downloading B4Work ${targetVersion}...\n`);
-  let tarball: Buffer;
-  try {
-    tarball = await downloader({
-      repository: resolved.repository,
-      tag,
-      onProgress: () => {},
-      signal: options.signal,
-    });
-  } catch (err) {
-    if (options.signal?.aborted) {
-      return emit(1, { status: "cancelled", currentVersion, error: "Cancelled." }, ["Cancelled."]);
-    }
-    const error =
-      err instanceof Error && err.message.trim()
-        ? err.message.trim()
-        : "Could not download the release from GitHub.";
+  const lock = dataDir ? acquireInstallLock(dataDir, { source: "cli-update" }) : null;
+  if (dataDir && !lock) {
     return emit(
       1,
-      { status: "failed", phase: "downloading", currentVersion, targetVersion, error },
-      [error],
+      {
+        status: "blocked",
+        reason: "in_progress",
+        currentVersion,
+        targetVersion,
+        error: INSTALL_LOCK_BUSY_MESSAGE,
+      },
+      [INSTALL_LOCK_BUSY_MESSAGE],
     );
   }
 
-  const stagingDir = mkdtempSync(join(tmpdir(), "b4work-cli-update-"));
   try {
-    if (process.platform !== "win32") {
-      try {
-        chmodSync(stagingDir, 0o700);
-      } catch {
-        // Ignore platform chmod limitations
-      }
-    }
-
-    let extracted: ReturnType<typeof extractReleaseTarball>;
+    if (!json) io.stdout(`Downloading B4Work ${targetVersion}...\n`);
+    let tarball: Buffer;
     try {
-      extracted = extractReleaseTarball(tarball, stagingDir, targetVersion);
+      tarball = await downloader({
+        repository: resolved.repository,
+        tag,
+        onProgress: () => {},
+        signal: options.signal,
+      });
     } catch (err) {
+      if (options.signal?.aborted) {
+        return emit(1, { status: "cancelled", currentVersion, error: "Cancelled." }, [
+          "Cancelled.",
+        ]);
+      }
       const error =
         err instanceof Error && err.message.trim()
           ? err.message.trim()
-          : "Downloaded release package failed verification.";
+          : "Could not download the release from GitHub.";
       return emit(
         1,
-        { status: "failed", phase: "extracting", currentVersion, targetVersion, error },
+        { status: "failed", phase: "downloading", currentVersion, targetVersion, error },
         [error],
       );
     }
 
-    if (!json) io.stdout(`Installing B4Work ${targetVersion}...\n`);
-    const result = await runInstaller({
-      nodePath: lastingNodePath(process.execPath),
-      cliPath: join(extracted.releaseDir, "b4work.mjs"),
-      stagingDir,
-      targetVersion,
-      signal: options.signal,
-    });
-
-    if (result.code !== 0) {
-      const raw = (result.stderr || result.stdout).trim().replace(/^Error:\s*/i, "");
-      const error =
-        raw || `Update failed (exit code ${result.code}). Your previous version is still running.`;
-      return emit(
-        1,
-        { status: "failed", phase: "installing", currentVersion, targetVersion, error },
-        [error],
-      );
-    }
-
-    const runningLine = result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.includes("is running at "));
-    const url = runningLine ? (runningLine.split("is running at ")[1]?.trim() ?? null) : null;
-    const lines = [`Updated B4Work from ${currentVersion} to ${targetVersion}.`];
-    if (runningLine) lines.push(runningLine);
-
-    return emit(
-      0,
-      {
-        status: "updated",
-        fromVersion: currentVersion,
-        toVersion: targetVersion,
-        tag,
-        repository: resolved.repository,
-        releaseUrl: checked.releaseUrl,
-        ...(url ? { url } : {}),
-      },
-      lines,
-    );
-  } finally {
+    const stagingDir = mkdtempSync(join(tmpdir(), "b4work-cli-update-"));
     try {
-      rmSync(stagingDir, { recursive: true, force: true, maxRetries: 5 });
-    } catch {
-      // Ignore best-effort temp cleanup
+      if (process.platform !== "win32") {
+        try {
+          chmodSync(stagingDir, 0o700);
+        } catch {
+          // Ignore platform chmod limitations
+        }
+      }
+
+      let extracted: ReturnType<typeof extractReleaseTarball>;
+      try {
+        extracted = extractReleaseTarball(tarball, stagingDir, targetVersion);
+      } catch (err) {
+        const error =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : "Downloaded release package failed verification.";
+        return emit(
+          1,
+          { status: "failed", phase: "extracting", currentVersion, targetVersion, error },
+          [error],
+        );
+      }
+
+      if (!json) io.stdout(`Installing B4Work ${targetVersion}...\n`);
+      const result = await runInstaller({
+        nodePath: lastingNodePath(process.execPath),
+        cliPath: join(extracted.releaseDir, "b4work.mjs"),
+        stagingDir,
+        targetVersion,
+        signal: options.signal,
+        lockToken: lock?.token,
+      });
+
+      if (result.code !== 0) {
+        const raw = (result.stderr || result.stdout).trim().replace(/^Error:\s*/i, "");
+        const error =
+          raw ||
+          `Update failed (exit code ${result.code}). Your previous version is still running.`;
+        return emit(
+          1,
+          { status: "failed", phase: "installing", currentVersion, targetVersion, error },
+          [error],
+        );
+      }
+
+      const runningLine = result.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.includes("is running at "));
+      const url = runningLine ? (runningLine.split("is running at ")[1]?.trim() ?? null) : null;
+      const lines = [`Updated B4Work from ${currentVersion} to ${targetVersion}.`];
+      if (runningLine) lines.push(runningLine);
+
+      return emit(
+        0,
+        {
+          status: "updated",
+          fromVersion: currentVersion,
+          toVersion: targetVersion,
+          tag,
+          repository: resolved.repository,
+          releaseUrl: checked.releaseUrl,
+          ...(url ? { url } : {}),
+        },
+        lines,
+      );
+    } finally {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true, maxRetries: 5 });
+      } catch {
+        // Ignore best-effort temp cleanup
+      }
     }
+  } finally {
+    lock?.release();
   }
 }

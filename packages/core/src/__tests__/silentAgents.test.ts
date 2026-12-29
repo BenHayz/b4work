@@ -460,4 +460,114 @@ describe("silent agent tracking, last sign, and 24-hour return (#91)", () => {
     expect(nextRound?.meta.agentActorId).toBeUndefined();
     expect(readAgentSilentSince(nextRound?.meta ?? {})).toBeNull();
   });
+
+  it("detects waitingOn cleared to null after an email-agent run so later MCP runs use the 24h timeout instead of 2h", () => {
+    const email: ApprovedEmail = {
+      messageKey: "msg-clear-null",
+      threadKey: "thread-clear-null",
+      messageId: "<msg-clear-null@example.com>",
+      from: "Alex <alex@example.com>",
+      subject: "Audit supplier list",
+      receivedAt: now.toISOString(),
+      text: "Check the supplier sheet.",
+      replyText: "Check the supplier sheet.",
+      attachments: [],
+      url: null,
+    };
+    const emailItem = addEmail(core, email, { spaceId, agentSince: now.toISOString() }).item;
+    expect(emailItem).not.toBeNull();
+    if (!emailItem) return;
+
+    // 1. Email agent starts on the item
+    expect(takeEmailAgentStarts(core, { since: now.toISOString(), maxPerHour: 5 })).toHaveLength(1);
+    advance(15 * MINUTE_MS);
+
+    // 2. Email agent finishes by clearing waitingOn to null (or human clears waitingOn to null)
+    core.updateItem(emailItem.id, { waitingOn: null, waitingNote: null });
+    advance(15 * MINUTE_MS);
+
+    // 3. Later, an interactive MCP agent takes the item on
+    core.startAgentWork({ itemId: emailItem.id }, CLAUDE_1);
+
+    // After 3 hours: returnSilentEmailItems must NOT prematurely return the interactive MCP run!
+    advance(3 * HOUR_MS);
+    returnSilentEmailItems(core);
+    expect(core.getItem(emailItem.id)?.waitingOn).toBe("agent");
+
+    // After 24 hours total: returnSilentAgentItems DOES return it (waitingOn=null transition ended the email run)
+    advance(21 * HOUR_MS);
+    const returned = core.returnSilentAgentItems();
+    expect(returned.map((i) => i.id)).toEqual([emailItem.id]);
+    expect(core.getItem(emailItem.id)?.waitingOn).toBe("me");
+    expect(core.getItem(emailItem.id)?.waitingNote).toContain("Claude Code hasn't been heard of");
+  });
+
+  it("respects per_space Agents scope for No-Space items in returnSilentAgentItems and Weekly review", () => {
+    const noSpaceItem = core.createItem({ spaceId: null, title: "Untriaged MCP task" });
+    core.startAgentWork({ itemId: noSpaceItem.id }, CLAUDE_1);
+
+    // Switch Agents to per_space and enable only Workshop
+    core.setModuleConfig("agents", { globalMode: "per_space" });
+    core.setModuleConfig("agents", { spaceId, enabled: true });
+
+    // After 3 days: returnSilentAgentItems must skip the No-Space item, and Weekly review must not surface it as an active silent agent item
+    advance(72 * HOUR_MS);
+    expect(core.returnSilentAgentItems()).toEqual([]);
+    expect(core.getItem(noSpaceItem.id)?.waitingOn).toBe("agent");
+    expect(core.getWeeklyReview().stuck.items.map(({ item }) => item.id)).not.toContain(
+      noSpaceItem.id,
+    );
+  });
+
+  it("allows undoing Leave-it after in-place agentSilentLeftAt removal and preserves newer agentLastSignAt on meta Undo", () => {
+    const item = core.createItem({ spaceId, title: "Build the bookshelf" });
+    core.startAgentWork({ itemId: item.id }, CLAUDE_1);
+
+    // Trigger silent return after 24h, then user clicks "Leave it" (records meta.agentSilentLeftAt)
+    advance(25 * HOUR_MS);
+    expect(core.returnSilentAgentItems().map((i) => i.id)).toEqual([item.id]);
+    advance(15 * MINUTE_MS);
+    const leaveBatch = "leave-it-batch";
+    const left = core.updateItem(
+      item.id,
+      { waitingOn: "agent", waitingNote: null },
+      { batchId: leaveBatch },
+    );
+    expect(readAgentSilentLeftAt(left.meta)).toBe(now.toISOString());
+
+    // Agent shows a sign of life via comment -> touchAgentLastSignInPlace strips agentSilentLeftAt
+    // and advances agentLastSignAt WITHOUT writing an event_log row
+    advance(30 * MINUTE_MS);
+    const signIso = now.toISOString();
+    core.createItemComment({ itemId: item.id, kind: "note", body: "Back on it" }, CLAUDE_1);
+    const afterSign = core.getItem(item.id);
+    expect(readAgentSilentLeftAt(afterSign?.meta ?? {})).toBeNull();
+    expect(readAgentLastSignAt(afterSign?.meta ?? {})).toBe(signIso);
+
+    // 1) Undoing a link edit recorded BEFORE the agent's sign-of-life preserves newer agentLastSignAt!
+    const linkBatch = "add-link-batch";
+    core.updateItem(
+      item.id,
+      { addLinks: [{ url: "https://example.com/spec", title: "Spec" }] },
+      { batchId: linkBatch },
+    );
+    advance(20 * MINUTE_MS);
+    const newerSignIso = now.toISOString();
+    core.createItemComment({ itemId: item.id, kind: "note", body: "Reading spec" }, CLAUDE_1);
+    expect(readAgentLastSignAt(core.getItem(item.id)?.meta ?? {})).toBe(newerSignIso);
+
+    const undoneLink = core.undoBatch(linkBatch);
+    expect(undoneLink.skipped).toEqual([]);
+    const afterLinkUndo = core.getItem(item.id);
+    expect(afterLinkUndo?.meta.links).toBeUndefined();
+    expect(readAgentLastSignAt(afterLinkUndo?.meta ?? {})).toBe(newerSignIso);
+
+    // 2) Undoing Leave-it ALSO succeeds (normalizeMetaForUndoCompare ignores agentSilentLeftAt)
+    //    and preserves the newer agentLastSignAt while returning the item to waitingOn="me"!
+    const undoneLeave = core.undoBatch(leaveBatch);
+    expect(undoneLeave.skipped).toEqual([]);
+    const afterLeaveUndo = core.getItem(item.id);
+    expect(afterLeaveUndo?.waitingOn).toBe("me");
+    expect(readAgentLastSignAt(afterLeaveUndo?.meta ?? {})).toBe(newerSignIso);
+  });
 });

@@ -129,6 +129,7 @@ import type {
   RestoreTrashResult,
   RolloverItemInput,
   RoutineRun,
+  RunSmartViewResult,
   ScheduledRoutine,
   SearchEntityFilter,
   SearchResult,
@@ -1310,6 +1311,28 @@ export const api = {
 
   listSmartViews: () => apiFetch<{ smartViews: SmartView[] }>("/api/smart-views"),
 
+  runSmartView: (
+    id: string,
+    params?: {
+      date?: string;
+      sortBy?: ItemSortBy;
+      sortDir?: SortDir;
+      limit?: number;
+      offset?: number;
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set("date", params.date);
+    if (params?.sortBy) qs.set("sortBy", params.sortBy);
+    if (params?.sortDir) qs.set("sortDir", params.sortDir);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<RunSmartViewResult>(
+      `/api/smart-views/${encodeURIComponent(id)}/items${suffix}`,
+    );
+  },
+
   createSmartView: (input: CreateSmartViewInput, options?: { batchId?: string }) =>
     apiFetch<{ smartView: SmartView }>("/api/smart-views", {
       method: "POST",
@@ -1971,7 +1994,7 @@ export const api = {
     apiFetch<{
       proposal: Proposal;
       result: unknown;
-      batchId: string;
+      batchId: string | null;
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       changesNote?: string;

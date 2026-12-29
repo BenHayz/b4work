@@ -53,7 +53,7 @@ import {
   type PageRow,
   toIdRange,
 } from "./mappers.ts";
-import { formatModuleDisabledMessage } from "./modules.ts";
+import { formatModuleDisabledMessage, getAgentAccess, isModuleEnabledForScope } from "./modules.ts";
 import { listAllUserPageTemplatesForExport, updateUserPageTemplate } from "./pageTemplates.ts";
 import {
   applySpaceFieldMap,
@@ -65,10 +65,29 @@ import {
 import { applyTargetedTextEdit, assertValidTargetedEditPatch, diffText } from "./textEdit.ts";
 
 export function isPagesEnabledForScope(ctx: CoreContext, spaceId: string | null): boolean {
-  if (spaceId !== null) return ctx.isModuleEnabled("pages", spaceId);
-  const globalMode =
-    ctx.listEffectiveModules().find((m) => m.manifest.id === "pages")?.globalMode ?? "disabled";
-  return globalMode === "enabled";
+  return isModuleEnabledForScope(ctx, "pages", spaceId);
+}
+
+function buildAgentSpaceScopeSql(
+  col: string,
+  scope?: AgentSpaceScope | null,
+): { sql: string; params: string[] } {
+  if (!scope) return { sql: "", params: [] };
+  const { allowsGlobal, allowedSpaceIds } = scope;
+  if (!allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: "AND 1 = 0", params: [] };
+  }
+  if (allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: `AND ${col} IS NULL`, params: [] };
+  }
+  const placeholders = allowedSpaceIds.map(() => "?").join(", ");
+  if (!allowsGlobal) {
+    return { sql: `AND ${col} IN (${placeholders})`, params: [...allowedSpaceIds] };
+  }
+  return {
+    sql: `AND (${col} IS NULL OR ${col} IN (${placeholders}))`,
+    params: [...allowedSpaceIds],
+  };
 }
 
 /**
@@ -200,7 +219,8 @@ function buildPageFilterClauses(
       filter.includeArchivedSpaces === true ||
       Boolean(filter.q?.trim()) ||
       filter.idPrefix !== undefined ||
-      filter.linkedItemId !== undefined;
+      filter.linkedItemId !== undefined ||
+      filter.titleExact !== undefined;
     const activeSpaces = ctx.conn.db
       .prepare(
         includeArchivedSpaces
@@ -352,7 +372,11 @@ export function listPages(ctx: CoreContext, filter: ListPagesFilter = {}): Page[
       orderParts.push("CASE WHEN p.space_id IS ? THEN 0 ELSE 1 END ASC");
       orderParams.push(filter.preferSpaceId);
     }
-    orderParts.push("p.updated_at DESC", "p.id ASC");
+    orderParts.push(
+      "CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC",
+      "p.updated_at DESC",
+      "p.id ASC",
+    );
   } else if (filter.titleContains !== undefined && filter.titleContains.trim().length > 0) {
     const trimmed = filter.titleContains.trim();
     const norm = normalizeWikiTarget(trimmed);
@@ -428,6 +452,9 @@ export function getPageBacklinks(
       : Boolean(allowedSpaces?.has(spaceId));
   };
 
+  const pageScopeSql = buildAgentSpaceScopeSql("p.space_id", options.agentSpaceScope);
+  const itemScopeSql = buildAgentSpaceScopeSql("i.space_id", options.agentSpaceScope);
+
   // Build active, module-enabled title resolution table (same Space wins first)
   // used for BOTH outgoing link resolution AND accurate cross-Space incoming backlink resolution!
   const allPageTitles = ctx.conn.db
@@ -437,9 +464,10 @@ export function getPageBacklinks(
        LEFT JOIN spaces s ON s.id = p.space_id
        WHERE p.deleted_at IS NULL
          AND (p.space_id IS NULL OR s.deleted_at IS NULL)
-       ORDER BY p.updated_at DESC, p.id ASC`,
+         ${pageScopeSql.sql}
+       ORDER BY CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC, p.updated_at DESC, p.id ASC`,
     )
-    .all() as Array<{
+    .all(...pageScopeSql.params) as Array<{
     id: string;
     space_id: string | null;
     title: string;
@@ -514,12 +542,17 @@ export function getPageBacklinks(
                WHERE p.deleted_at IS NULL
                  AND p.id != ?
                  AND (p.space_id IS NULL OR s.deleted_at IS NULL)
+                 ${pageScopeSql.sql}
                  AND pages_fts MATCH ?
                  AND p.content_md LIKE '%[[%'
                ORDER BY p.updated_at DESC
                LIMIT 500`,
             )
-            .all(page.id, ftsTokens.map((t) => `content_md : "${t}"`).join(" AND "))
+            .all(
+              page.id,
+              ...pageScopeSql.params,
+              ftsTokens.map((t) => `content_md : "${t}"`).join(" AND "),
+            )
         : ctx.conn.db
             .prepare(
               `SELECT p.id, p.space_id, p.kind, p.date_key, p.title, p.content_md, p.updated_at
@@ -528,12 +561,13 @@ export function getPageBacklinks(
                WHERE p.deleted_at IS NULL
                  AND p.id != ?
                  AND (p.space_id IS NULL OR s.deleted_at IS NULL)
+                 ${pageScopeSql.sql}
                  AND p.content_md LIKE '%[[%'
                  ${buildLikeSql("p.content_md")}
                ORDER BY p.updated_at DESC
                LIMIT 500`,
             )
-            .all(page.id, ...likeTerms)
+            .all(page.id, ...pageScopeSql.params, ...likeTerms)
     ) as Array<{
       id: string;
       space_id: string | null;
@@ -546,6 +580,7 @@ export function getPageBacklinks(
 
     for (const row of refPages) {
       if (!isPagesEnabledForScope(ctx, row.space_id)) continue;
+      if (!isSpaceInScope(row.space_id)) continue;
       const links = extractWikiLinks(row.content_md);
       if (
         links.some(
@@ -578,12 +613,13 @@ export function getPageBacklinks(
                WHERE i.deleted_at IS NULL
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+                 ${itemScopeSql.sql}
                  AND items_fts MATCH ?
                  AND i.description LIKE '%[[%'
                ORDER BY i.updated_at DESC
                LIMIT 500`,
             )
-            .all(ftsTokens.map((t) => `description : "${t}"`).join(" AND "))
+            .all(...itemScopeSql.params, ftsTokens.map((t) => `description : "${t}"`).join(" AND "))
         : ctx.conn.db
             .prepare(
               `SELECT i.id, i.space_id, i.title, i.description, i.completed_at, i.updated_at
@@ -592,12 +628,13 @@ export function getPageBacklinks(
                WHERE i.deleted_at IS NULL
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+                 ${itemScopeSql.sql}
                  AND i.description LIKE '%[[%'
                  ${buildLikeSql("i.description")}
                ORDER BY i.updated_at DESC
                LIMIT 500`,
             )
-            .all(...likeTerms)
+            .all(...itemScopeSql.params, ...likeTerms)
     ) as Array<{
       id: string;
       space_id: string | null;
@@ -609,6 +646,7 @@ export function getPageBacklinks(
 
     const seenItemIds = new Set<string>();
     for (const row of refItems) {
+      if (!isSpaceInScope(row.space_id)) continue;
       const links = extractWikiLinks(row.description);
       if (
         links.some(
@@ -645,12 +683,13 @@ export function getPageBacklinks(
                  AND i.deleted_at IS NULL
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+                 ${itemScopeSql.sql}
                  AND item_comments_fts MATCH ?
                  AND c.body LIKE '%[[%'
                ORDER BY c.created_at DESC
                LIMIT 500`,
             )
-            .all(ftsTokens.map((t) => `body : "${t}"`).join(" AND "))
+            .all(...itemScopeSql.params, ftsTokens.map((t) => `body : "${t}"`).join(" AND "))
         : ctx.conn.db
             .prepare(
               `SELECT c.body, c.updated_at AS comment_updated_at,
@@ -662,12 +701,13 @@ export function getPageBacklinks(
                  AND i.deleted_at IS NULL
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+                 ${itemScopeSql.sql}
                  AND c.body LIKE '%[[%'
                  ${buildLikeSql("c.body")}
                ORDER BY c.created_at DESC
                LIMIT 500`,
             )
-            .all(...likeTerms)
+            .all(...itemScopeSql.params, ...likeTerms)
     ) as Array<{
       body: string;
       comment_updated_at: string;
@@ -680,6 +720,7 @@ export function getPageBacklinks(
 
     for (const row of refComments) {
       if (seenItemIds.has(row.id)) continue;
+      if (!isSpaceInScope(row.space_id)) continue;
       const links = extractWikiLinks(row.body);
       if (
         links.some(
@@ -989,6 +1030,7 @@ export function updatePage(
     if (patchAfter.title !== undefined || textChange) {
       const actor = options.actor ?? DEFAULT_ACTOR;
       const sharesEntry =
+        patchAfter.title === undefined &&
         patch.autosave === true &&
         actor.type === "user" &&
         (textChange?.removed ?? 0) <= AUTOSAVE_MAX_REMOVED &&
@@ -1018,8 +1060,6 @@ export function updatePageWithRefactor(
   options: MutationOptions = {},
 ): UpdatePageWithRefactorResult {
   const isAgent = options.actor?.type === "agent" && !options.humanApproved;
-  const canTouchSpace = (spaceId: string | null): boolean =>
-    !isAgent || ctx.canAgentAccessSpace(spaceId);
 
   return ctx.conn.transaction(() => {
     const existing = getPage(ctx, id);
@@ -1030,6 +1070,10 @@ export function updatePageWithRefactor(
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
       if (nextSpaceId !== existing.spaceId) {
         ctx.assertAgentsAllowedForAgent(nextSpaceId);
+      }
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
+      if (nextSpaceId !== existing.spaceId) {
+        assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
       }
     }
     assertPagesEnabledForScope(ctx, existing.spaceId);
@@ -1067,8 +1111,29 @@ export function updatePageWithRefactor(
     }
     const targetNorm = normalizeWikiTarget(oldTitle);
 
+    const agentAccess = isAgent ? getAgentAccess(ctx) : null;
+    const activeSpaceIds = isAgent
+      ? new Set(
+          (
+            ctx.conn.db
+              .prepare("SELECT id FROM spaces WHERE deleted_at IS NULL AND archived_at IS NULL")
+              .all() as Array<{ id: string }>
+          ).map((row) => row.id),
+        )
+      : null;
+    const canTouchSpace = (spaceId: string | null): boolean => {
+      if (!isAgent) return true;
+      if (agentAccess?.accessLevelFor(spaceId) !== "change") return false;
+      if (spaceId !== null && !activeSpaceIds?.has(spaceId)) return false;
+      return true;
+    };
+    const agentPageScopeSql = buildAgentSpaceScopeSql("p.space_id", agentAccess?.scope ?? null);
+    const agentItemScopeSql = buildAgentSpaceScopeSql("i.space_id", agentAccess?.scope ?? null);
+
     // Snapshot title-resolution table BEFORE updating this page's title so same-Space
-    // disambiguation matches what links currently point to!
+    // disambiguation matches what links currently point to. For non-human-approved agent
+    // renames, restrict strictly to accessible Spaces so closed Spaces never shadow open
+    // titles or act as an existence oracle.
     const allPageTitles = ctx.conn.db
       .prepare(
         `SELECT p.id, p.space_id, p.title, p.updated_at
@@ -1076,9 +1141,15 @@ export function updatePageWithRefactor(
          LEFT JOIN spaces s ON s.id = p.space_id
          WHERE p.deleted_at IS NULL
            AND (p.space_id IS NULL OR s.deleted_at IS NULL)
-         ORDER BY p.updated_at DESC, p.id ASC`,
+           ${agentPageScopeSql.sql}
+         ORDER BY CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC, p.updated_at DESC, p.id ASC`,
       )
-      .all() as Array<{ id: string; space_id: string | null; title: string; updated_at: string }>;
+      .all(...agentPageScopeSql.params) as Array<{
+      id: string;
+      space_id: string | null;
+      title: string;
+      updated_at: string;
+    }>;
 
     const byNormTitle = new Map<
       string,
@@ -1117,7 +1188,7 @@ export function updatePageWithRefactor(
       instructionsCount: number;
     }> = [];
     const pageTemplateEdits: Array<{ id: string; name: string; contentMd: string }> = [];
-    let skippedClosedSpaceLinks = 0;
+    const skippedClosedSpaceLinks = 0;
 
     if (targetNorm.length > 0) {
       const ftsTokens = extractSafeFtsBacklinkTokens(targetNorm);
@@ -1137,7 +1208,8 @@ export function updatePageWithRefactor(
         likeTerms.map(() => `AND LOWER(${col}) LIKE ? ESCAPE '\\'`).join("\n           ");
 
       // Humans update active AND trashed pages/items/comments; agents NEVER touch Trash
-      // (so Trash titles can never appear in an agent's undo batch) and NEVER touch closed Spaces.
+      // (so Trash titles can never appear in an agent's undo batch), NEVER scan closed Spaces,
+      // and NEVER mutate "ask" or archived Spaces.
       const pageDeletedClause = isAgent ? "AND p.deleted_at IS NULL" : "";
       const itemDeletedClause = isAgent ? "AND i.deleted_at IS NULL" : "";
 
@@ -1152,11 +1224,16 @@ export function updatePageWithRefactor(
                  WHERE p.id != ?
                    ${pageDeletedClause}
                    AND (p.space_id IS NULL OR s.deleted_at IS NULL)
+                   ${agentPageScopeSql.sql}
                    AND pages_fts MATCH ?
                    AND p.content_md LIKE '%[[%'
                  ORDER BY p.updated_at DESC, p.id ASC`,
               )
-              .all(existing.id, ftsTokens.map((t) => `content_md : "${t}"`).join(" AND "))
+              .all(
+                existing.id,
+                ...agentPageScopeSql.params,
+                ftsTokens.map((t) => `content_md : "${t}"`).join(" AND "),
+              )
           : ctx.conn.db
               .prepare(
                 `SELECT p.id, p.title, p.space_id, p.content_md, p.deleted_at
@@ -1165,11 +1242,12 @@ export function updatePageWithRefactor(
                  WHERE p.id != ?
                    ${pageDeletedClause}
                    AND (p.space_id IS NULL OR s.deleted_at IS NULL)
+                   ${agentPageScopeSql.sql}
                    AND p.content_md LIKE '%[[%'
                    ${buildLikeSql("p.content_md")}
                  ORDER BY p.updated_at DESC, p.id ASC`,
               )
-              .all(existing.id, ...likeTerms)
+              .all(existing.id, ...agentPageScopeSql.params, ...likeTerms)
       ) as Array<{
         id: string;
         title: string;
@@ -1179,14 +1257,11 @@ export function updatePageWithRefactor(
       }>;
 
       for (const row of candidatePages) {
+        if (!canTouchSpace(row.space_id)) continue;
         if (!isPagesEnabledForScope(ctx, row.space_id)) continue;
         if (resolveLinkTarget(row.space_id, targetNorm)?.id !== existing.id) continue;
         const rewritten = rewriteWikiLinks(row.content_md, oldTitle, newTitle);
         if (rewritten.replacements > 0) {
-          if (!canTouchSpace(row.space_id)) {
-            skippedClosedSpaceLinks += 1;
-            continue;
-          }
           pageEdits.push({
             id: row.id,
             title: row.title,
@@ -1196,7 +1271,7 @@ export function updatePageWithRefactor(
         }
       }
 
-      // Includes archived items (both humans & agents) and trashed items (humans only)
+      // Includes archived items (both humans & agents in active "change" Spaces) and trashed items (humans only)
       const candidateItems = (
         ftsTokens.length > 0
           ? ctx.conn.db
@@ -1207,11 +1282,15 @@ export function updatePageWithRefactor(
                  LEFT JOIN spaces s ON s.id = i.space_id
                  WHERE (i.space_id IS NULL OR s.deleted_at IS NULL)
                    ${itemDeletedClause}
+                   ${agentItemScopeSql.sql}
                    AND items_fts MATCH ?
                    AND i.description LIKE '%[[%'
                  ORDER BY i.updated_at DESC, i.id ASC`,
               )
-              .all(ftsTokens.map((t) => `description : "${t}"`).join(" AND "))
+              .all(
+                ...agentItemScopeSql.params,
+                ftsTokens.map((t) => `description : "${t}"`).join(" AND "),
+              )
           : ctx.conn.db
               .prepare(
                 `SELECT i.id, i.title, i.space_id, i.description, i.deleted_at
@@ -1219,11 +1298,12 @@ export function updatePageWithRefactor(
                  LEFT JOIN spaces s ON s.id = i.space_id
                  WHERE (i.space_id IS NULL OR s.deleted_at IS NULL)
                    ${itemDeletedClause}
+                   ${agentItemScopeSql.sql}
                    AND i.description LIKE '%[[%'
                    ${buildLikeSql("i.description")}
                  ORDER BY i.updated_at DESC, i.id ASC`,
               )
-              .all(...likeTerms)
+              .all(...agentItemScopeSql.params, ...likeTerms)
       ) as Array<{
         id: string;
         title: string;
@@ -1233,13 +1313,10 @@ export function updatePageWithRefactor(
       }>;
 
       for (const row of candidateItems) {
+        if (!canTouchSpace(row.space_id)) continue;
         if (resolveLinkTarget(row.space_id, targetNorm)?.id !== existing.id) continue;
         const rewritten = rewriteWikiLinks(row.description, oldTitle, newTitle);
         if (rewritten.replacements > 0) {
-          if (!canTouchSpace(row.space_id)) {
-            skippedClosedSpaceLinks += 1;
-            continue;
-          }
           itemEdits.push({
             id: row.id,
             title: row.title,
@@ -1249,7 +1326,7 @@ export function updatePageWithRefactor(
         }
       }
 
-      // Includes comments on archived items (both humans & agents) and trashed items (humans only)
+      // Includes comments on archived items (both humans & agents in active "change" Spaces) and trashed items (humans only)
       const candidateComments = (
         ftsTokens.length > 0
           ? ctx.conn.db
@@ -1262,11 +1339,12 @@ export function updatePageWithRefactor(
                  WHERE c.deleted_at IS NULL
                    ${itemDeletedClause}
                    AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+                   ${agentItemScopeSql.sql}
                    AND item_comments_fts MATCH ?
                    AND c.body LIKE '%[[%'
                  ORDER BY c.created_at DESC, c.id ASC`,
               )
-              .all(ftsTokens.map((t) => `body : "${t}"`).join(" AND "))
+              .all(...agentItemScopeSql.params, ftsTokens.map((t) => `body : "${t}"`).join(" AND "))
           : ctx.conn.db
               .prepare(
                 `SELECT c.id, c.body, i.space_id, i.title AS item_title
@@ -1276,21 +1354,19 @@ export function updatePageWithRefactor(
                  WHERE c.deleted_at IS NULL
                    ${itemDeletedClause}
                    AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+                   ${agentItemScopeSql.sql}
                    AND c.body LIKE '%[[%'
                    ${buildLikeSql("c.body")}
                  ORDER BY c.created_at DESC, c.id ASC`,
               )
-              .all(...likeTerms)
+              .all(...agentItemScopeSql.params, ...likeTerms)
       ) as Array<{ id: string; body: string; space_id: string | null; item_title: string }>;
 
       for (const row of candidateComments) {
+        if (!canTouchSpace(row.space_id)) continue;
         if (resolveLinkTarget(row.space_id, targetNorm)?.id !== existing.id) continue;
         const rewritten = rewriteWikiLinks(row.body, oldTitle, newTitle);
         if (rewritten.replacements > 0) {
-          if (!canTouchSpace(row.space_id)) {
-            skippedClosedSpaceLinks += 1;
-            continue;
-          }
           commentEdits.push({
             id: row.id,
             itemTitle: row.item_title,
@@ -1299,55 +1375,55 @@ export function updatePageWithRefactor(
         }
       }
 
-      // Space item templates (`settings.itemTemplates`) & Space instructions for agents (`settings.agentInstructions`)
-      for (const space of listSpaces(ctx)) {
-        if (resolveLinkTarget(space.id, targetNorm)?.id !== existing.id) continue;
-        const templates = parseSpaceItemTemplates(space.settings);
-        let templatesChanged = 0;
-        const nextTemplates = templates.map((tpl) => {
-          const titleRes = rewriteWikiLinks(tpl.title, oldTitle, newTitle);
-          const descRes = rewriteWikiLinks(tpl.description, oldTitle, newTitle);
-          let subtaskReplacements = 0;
-          const nextSubtasks = tpl.subtasks.map((sub) => {
-            const subRes = rewriteWikiLinks(sub, oldTitle, newTitle);
-            subtaskReplacements += subRes.replacements;
-            return subRes.content;
+      // Space item templates (`settings.itemTemplates`) & Space instructions for agents
+      // (`settings.agentInstructions`) are protected from direct agent edits (require explicit
+      // human approval), so non-human-approved agent renames never scan or mutate Space settings.
+      if (!isAgent) {
+        for (const space of listSpaces(ctx)) {
+          if (resolveLinkTarget(space.id, targetNorm)?.id !== existing.id) continue;
+          const templates = parseSpaceItemTemplates(space.settings);
+          let templatesChanged = 0;
+          const nextTemplates = templates.map((tpl) => {
+            const titleRes = rewriteWikiLinks(tpl.title, oldTitle, newTitle);
+            const descRes = rewriteWikiLinks(tpl.description, oldTitle, newTitle);
+            let subtaskReplacements = 0;
+            const nextSubtasks = tpl.subtasks.map((sub) => {
+              const subRes = rewriteWikiLinks(sub, oldTitle, newTitle);
+              subtaskReplacements += subRes.replacements;
+              return subRes.content;
+            });
+            if (titleRes.replacements + descRes.replacements + subtaskReplacements > 0) {
+              templatesChanged += 1;
+              return {
+                ...tpl,
+                title: titleRes.content,
+                description: descRes.content,
+                subtasks: nextSubtasks,
+              };
+            }
+            return tpl;
           });
-          if (titleRes.replacements + descRes.replacements + subtaskReplacements > 0) {
-            templatesChanged += 1;
-            return {
-              ...tpl,
-              title: titleRes.content,
-              description: descRes.content,
-              subtasks: nextSubtasks,
-            };
-          }
-          return tpl;
-        });
 
-        const rawInstructions =
-          typeof space.settings.agentInstructions === "string"
-            ? space.settings.agentInstructions
-            : null;
-        const instrRes = rawInstructions
-          ? rewriteWikiLinks(rawInstructions, oldTitle, newTitle)
-          : { content: "", replacements: 0 };
-        const instructionsChanged = instrRes.replacements > 0 ? 1 : 0;
+          const rawInstructions =
+            typeof space.settings.agentInstructions === "string"
+              ? space.settings.agentInstructions
+              : null;
+          const instrRes = rawInstructions
+            ? rewriteWikiLinks(rawInstructions, oldTitle, newTitle)
+            : { content: "", replacements: 0 };
+          const instructionsChanged = instrRes.replacements > 0 ? 1 : 0;
 
-        if (templatesChanged > 0 || instructionsChanged > 0) {
-          if (!canTouchSpace(space.id)) {
-            skippedClosedSpaceLinks += templatesChanged + instructionsChanged;
-            continue;
+          if (templatesChanged > 0 || instructionsChanged > 0) {
+            const settingsPatch: Record<string, unknown> = {};
+            if (templatesChanged > 0) settingsPatch.itemTemplates = nextTemplates;
+            if (instructionsChanged > 0) settingsPatch.agentInstructions = instrRes.content;
+            spaceEdits.push({
+              space,
+              settingsPatch,
+              templatesCount: templatesChanged,
+              instructionsCount: instructionsChanged,
+            });
           }
-          const settingsPatch: Record<string, unknown> = {};
-          if (templatesChanged > 0) settingsPatch.itemTemplates = nextTemplates;
-          if (instructionsChanged > 0) settingsPatch.agentInstructions = instrRes.content;
-          spaceEdits.push({
-            space,
-            settingsPatch,
-            templatesCount: templatesChanged,
-            instructionsCount: instructionsChanged,
-          });
         }
       }
 
@@ -1428,6 +1504,7 @@ export function updatePageWithRefactor(
           patchBefore: { contentMd: textChange.before },
           patchAfter: { contentMd: textChange.after },
         });
+        recordPageRevision(ctx, updatedRef, batchOpts.actor ?? DEFAULT_ACTOR);
       }
     }
     for (const ie of itemEdits) {
@@ -1505,7 +1582,9 @@ export function updatePageWithRefactor(
       options.pageEffects.refactoredComments = commentEdits.length;
       options.pageEffects.refactoredTemplates = refactoredTemplates;
       options.pageEffects.refactoredInstructions = refactoredInstructions;
-      options.pageEffects.skippedClosedSpaceLinks = skippedClosedSpaceLinks;
+      if (!isAgent) {
+        options.pageEffects.skippedClosedSpaceLinks = skippedClosedSpaceLinks;
+      }
     }
 
     return {
@@ -1689,7 +1768,15 @@ export function deletePageRevision(
     if (!rev) {
       throw new B4WorkError("NOT_FOUND", `Page version not found: ${revisionId}`);
     }
-    if (rev.version === page.version) {
+    const latestRev = ctx.conn.db
+      .prepare("SELECT MAX(version) AS max_version FROM page_revisions WHERE page_id = ?")
+      .get(pageId) as { max_version: number | null } | undefined;
+    if (
+      rev.version >= page.version ||
+      (latestRev?.max_version !== null &&
+        latestRev?.max_version !== undefined &&
+        rev.version >= latestRev.max_version)
+    ) {
       throw new B4WorkError(
         "CONFLICT",
         "The current version can't be removed from history; edit or delete the page first.",
@@ -2017,7 +2104,7 @@ function updateLatestRevision(
   return Number(result.changes) > 0;
 }
 
-function recordPageRevision(ctx: CoreContext, page: Page, actor: Actor): void {
+export function recordPageRevision(ctx: CoreContext, page: Page, actor: Actor): void {
   ctx.conn.db
     .prepare(
       `INSERT INTO page_revisions (id, page_id, version, title, content_md, actor_type, actor_id, created_at)

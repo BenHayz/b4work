@@ -24,6 +24,8 @@ export type DesktopCommand =
   | "find"
   | "findNext"
   | "findPrevious"
+  | "undo"
+  | "redo"
   | "sidebar"
   | "help"
   | "settings"

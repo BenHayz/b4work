@@ -215,6 +215,87 @@ describe("calendar multi-day .ics events, ongoing spans, and daily capacity (#10
     expect(core.getItem(item.id)?.estimatedMinutes).toBe(180);
   });
 
+  it("preserves manual user edits to meta.endDate and meta.startTime on unchanged re-imports while applying genuine upstream changes", () => {
+    const ics1 = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:coastal-trip@example.com",
+      "DTSTART;VALUE=DATE:20270104",
+      "DTEND;VALUE=DATE:20270109",
+      "SUMMARY:Coastal trip",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:dentist-visit@example.com",
+      "DTSTART:20261229T090000",
+      "DTEND:20261229T100000",
+      "SUMMARY:Dentist visit",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    expect(syncIcsToCore(core, { icsText: ics1, spaceId }).created).toBe(2);
+    const items = core.listItems({ spaceId });
+    const trip = items.find((i) => i.externalRef === "ics:coastal-trip@example.com");
+    const dentist = items.find((i) => i.externalRef === "ics:dentist-visit@example.com");
+    if (!trip || !dentist) throw new Error("Expected synced items");
+    expect(trip.meta.endDate).toBe("2027-01-08");
+    expect(dentist.meta.startTime).toBe("09:00");
+
+    // User manually reschedules trip endDate and dentist startTime
+    core.updateItem(trip.id, {
+      scheduledFor: "2027-01-05",
+      meta: { ...trip.meta, endDate: "2027-01-10" },
+    });
+    core.updateItem(dentist.id, { startTime: "11:15" });
+
+    // Unchanged ICS re-import MUST NOT overwrite manual endDate or startTime
+    const unchanged = syncIcsToCore(core, { icsText: ics1, spaceId });
+    expect(unchanged.updated).toBe(0);
+    expect(unchanged.skipped).toBe(2);
+    expect(core.getItem(trip.id)?.scheduledFor).toBe("2027-01-05");
+    expect(core.getItem(trip.id)?.meta.endDate).toBe("2027-01-10");
+    expect(core.getItem(dentist.id)?.meta.startTime).toBe("11:15");
+
+    // Also preserves user clearing startTime on unchanged re-import
+    core.updateItem(dentist.id, { startTime: null });
+    const unchangedAfterClear = syncIcsToCore(core, { icsText: ics1, spaceId });
+    expect(unchangedAfterClear.updated).toBe(0);
+    expect(core.getItem(dentist.id)?.meta.startTime).toBeUndefined();
+
+    // Genuine upstream changes to endDate and startTime DO propagate
+    const ics2 = ics1
+      .replace("DTEND;VALUE=DATE:20270109", "DTEND;VALUE=DATE:20270113")
+      .replace("DTSTART:20261229T090000", "DTSTART:20261229T133000")
+      .replace("DTEND:20261229T100000", "DTEND:20261229T143000");
+    const upstreamChanged = syncIcsToCore(core, { icsText: ics2, spaceId });
+    expect(upstreamChanged.updated).toBe(2);
+    expect(core.getItem(trip.id)?.meta.endDate).toBe("2027-01-12");
+    expect(core.getItem(dentist.id)?.meta.startTime).toBe("13:30");
+
+    // Upstream turning multi-day -> single-day clears endDate, and timed -> all-day clears startTime
+    const ics3 = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:coastal-trip@example.com",
+      "DTSTART;VALUE=DATE:20270104",
+      "DTEND;VALUE=DATE:20270105",
+      "SUMMARY:Coastal trip",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:dentist-visit@example.com",
+      "DTSTART;VALUE=DATE:20261229",
+      "SUMMARY:Dentist visit",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const upstreamCleared = syncIcsToCore(core, { icsText: ics3, spaceId });
+    expect(upstreamCleared.updated).toBe(2);
+    expect(core.getItem(trip.id)?.meta.endDate).toBeNull();
+    expect(core.getItem(dentist.id)?.meta.startTime).toBeUndefined();
+  });
+
   it("includes ongoing multi-day events in Today, listItems range queries, and bootstrap without treating them as rollover", () => {
     const ics = [
       "BEGIN:VCALENDAR",
@@ -301,5 +382,118 @@ describe("calendar multi-day .ics events, ongoing spans, and daily capacity (#10
     // Can be cleared back to null
     expect(core.setDailyCapacityMinutes(null)).toBeNull();
     expect(core.getBootstrap().dailyCapacityMinutes).toBeNull();
+  });
+
+  it("shifts and clears meta.endDate automatically on schedule, unschedule, Later, and bulk updates, with clean Undo/Redo", () => {
+    const trip = core.createItem({
+      spaceId,
+      title: "Offsite workshop",
+      scheduledFor: "2026-12-28",
+      meta: { connector: "ics", allDay: true, endDate: "2026-12-30" },
+    });
+
+    // Reschedule earlier without passing meta -> preserves 3-day span (Dec 20..Dec 22)
+    const movedEarlier = core.updateItem(
+      trip.id,
+      { scheduledFor: "2026-12-20" },
+      { batchId: "move-earlier" },
+    );
+    expect(movedEarlier.scheduledFor).toBe("2026-12-20");
+    expect(movedEarlier.meta.endDate).toBe("2026-12-22");
+
+    // Reschedule past the old endDate -> preserves 3-day span (Jan 5..Jan 7)
+    const movedLater = core.updateItem(
+      trip.id,
+      { scheduledFor: "2027-01-05" },
+      { batchId: "move-later" },
+    );
+    expect(movedLater.scheduledFor).toBe("2027-01-05");
+    expect(movedLater.meta.endDate).toBe("2027-01-07");
+
+    // Undo and Redo restore both scheduledFor and meta.endDate cleanly
+    core.undoBatch("move-later");
+    expect(core.getItem(trip.id)).toMatchObject({
+      scheduledFor: "2026-12-20",
+      meta: expect.objectContaining({ endDate: "2026-12-22" }),
+    });
+    core.redoBatch("move-later");
+    expect(core.getItem(trip.id)).toMatchObject({
+      scheduledFor: "2027-01-05",
+      meta: expect.objectContaining({ endDate: "2027-01-07" }),
+    });
+
+    // Unschedule removes meta.endDate so replanning never creates an expanded span
+    const unscheduled = core.updateItem(
+      trip.id,
+      { scheduledFor: null },
+      { batchId: "unschedule-trip" },
+    );
+    expect(unscheduled.scheduledFor).toBeNull();
+    expect(unscheduled.meta.endDate).toBeUndefined();
+
+    const replanned = core.updateItem(
+      trip.id,
+      { scheduledFor: "2026-12-20" },
+      { batchId: "replan-trip" },
+    );
+    expect(replanned.scheduledFor).toBe("2026-12-20");
+    expect(replanned.meta.endDate).toBeUndefined();
+
+    // Undo replan + undo unschedule restores the original 3-day span
+    core.undoBatch("replan-trip");
+    core.undoBatch("unschedule-trip");
+    expect(core.getItem(trip.id)).toMatchObject({
+      scheduledFor: "2027-01-05",
+      meta: expect.objectContaining({ endDate: "2027-01-07" }),
+    });
+
+    // Moving to Later (waitingOn: "date") clears scheduledFor AND removes meta.endDate; Undo restores both
+    const parkedLater = core.updateItem(trip.id, { waitingOn: "date" }, { batchId: "park-later" });
+    expect(parkedLater.scheduledFor).toBeNull();
+    expect(parkedLater.meta.endDate).toBeUndefined();
+    core.undoBatch("park-later");
+    expect(core.getItem(trip.id)).toMatchObject({
+      scheduledFor: "2027-01-05",
+      meta: expect.objectContaining({ endDate: "2027-01-07" }),
+    });
+
+    // Bulk schedule & bulk clear keep multi-day spans intact or cleanly cleared
+    core.bulkUpdateItems({ ids: [trip.id], patch: { scheduledFor: "2027-02-01" } });
+    expect(core.getItem(trip.id)).toMatchObject({
+      scheduledFor: "2027-02-01",
+      meta: expect.objectContaining({ endDate: "2027-02-03" }),
+    });
+    core.bulkUpdateItems({ ids: [trip.id], patch: { scheduledFor: null } });
+    expect(core.getItem(trip.id)?.scheduledFor).toBeNull();
+    expect(core.getItem(trip.id)?.meta.endDate).toBeUndefined();
+
+    // Explicit meta.endDate provided alongside scheduledFor is never double-shifted
+    const explicit = core.updateItem(trip.id, {
+      scheduledFor: "2027-03-10",
+      meta: { connector: "ics", allDay: true, endDate: "2027-03-15" },
+    });
+    expect(explicit.scheduledFor).toBe("2027-03-10");
+    expect(explicit.meta.endDate).toBe("2027-03-15");
+
+    // Pre-existing corrupted rows (unscheduled with stale endDate, or endDate < scheduledFor) drop stale endDate
+    const corruptedUnscheduled = core.createItem({
+      spaceId,
+      title: "Corrupted unscheduled",
+      scheduledFor: null,
+      meta: { endDate: "2026-12-30" },
+    });
+    expect(
+      core.updateItem(corruptedUnscheduled.id, { scheduledFor: "2026-12-20" }).meta.endDate,
+    ).toBeUndefined();
+
+    const corruptedInverted = core.createItem({
+      spaceId,
+      title: "Corrupted inverted",
+      scheduledFor: "2026-12-31",
+      meta: { endDate: "2026-12-30" },
+    });
+    expect(
+      core.updateItem(corruptedInverted.id, { scheduledFor: "2026-12-20" }).meta.endDate,
+    ).toBeUndefined();
   });
 });

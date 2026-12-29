@@ -7,6 +7,8 @@ import {
   encryptAttachmentFileChunkedAtomicAsync,
   encryptBackupFileChunkedAtomicAsync,
   encryptedAttachmentFilename,
+  encryptedAttachmentHeaderByteLength,
+  expectedEncryptedAttachmentSize,
   expectedEncryptedFileSize,
   inspectBackupFileMeta,
   inspectEncryptedHeaderAsync,
@@ -1330,10 +1332,38 @@ async function handleSync(
             emitProgress("files");
             continue;
           }
-          const sizeMatches = encryption
-            ? dstLst.size >= minEncryptedAttachmentSize(file.filename, file.sizeBytes)
-            : dstLst.size === file.sizeBytes;
-          if (sizeMatches) {
+          if (encryption) {
+            const minSize = minEncryptedAttachmentSize(file.filename, file.sizeBytes);
+            const expectedForCurrent = expectedEncryptedAttachmentSize(
+              encryptedAttachmentHeaderByteLength(encryption, chunkBytes),
+              file.filename,
+              file.sizeBytes,
+              chunkBytes,
+            );
+            if (dstLst.size >= expectedForCurrent) {
+              alreadyPresent = true;
+            } else if (dstLst.size >= minSize) {
+              // Narrow band between the cross-version lower bound and this computer's header length:
+              // inspect the header so even a small truncation (e.g. partial GCM tag) is healed while
+              // intact copies written by another B4Work version are still skipped.
+              const inspected = await inspectEncryptedHeaderAsync(dstPath);
+              if (
+                inspected.isEncrypted &&
+                inspected.valid &&
+                inspected.header.kind === "file" &&
+                keyIdsMatch(inspected.header.keyId, encryption.keyId) &&
+                dstLst.size ===
+                  expectedEncryptedAttachmentSize(
+                    inspected.header.headerByteLength,
+                    file.filename,
+                    file.sizeBytes,
+                    inspected.header.chunkSize,
+                  )
+              ) {
+                alreadyPresent = true;
+              }
+            }
+          } else if (dstLst.size === file.sizeBytes) {
             alreadyPresent = true;
           }
         } catch (err) {
@@ -1800,7 +1830,20 @@ async function handleApplyEncryption(
             "Refusing to overwrite symlink or non-file in off-site folder",
           );
         }
-        if (dstLst.size >= minEncryptedAttachmentSize(file.filename, file.sizeBytes)) {
+        const inspected = await inspectEncryptedHeaderAsync(dstPath);
+        if (
+          inspected.isEncrypted &&
+          inspected.valid &&
+          inspected.header.kind === "file" &&
+          keyIdsMatch(inspected.header.keyId, req.encryption.keyId) &&
+          dstLst.size ===
+            expectedEncryptedAttachmentSize(
+              inspected.header.headerByteLength,
+              file.filename,
+              file.sizeBytes,
+              inspected.header.chunkSize,
+            )
+        ) {
           alreadyPresent = true;
         }
       } catch (err) {

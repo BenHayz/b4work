@@ -1,5 +1,10 @@
 import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
-import { formatDateRange, shiftDateKey } from "@b4work/contracts/date";
+import {
+  diffDateKeys,
+  formatDateRange,
+  multiDaySpanOf,
+  shiftDateKey,
+} from "@b4work/contracts/date";
 import {
   type CollisionDetection,
   DndContext,
@@ -130,7 +135,24 @@ export function BigCalendar(props: {
     const dateKey = shiftDateKey(from, by);
     const batchId = isNext ? last.batchId : createClientBatchId();
     followed.current = { key: entry.key, dateKey, batchId, at: now };
-    onMove({ ...entry, dateKey: from }, dateKey, batchId);
+    let movedItem = entry.item;
+    if (from !== entry.dateKey && entry.kind === "planned") {
+      const pendingShift = diffDateKeys(entry.dateKey, from);
+      const span = multiDaySpanOf(entry.item);
+      if (span) {
+        movedItem = {
+          ...entry.item,
+          scheduledFor: shiftDateKey(span.startDate, pendingShift),
+          meta: { ...entry.item.meta, endDate: shiftDateKey(span.endDate, pendingShift) },
+        };
+      } else if (entry.item.scheduledFor) {
+        movedItem = {
+          ...entry.item,
+          scheduledFor: shiftDateKey(entry.item.scheduledFor, pendingShift),
+        };
+      }
+    }
+    onMove({ ...entry, item: movedItem, dateKey: from }, dateKey, batchId);
     if (dateKey < period.from || dateKey > period.to) props.onLeave(dateKey);
   }
 

@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { api } from "../lib/api.ts";
 import { continueListOnEnter } from "../lib/markdownEditing.ts";
 import { mentionedItemQuery } from "../lib/mentions.ts";
 import { isApplePlatform } from "../lib/platform.ts";
@@ -38,7 +39,10 @@ import { isModalOpen } from "../ui/useModal.ts";
 import { CALLOUTS, insertableBlocks, STYLES, templateBlocks } from "./blocks.ts";
 import { EditorFindBar } from "./EditorFindBar.tsx";
 import { registerEditorFind } from "./editorFindRegistry.ts";
+import { registerEditorLink } from "./editorLinkRegistry.ts";
+import { registerEditorHistory } from "./editorUndoRegistry.ts";
 import { LinkDialog } from "./LinkDialog.tsx";
+import { linkAtCursor } from "./links.ts";
 import { type CurrentLine, linkedChecklistItemIds, linkedItemIdOfChecklistNode } from "./lists.ts";
 import { LivePage } from "./livePage.ts";
 import { markMissingPages } from "./missingPages.ts";
@@ -314,50 +318,46 @@ function LiveText(props: ModeProps & { live: LivePage }) {
     queries: linkedIds.map((id) => mentionedItemQuery(id)),
     combine: combineLinked,
   });
-  const checklistStateKey = useEditorState({
+  const linkedPositionsKey = useEditorState({
     editor,
     selector: ({ editor }) => {
       const parts: string[] = [];
       editor.state.doc.descendants((node, pos) => {
         if (node.type.name === "taskItem") {
           const id = linkedItemIdOfChecklistNode(node);
-          if (id) parts.push(`${pos}:${id}:${node.attrs.checked ? 1 : 0}`);
+          if (id) parts.push(`${pos}:${id}`);
         }
         return !node.isTextblock;
       });
       return parts.join("|");
     },
   });
-
-  useEffect(() => {
-    if (!checklistStateKey || linkedItems.size === 0 || editor.isDestroyed) return;
-    const { tr, doc } = editor.state;
-    let synced = false;
-    doc.descendants((node, pos) => {
-      if (node.type.name === "taskItem") {
-        const id = linkedItemIdOfChecklistNode(node);
-        const item = id ? linkedItems.get(id) : undefined;
-        if (item) {
-          const shouldBeChecked = Boolean(item.completedAt);
-          if (Boolean(node.attrs.checked) !== shouldBeChecked) {
-            tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: shouldBeChecked });
-            synced = true;
-          }
-        }
-      }
-      return !node.isTextblock;
-    });
-    if (synced) {
-      editor.view.dispatch(
-        tr.setMeta("addToHistory", false).setMeta("preventUpdate", true).setMeta("itemSync", true),
-      );
-    }
-  }, [editor, linkedItems, checklistStateKey]);
-
   const linkedItemsRef = useRef(linkedItems);
   linkedItemsRef.current = linkedItems;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const onToggleItemRef = useRef(props.onToggleItem);
+  onToggleItemRef.current = props.onToggleItem;
   const valueRef = useRef(value);
   valueRef.current = value;
+
+  const pendingLinkedTogglesRef = useRef(new Map<string, boolean>());
+  const inFlightLinkedFetchesRef = useRef(new Set<string>());
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!linkedPositionsKey || linkedItems.size === 0 || editor.isDestroyed) return;
+    live.syncLinkedCheckboxes(linkedItems, {
+      persist: !readOnly,
+      skipIds: pendingLinkedTogglesRef.current,
+    });
+  }, [live, editor, linkedItems, linkedPositionsKey, readOnly]);
 
   useLayoutEffect(() => {
     editor.storage.host.current = {
@@ -382,16 +382,57 @@ function LiveText(props: ModeProps & { live: LivePage }) {
       },
       onOpenItem: props.onOpenItem,
       onToggleLinkedItem: (mentionId, checked) => {
+        const applyToggle = (item: Item, targetChecked: boolean) => {
+          if (Boolean(item.completedAt) === targetChecked) return;
+          if (onToggleItemRef.current) {
+            onToggleItemRef.current(item);
+          } else {
+            updateItem.mutate({
+              id: item.id,
+              patch: { completedAt: targetChecked ? new Date().toISOString() : null },
+            });
+          }
+        };
+
         const item = linkedItemsRef.current.get(mentionId);
-        if (!item || Boolean(item.completedAt) === checked) return;
-        if (props.onToggleItem) {
-          props.onToggleItem(item);
-        } else {
-          updateItem.mutate({
-            id: item.id,
-            patch: { completedAt: checked ? new Date().toISOString() : null },
-          });
+        if (item === null) return;
+        if (item) {
+          pendingLinkedTogglesRef.current.delete(mentionId);
+          applyToggle(item, checked);
+          return;
         }
+
+        // Linked item is still loading: remember the latest requested state and fetch right away
+        // instead of silently dropping the user's checkbox toggle.
+        pendingLinkedTogglesRef.current.set(mentionId, checked);
+        if (inFlightLinkedFetchesRef.current.has(mentionId)) return;
+        inFlightLinkedFetchesRef.current.add(mentionId);
+        const fetchMentioned = () =>
+          queryClient
+            .fetchQuery(mentionedItemQuery(mentionId))
+            .then(({ items }) => items[0] ?? null)
+            .catch(() => null);
+        const load =
+          mentionId.length > 8
+            ? api
+                .getItem(mentionId)
+                .then(({ item: loaded }) => loaded)
+                .catch(fetchMentioned)
+            : fetchMentioned();
+        void load.then((loaded) => {
+          inFlightLinkedFetchesRef.current.delete(mentionId);
+          const desired = pendingLinkedTogglesRef.current.get(mentionId);
+          pendingLinkedTogglesRef.current.delete(mentionId);
+          if (!isMountedRef.current || desired === undefined) return;
+          if (loaded) {
+            applyToggle(loaded, desired);
+          } else if (linkedItemsRef.current.size > 0) {
+            live.syncLinkedCheckboxes(linkedItemsRef.current, {
+              persist: !readOnlyRef.current,
+              skipIds: pendingLinkedTogglesRef.current,
+            });
+          }
+        });
       },
       onSave: props.onSave
         ? () => {
@@ -409,7 +450,14 @@ function LiveText(props: ModeProps & { live: LivePage }) {
   useLayoutEffect(() => {
     if (editor.isEditable === readOnly) editor.setEditable(!readOnly, false);
   }, [editor, readOnly]);
-  useLayoutEffect(() => live.show(value), [live, value]);
+  useLayoutEffect(() => {
+    if (live.show(value) && linkedItemsRef.current.size > 0) {
+      live.syncLinkedCheckboxes(linkedItemsRef.current, {
+        persist: !readOnlyRef.current,
+        skipIds: pendingLinkedTogglesRef.current,
+      });
+    }
+  }, [live, value]);
   useEffect(() => markMissingPages(editor, props.missingPages ?? []), [editor, props.missingPages]);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onFindConsumedRef = useRef(props.onFindConsumed);
@@ -518,7 +566,7 @@ function LiveText(props: ModeProps & { live: LivePage }) {
     equalityFn: (a, b) => a?.activeMatch === b?.activeMatch && a?.totalMatches === b?.totalMatches,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (findState.isOpen) {
       live.clearFind();
       setEditorSearch(editor, {
@@ -538,11 +586,14 @@ function LiveText(props: ModeProps & { live: LivePage }) {
   }, [editor, findState]);
 
   const closeFindToEditor = useCallback(() => {
+    const shouldRestoreFocus = Boolean(
+      document.activeElement instanceof Node && frameRef.current?.contains(document.activeElement),
+    );
     const search = getEditorSearchState(editor.state);
     const active = search.matches[search.currentIndex];
     findState.close();
     clearEditorSearch(editor);
-    if (!editor.isDestroyed) {
+    if (!editor.isDestroyed && shouldRestoreFocus) {
       if (active) {
         const { doc, tr } = editor.view.state;
         const max = doc.content.size;
@@ -556,6 +607,8 @@ function LiveText(props: ModeProps & { live: LivePage }) {
 
   const findOpenRef = useRef(findState.isOpen);
   findOpenRef.current = findState.isOpen;
+  const setFindStatusRef = useRef(findState.setStatusMessage);
+  setFindStatusRef.current = findState.setStatusMessage;
   const openFindRef = useRef(openFindFromEditor);
   openFindRef.current = openFindFromEditor;
 
@@ -569,6 +622,52 @@ function LiveText(props: ModeProps & { live: LivePage }) {
         return true;
       },
       isOpen: () => findOpenRef.current,
+    });
+  }, [editor]);
+
+  useEffect(() => {
+    return registerEditorHistory({
+      getContainer: () => frameRef.current,
+      run: (direction) => {
+        const container = frameRef.current;
+        const active = document.activeElement;
+        if (!container || !(active instanceof Node) || !container.contains(active)) {
+          return "unmatched";
+        }
+        if (isModalOpen()) return "unmatched";
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+          return "native";
+        }
+        const inEditorCanvas =
+          editor.isFocused ||
+          (active instanceof Element && active.closest(".ProseMirror") !== null);
+        const inFindBarControls =
+          active instanceof Element && active.closest('[data-find-bar="editor"]') !== null;
+        if (!inEditorCanvas && !inFindBarControls) return "unmatched";
+        if (editor.isDestroyed || readOnlyRef.current) return "handled";
+        if (direction === "undo") editor.commands.undo();
+        else editor.commands.redo();
+        if (findOpenRef.current) setFindStatusRef.current(null);
+        return "handled";
+      },
+    });
+  }, [editor]);
+
+  useEffect(() => {
+    return registerEditorLink({
+      getContainer: () => frameRef.current,
+      tryOpenLink: () => {
+        if (editor.isDestroyed || !editor.isEditable || readOnlyRef.current || isModalOpen()) {
+          return false;
+        }
+        const active = document.activeElement;
+        if (!(active instanceof Element) || active.closest(".ProseMirror") === null) {
+          return false;
+        }
+        if (editor.state.selection.empty && !linkAtCursor(editor)) return false;
+        setDialog("link");
+        return true;
+      },
     });
   }, [editor]);
 
@@ -847,10 +946,13 @@ function MarkdownText(props: ModeProps) {
   }, [findState]);
 
   const closeFindToTextarea = useCallback(() => {
+    const shouldRestoreFocus = Boolean(
+      document.activeElement instanceof Node && frameRef.current?.contains(document.activeElement),
+    );
     const active = activeIndex >= 0 ? matches[activeIndex] : undefined;
     findState.close();
     const text = textRef.current;
-    if (!text) return;
+    if (!text || !shouldRestoreFocus) return;
     if (active) {
       text.setSelectionRange(active.from, active.to);
     }
@@ -927,6 +1029,12 @@ function MarkdownText(props: ModeProps) {
   openFindRef.current = openFindFromTextarea;
   const stepMatchesRef = useRef(stepMatches);
   stepMatchesRef.current = stepMatches;
+  const undoMarkdownReplaceRef = useRef(undoMarkdownReplace);
+  undoMarkdownReplaceRef.current = undoMarkdownReplace;
+  const redoMarkdownReplaceRef = useRef(redoMarkdownReplace);
+  redoMarkdownReplaceRef.current = redoMarkdownReplace;
+  const readOnlyRef = useRef(Boolean(props.readOnly));
+  readOnlyRef.current = Boolean(props.readOnly);
 
   useEffect(() => {
     return registerEditorFind({
@@ -938,6 +1046,39 @@ function MarkdownText(props: ModeProps) {
         return true;
       },
       isOpen: () => findOpenRef.current,
+    });
+  }, []);
+
+  useEffect(() => {
+    return registerEditorHistory({
+      getContainer: () => frameRef.current,
+      run: (direction) => {
+        const container = frameRef.current;
+        const active = document.activeElement;
+        if (!container || !(active instanceof Node) || !container.contains(active)) {
+          return "unmatched";
+        }
+        if (isModalOpen()) return "unmatched";
+        if (active === textRef.current) {
+          if (readOnlyRef.current) return "handled";
+          const applied =
+            direction === "undo"
+              ? undoMarkdownReplaceRef.current()
+              : redoMarkdownReplaceRef.current();
+          return applied ? "handled" : "native";
+        }
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+          return "native";
+        }
+        if (active instanceof Element && active.closest('[data-find-bar="editor"]') !== null) {
+          if (!readOnlyRef.current) {
+            if (direction === "undo") void undoMarkdownReplaceRef.current();
+            else void redoMarkdownReplaceRef.current();
+          }
+          return "handled";
+        }
+        return "unmatched";
+      },
     });
   }, []);
 
@@ -1085,6 +1226,7 @@ function MarkdownText(props: ModeProps) {
       <AutoGrowTextarea
         ref={textRef}
         aria-label={`${props.label}, as Markdown`}
+        {...linkSuggestions.ariaProps}
         value={value}
         readOnly={props.readOnly}
         placeholder={props.placeholder}
@@ -1179,6 +1321,7 @@ function EditorFrame(props: {
     // biome-ignore lint/a11y/noStaticElementInteractions: catches editor shortcuts (⌘F, ⌘G, Esc) bubbling from the text area and toolbar
     <div
       ref={props.frameRef}
+      data-editor-frame
       onKeyDown={props.onKeyDown}
       className="rounded-lg border border-border-subtle bg-surface-elevated focus-within:border-border-strong"
     >

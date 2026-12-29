@@ -503,6 +503,7 @@ describe("Items that repeat", () => {
       parentId: parent.id,
       title: "Greenhouse",
       description: "- [x] Check thermostat\n- [X] Mist seedlings",
+      scheduledFor: "2026-12-26",
       dueAt: "2026-12-26T23:59:59.000Z",
       daySlot: "morning",
     });
@@ -1068,7 +1069,7 @@ describe("Items that repeat", () => {
     const nextDog = completeOn(core.getItem(restoreBatch.id) as Item, "2026-12-22");
     expect(nextDog.scheduledFor).toBe("2026-12-23");
 
-    // 5. Completing + archiving in one patch spawns the next occurrence and does NOT report endedRepeat
+    // 5. Completing + archiving in one patch does NOT spawn a next occurrence and reports endedRepeat
     const combo = core.createItem({
       spaceId: work.space.id,
       title: "Take vitamins",
@@ -1081,28 +1082,209 @@ describe("Items that repeat", () => {
       { completedAt: core.nowIso(), archivedAt: core.nowIso() },
       { itemEffects: comboEffects },
     );
-    expect(comboEffects.endedRepeat).toBe(false);
-    expect(comboEffects.endedRepeatCount).toBe(0);
+    expect(comboEffects.endedRepeat).toBe(true);
+    expect(comboEffects.endedRepeatCount).toBe(1);
     expect(
       core
         .listItems({ spaceId: work.space.id, includeCompleted: false })
         .filter((i) => i.title === "Take vitamins"),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
 
-    // 6. Cascading repeating subtasks are counted once without double-counting in bulkUpdateItems
+    // 6. Legacy cascading repeating subtasks are counted once without double-counting in bulkUpdateItems
     const parent = core.createItem({ spaceId: work.space.id, title: "House chores" });
     const repSub = core.createItem({
       spaceId: work.space.id,
       parentId: parent.id,
       title: "Clean filter",
       scheduledFor: "2026-12-22",
-      repeatRule: weekly,
     });
+    core.conn.db
+      .prepare("UPDATE items SET repeat_rule_json = ? WHERE id = ?")
+      .run(JSON.stringify(weekly), repSub.id);
     const bulkRes = core.bulkUpdateItems({
       ids: [parent.id, repSub.id],
       patch: { archivedAt: core.nowIso() },
     });
     expect(bulkRes.endedRepeatCount).toBe(1);
+  });
+
+  it("never resurrects repeat series when completing archived/canceled items or sending hybrid canceled+completedAt patches", () => {
+    const work = core.createSpace({ name: "Work", template: "project" });
+    const done = work.statuses.find((s) => s.group === "done");
+    const canceled = work.statuses.find((s) => s.group === "canceled");
+    if (!done || !canceled) throw new Error("Missing statuses");
+    const weekly: RepeatRule = { frequency: "weekly", interval: 1, from: "scheduled" };
+
+    // 1. Hybrid { statusId: canceled, completedAt: now } never persists completedAt and spawns nothing
+    const hybrid = core.createItem({
+      spaceId: work.space.id,
+      title: "Hybrid cancel repeat",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    const updatedHybrid = core.updateItem(hybrid.id, {
+      statusId: canceled.id,
+      completedAt: core.nowIso(),
+    });
+    expect(updatedHybrid.statusId).toBe(canceled.id);
+    expect(updatedHybrid.completedAt).toBeNull();
+    expect(
+      core
+        .listItems({ spaceId: work.space.id, includeCompleted: false })
+        .filter((i) => i.title === "Hybrid cancel repeat"),
+    ).toHaveLength(0);
+
+    // Also holds in a Space with a canceled status and NO done status
+    const noDoneSpace = core.createSpace({ name: "NoDone", template: "blank" });
+    const blankDone = noDoneSpace.statuses.find((s) => s.group === "done");
+    const blankTodo = noDoneSpace.statuses.find((s) => s.group === "todo");
+    if (!blankDone || !blankTodo) throw new Error("Missing blank statuses");
+    core.deleteStatus(blankDone.id, blankTodo.id);
+    const noDoneCanceled = core.createStatus({
+      spaceId: noDoneSpace.space.id,
+      name: "Dropped",
+      group: "canceled",
+    });
+    const noDoneItem = core.createItem({
+      spaceId: noDoneSpace.space.id,
+      title: "No done space item",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    const noDoneUpdated = core.updateItem(noDoneItem.id, {
+      statusId: noDoneCanceled.id,
+      completedAt: core.nowIso(),
+    });
+    expect(noDoneUpdated.statusId).toBe(noDoneCanceled.id);
+    expect(noDoneUpdated.completedAt).toBeNull();
+
+    // 2. Completing a canceled repeating item (like clicking CompleteButton / toggleDone) never resurrects the series
+    const canceledRep = core.createItem({
+      spaceId: work.space.id,
+      title: "Canceled weekly check",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    core.updateItem(canceledRep.id, { statusId: canceled.id });
+    const completedFromCanceled = core.updateItem(canceledRep.id, { completedAt: core.nowIso() });
+    expect(completedFromCanceled.statusId).toBe(done.id);
+    expect(completedFromCanceled.completedAt).not.toBeNull();
+    expect(
+      core
+        .listItems({ spaceId: work.space.id, includeCompleted: false })
+        .filter((i) => i.title === "Canceled weekly check"),
+    ).toHaveLength(0);
+
+    // 3. Completing an archived repeating item (staying archived OR unarchiving in the same patch) never spawns a successor
+    const archivedRep = core.createItem({
+      spaceId: work.space.id,
+      title: "Archived weekly check",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    core.updateItem(archivedRep.id, { archivedAt: core.nowIso() });
+    core.updateItem(archivedRep.id, { completedAt: core.nowIso() });
+    expect(
+      core
+        .listItems({ spaceId: work.space.id, includeCompleted: false })
+        .filter((i) => i.title === "Archived weekly check"),
+    ).toHaveLength(0);
+
+    const archivedUnarchiveComplete = core.createItem({
+      spaceId: work.space.id,
+      title: "Unarchive complete repeat",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    core.updateItem(archivedUnarchiveComplete.id, { archivedAt: core.nowIso() });
+    core.updateItem(archivedUnarchiveComplete.id, {
+      archivedAt: null,
+      statusId: done.id,
+    });
+    expect(
+      core
+        .listItems({ spaceId: work.space.id, includeCompleted: false })
+        .filter((i) => i.title === "Unarchive complete repeat"),
+    ).toHaveLength(0);
+  });
+
+  it("rejects repeatRule on subtasks and reparenting repeating items, and omits canceled subtasks on recurring spawn", () => {
+    const work = core.createSpace({ name: "Operations", template: "project" });
+    const done = work.statuses.find((s) => s.group === "done");
+    const canceled = work.statuses.find((s) => s.group === "canceled");
+    if (!done || !canceled) throw new Error("Missing statuses");
+    const weekly: RepeatRule = { frequency: "weekly", interval: 1, from: "scheduled" };
+
+    const parent = core.createItem({
+      spaceId: work.space.id,
+      title: "Weekly release",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+
+    // Rejects creating a subtask with a repeatRule
+    expect(() =>
+      core.createItem({
+        spaceId: work.space.id,
+        parentId: parent.id,
+        title: "Repeating subtask",
+        scheduledFor: "2026-12-22",
+        repeatRule: weekly,
+      }),
+    ).toThrow(/subtasks can't repeat/i);
+
+    // Rejects adding a repeatRule to an existing subtask
+    const normalSub = core.createItem({
+      spaceId: work.space.id,
+      parentId: parent.id,
+      title: "Run smoke tests",
+    });
+    expect(() => core.updateItem(normalSub.id, { repeatRule: weekly })).toThrow(
+      /subtasks can't repeat/i,
+    );
+
+    // Rejects reparenting an existing repeating item without clearing repeatRule: null
+    const standaloneRepeat = core.createItem({
+      spaceId: work.space.id,
+      title: "Standalone repeating item",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    expect(() => core.updateItem(standaloneRepeat.id, { parentId: parent.id })).toThrow(
+      /subtasks can't repeat/i,
+    );
+    // Clearing repeatRule: null in the same patch succeeds cleanly
+    const reparented = core.updateItem(standaloneRepeat.id, {
+      parentId: parent.id,
+      repeatRule: null,
+    });
+    expect(reparented.parentId).toBe(parent.id);
+    expect(reparented.repeatRule).toBeNull();
+
+    // Canceled subtasks (and their children) are excluded when the repeating parent spawns its next round
+    const doneSub = core.createItem({
+      spaceId: work.space.id,
+      parentId: parent.id,
+      title: "Check changelog",
+      statusId: done.id,
+    });
+    const canceledSub = core.createItem({
+      spaceId: work.space.id,
+      parentId: parent.id,
+      title: "Dropped subtask",
+      statusId: canceled.id,
+    });
+    core.createItem({
+      spaceId: work.space.id,
+      parentId: canceledSub.id,
+      title: "Nested under dropped",
+    });
+
+    const next = completeOn(parent, "2026-12-22");
+    const spawnedTitles = core.listSubtasks(next.id).map((s) => s.title);
+    expect(spawnedTitles).toEqual([normalSub.title, standaloneRepeat.title, doneSub.title]);
+    expect(spawnedTitles).not.toContain("Dropped subtask");
+    expect(spawnedTitles).not.toContain("Nested under dropped");
   });
 
   it("refuses skipRecurringOccurrence on canceled, archived, and completed items (#32)", () => {

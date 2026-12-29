@@ -16,6 +16,8 @@ import {
   isFocusSessionActive,
   isPausedFocusExpired,
   MAX_FOCUS_MINUTES,
+  OPEN_ENDED_CHECKIN_MINUTES,
+  OPEN_ENDED_CHECKIN_MS,
   PAUSED_AUTO_END_HOURS,
   planFocusExtension,
 } from "@b4work/contracts/focus";
@@ -88,6 +90,118 @@ export function getActiveFocusSession(ctx: CoreContext): FocusSession | null {
     )
     .get() as unknown as FocusSessionRow | undefined;
   return row ? mapFocusSessionRow(row) : null;
+}
+
+interface ActiveSpaceFocusRow extends FocusSessionRow {
+  linked_item_space_id: string | null;
+}
+
+/** Finds any active (running or paused) focus sessions linked to one of the given items. */
+export function findActiveFocusSessionsForItems(
+  ctx: CoreContext,
+  itemIds: readonly string[],
+): FocusSession[] {
+  if (itemIds.length === 0) return [];
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM focus_sessions
+       WHERE status IN ('running', 'paused')
+         AND deleted_at IS NULL
+         AND item_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(JSON.stringify(itemIds)) as unknown as FocusSessionRow[];
+  return rows.map(mapFocusSessionRow);
+}
+
+/**
+ * Unlinks any active (running or paused) focus session referencing one of the given items,
+ * keeping its tracked time and Space intact while recording a reversible `focus.updated` event.
+ */
+export function unlinkActiveFocusSessionsForItems(
+  ctx: CoreContext,
+  itemIds: readonly string[],
+  options: MutationOptions = {},
+  preloaded?: readonly FocusSession[],
+): FocusSession[] {
+  const active = preloaded ?? findActiveFocusSessionsForItems(ctx, itemIds);
+  const unlinked: FocusSession[] = [];
+  for (const session of active) {
+    if (session.itemId === null) continue;
+    const patchBefore: Record<string, unknown> = { itemId: session.itemId };
+    const patchAfter: Record<string, unknown> = { itemId: null };
+    const updated = applyFocusSessionFieldMap(ctx, session, patchAfter);
+    ctx.recordEvent({
+      options,
+      action: "focus.updated",
+      entityType: "focus_session",
+      entityId: session.id,
+      summary: `Unlinked active focus timer "${session.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+    unlinked.push(updated);
+  }
+  return unlinked;
+}
+
+/** Finds any active (running or paused) focus sessions linked directly or via an item to a Space. */
+export function findActiveFocusSessionsForSpace(
+  ctx: CoreContext,
+  spaceId: string,
+): Array<{ session: FocusSession; linkedItemSpaceId: string | null }> {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT f.*, i.space_id AS linked_item_space_id
+       FROM focus_sessions f
+       LEFT JOIN items i ON i.id = f.item_id
+       WHERE f.status IN ('running', 'paused')
+         AND f.deleted_at IS NULL
+         AND (f.space_id = ? OR i.space_id = ?)`,
+    )
+    .all(spaceId, spaceId) as unknown as ActiveSpaceFocusRow[];
+  return rows.map((row) => ({
+    session: mapFocusSessionRow(row),
+    linkedItemSpaceId: row.linked_item_space_id,
+  }));
+}
+
+/**
+ * Unlinks any active (running or paused) focus session referencing a trashed or archived Space
+ * (directly or via one of its items), keeping tracked time intact with a reversible `focus.updated` event.
+ */
+export function unlinkActiveFocusSessionsForSpace(
+  ctx: CoreContext,
+  spaceId: string,
+  options: MutationOptions = {},
+  preloaded?: ReadonlyArray<{ session: FocusSession; linkedItemSpaceId: string | null }>,
+): FocusSession[] {
+  const matches = preloaded ?? findActiveFocusSessionsForSpace(ctx, spaceId);
+  const unlinked: FocusSession[] = [];
+  for (const { session, linkedItemSpaceId } of matches) {
+    const patchBefore: Record<string, unknown> = {};
+    const patchAfter: Record<string, unknown> = {};
+    if (session.itemId !== null && linkedItemSpaceId === spaceId) {
+      patchBefore.itemId = session.itemId;
+      patchAfter.itemId = null;
+    }
+    if (session.spaceId === spaceId) {
+      patchBefore.spaceId = session.spaceId;
+      patchAfter.spaceId = null;
+    }
+    if (Object.keys(patchAfter).length === 0) continue;
+    const updated = applyFocusSessionFieldMap(ctx, session, patchAfter);
+    ctx.recordEvent({
+      options,
+      action: "focus.updated",
+      entityType: "focus_session",
+      entityId: session.id,
+      summary: `Unlinked active focus timer "${session.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+    unlinked.push(updated);
+  }
+  return unlinked;
 }
 
 /**
@@ -423,7 +537,10 @@ export function pauseFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can pause focus sessions");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
@@ -476,7 +593,10 @@ export function resumeFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can resume focus sessions");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
@@ -535,12 +655,21 @@ export function checkInFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can confirm a focus check-in");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
     }
-    if (!isFocusSessionActive(existing)) {
+    if (existing.status === "paused") {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Resume the focus timer before confirming you're still focusing.",
+      );
+    }
+    if (existing.status !== "running") {
       throw new B4WorkError(
         "CONFLICT",
         existing.status === "completed"
@@ -551,8 +680,18 @@ export function checkInFocusSession(
     if (existing.plannedMinutes !== null) {
       throw new B4WorkError("VALIDATION", "Only an open-ended focus timer asks for a check-in.");
     }
+    if (existing.checkedInAt !== null) {
+      return existing;
+    }
 
     const now = ctx.nowIso();
+    if (computeFocusState(existing, Date.parse(now)).elapsedMs < OPEN_ENDED_CHECKIN_MS) {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Check-in is only available after ${OPEN_ENDED_CHECKIN_MINUTES / 60} hours of active focus.`,
+      );
+    }
+
     const patchBefore: Record<string, unknown> = {
       checkedInAt: existing.checkedInAt,
     };
@@ -583,7 +722,10 @@ export function completeFocusSession(
 ): FocusSession {
   ctx.assertModuleEnabled("today");
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, input.id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
@@ -606,7 +748,16 @@ export function completeFocusSession(
       actualMinutes = computeFocusState(existing, Date.parse(now)).defaultSaveMinutes;
     }
 
-    const endedAt = existing.status === "paused" && existing.pausedAt ? existing.pausedAt : now;
+    const baseEndedAt = existing.status === "paused" && existing.pausedAt ? existing.pausedAt : now;
+    const startMs = Date.parse(existing.startedAt);
+    const baseEndMs = Date.parse(baseEndedAt);
+    const minEndMs = Number.isNaN(startMs)
+      ? Number.NaN
+      : startMs + actualMinutes * 60_000 + Math.max(0, existing.pausedMs);
+    const endedAt =
+      !Number.isNaN(minEndMs) && (Number.isNaN(baseEndMs) || baseEndMs < minEndMs)
+        ? new Date(minEndMs).toISOString()
+        : baseEndedAt;
     const nextNote = input.note !== undefined ? input.note.trim() : existing.note;
     const patchBefore: Record<string, unknown> = {
       status: existing.status,
@@ -646,7 +797,10 @@ export function cancelFocusSession(
 ): FocusSession {
   ctx.assertModuleEnabled("today");
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
@@ -700,7 +854,10 @@ export function extendFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can extend focus sessions");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, input.id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);

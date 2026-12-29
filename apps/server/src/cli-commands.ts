@@ -105,7 +105,7 @@ import {
   listBackups,
   listPartialBackupFiles,
   parseBackupOffsiteConfig,
-  prepareIsolatedSqliteInspection,
+  prepareLiveSqliteInspection,
   readBackupStatus,
   verifyFts5Tables,
   verifySqliteBackup,
@@ -2293,29 +2293,33 @@ export function inspectWorkspaceHealth(
       remediation: "Run `b4work start`, which creates it",
     });
   } else {
-    // Inspect an isolated temp copy (or zero-block CoW clone for >200 MiB DBs, safely copying any
-    // regular bounded -wal / -shm sidecars) so `doctor` NEVER checkpoints a leftover WAL or mutates
-    // a single byte of the live database files on disk. Retry up to 3 times if a live writer
-    // checkpoints mid-copy (torn snapshot guard).
+    // Snapshot live databases into an isolated temp directory via SQLite `VACUUM INTO` (with
+    // `PRAGMA busy_timeout = 5000`, NEVER copying `-shm` and NEVER mutating the live DB or WAL),
+    // falling back to raw DB + `-wal` copy only on genuine corruption or read-only WAL recovery
+    // (or zero-block CoW clone / read-only mode for >200 MiB databases).
     const inspectCopyOnce = (): {
       checks: DoctorCheck[];
       offsiteConfig: BackupOffsiteConfig | null;
       filesHealth: FilesHealthReport | null;
+      usedCowClone: boolean;
     } => {
       const copyChecks: DoctorCheck[] = [];
       let readOffsiteConfig: BackupOffsiteConfig | null = null;
       let readFilesHealth: FilesHealthReport | null = null;
+      let usedCowClone = false;
       let db: DatabaseSync | null = null;
-      let inspection: ReturnType<typeof prepareIsolatedSqliteInspection> | null = null;
+      let inspection: ReturnType<typeof prepareLiveSqliteInspection> | null = null;
       try {
-        inspection = prepareIsolatedSqliteInspection(absDb, {
+        inspection = prepareLiveSqliteInspection(absDb, {
           tempPrefix: "b4work-doctor-",
-          includeSidecars: true,
           copyThresholdBytes: options.copyThresholdBytes,
           allowCowClone: options.allowCowClone,
           maxWalBytes: options.maxWalBytes,
           maxShmBytes: options.maxShmBytes,
+          checkSourceIntegrity: true,
+          fallbackToRawCopyOnCorrupt: true,
         });
+        usedCowClone = inspection.usedCowClone;
 
         db = inspection.readOnly
           ? new DatabaseSync(inspection.targetPath, { readOnly: true })
@@ -2323,24 +2327,35 @@ export function inspectWorkspaceHealth(
         db.exec("PRAGMA busy_timeout = 5000;");
 
         // 1. SQLite structural B-tree integrity check
-        const intRows = db.prepare("PRAGMA integrity_check;").all() as Array<{
-          integrity_check: string;
-        }>;
-        if (intRows.length === 1 && intRows[0]?.integrity_check === "ok") {
-          copyChecks.push({
-            id: "sqlite_integrity",
-            label: "Data file",
-            status: "ok",
-            detail: "The data file is whole",
-          });
-        } else {
+        if (inspection.sourceIntegrityErrors && inspection.sourceIntegrityErrors.length > 0) {
           copyChecks.push({
             id: "sqlite_integrity",
             label: "Data file",
             status: "fail",
-            detail: intRows.map((r) => r.integrity_check).join("; ") || "The data file is damaged",
+            detail: inspection.sourceIntegrityErrors.join("; ") || "The data file is damaged",
             remediation: "Go back to a backup in backups/ with `b4work backup restore <file>`",
           });
+        } else {
+          const intRows = db.prepare("PRAGMA integrity_check;").all() as Array<{
+            integrity_check: string;
+          }>;
+          if (intRows.length === 1 && intRows[0]?.integrity_check === "ok") {
+            copyChecks.push({
+              id: "sqlite_integrity",
+              label: "Data file",
+              status: "ok",
+              detail: "The data file is whole",
+            });
+          } else {
+            copyChecks.push({
+              id: "sqlite_integrity",
+              label: "Data file",
+              status: "fail",
+              detail:
+                intRows.map((r) => r.integrity_check).join("; ") || "The data file is damaged",
+              remediation: "Go back to a backup in backups/ with `b4work backup restore <file>`",
+            });
+          }
         }
 
         // 2. Foreign key check
@@ -2435,16 +2450,20 @@ export function inspectWorkspaceHealth(
         checks: copyChecks,
         offsiteConfig: readOffsiteConfig,
         filesHealth: readFilesHealth,
+        usedCowClone,
       };
     };
 
     let inspected = inspectCopyOnce();
+    // Normal <=200 MiB databases already use SQLite `VACUUM INTO` (consistent MVCC snapshot).
+    // Only retry if a >200 MiB CoW clone raced with a concurrent live WAL checkpoint.
     if (
+      inspected.usedCowClone &&
       existsSync(`${absDb}-wal`) &&
       inspected.checks.some((c) => c.status === "fail" && c.id === "sqlite_integrity")
     ) {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      for (const delayMs of [50, 100]) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
         inspected = inspectCopyOnce();
         if (!inspected.checks.some((c) => c.status === "fail" && c.id === "sqlite_integrity")) {
           break;
@@ -3240,7 +3259,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     res: {
       proposal: Proposal;
       result?: unknown;
-      batchId: string;
+      batchId: string | null;
       endedRepeat?: boolean;
       endedRepeatCount?: number;
     },
@@ -3447,7 +3466,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
         const res = await httpJson<{
           proposal: Proposal;
           result?: unknown;
-          batchId: string;
+          batchId: string | null;
           endedRepeat?: boolean;
           endedRepeatCount?: number;
         }>(conn, `/api/proposals/${encodeURIComponent(target.id)}/approve`, {

@@ -214,7 +214,11 @@ export function BulkChangeList(props: {
             (displayEvents.length === 0 && batch.eventCount === 1);
           const singleEvent =
             isSingleChange && displayEvents.length === 1 ? displayEvents[0] : undefined;
-          const changeCount = displayEvents.length > 0 ? displayEvents.length : batch.eventCount;
+          const changeCount = batch.eventsTruncated
+            ? batch.eventCount
+            : displayEvents.length > 0
+              ? displayEvents.length
+              : batch.eventCount;
           const isNew = Boolean(newSince && batch.lastCreatedAt > newSince);
 
           const undoButtonLabel =
@@ -484,7 +488,7 @@ export function BulkChangeList(props: {
                         })}
                       </ul>
                       {displayEvents.length > MAX_LISTED && (
-                        <div className="mt-2">
+                        <div className="mt-2 flex flex-wrap items-center gap-3">
                           <button
                             type="button"
                             onClick={() =>
@@ -495,8 +499,17 @@ export function BulkChangeList(props: {
                             }
                             className={QUIET_BUTTON}
                           >
-                            {showAll ? "Show fewer" : `Show all ${displayEvents.length} changes`}
+                            {showAll
+                              ? "Show fewer"
+                              : batch.eventsTruncated
+                                ? `Show first ${displayEvents.length} of ${batch.eventCount} changes`
+                                : `Show all ${displayEvents.length} changes`}
                           </button>
+                          {showAll && batch.eventsTruncated && (
+                            <span className="text-xs text-ink-muted">
+                              Open in History to see all {batch.eventCount} changes.
+                            </span>
+                          )}
                         </div>
                       )}
                     </>

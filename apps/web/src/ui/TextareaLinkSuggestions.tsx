@@ -1,7 +1,16 @@
 import { formatItemMention } from "@b4work/contracts/itemMentions";
 import { findActiveWikiTrigger } from "@b4work/contracts/wikiLinks";
 import { CheckCircle2, Circle, FilePlus2, FileText, Hash } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, type RefObject, useId, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type LinkSuggestion,
   type LinkSuggestionConfig,
@@ -11,6 +20,12 @@ import { Bidi } from "./BidiText.tsx";
 
 export interface TextareaLinkSuggestionState {
   isOpen: boolean;
+  /** ARIA attributes to spread onto the `<textarea>` so assistive tech tracks the active option. */
+  ariaProps: {
+    "aria-expanded"?: boolean;
+    "aria-controls"?: string;
+    "aria-activedescendant"?: string;
+  };
   /** Call from the textarea's `onKeyDown` before form submit / Escape handling. Returns true if consumed. */
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   /** Call on textarea `onChange`, `onSelect`, `onClick`, `onKeyUp` to keep trigger synced to the caret. */
@@ -53,6 +68,14 @@ export function useTextareaLinkSuggestions(options: {
     visibleTrigger && picked.query === visibleTrigger.query
       ? Math.min(picked.index, Math.max(0, suggestions.length - 1))
       : 0;
+  const activeOptionId = isOpen && suggestions.length > 0 ? `${listId}-${index}` : undefined;
+  const ariaProps: TextareaLinkSuggestionState["ariaProps"] = active
+    ? {
+        "aria-expanded": isOpen,
+        "aria-controls": isOpen ? listId : undefined,
+        "aria-activedescendant": activeOptionId,
+      }
+    : {};
 
   function applySuggestion(suggestion: LinkSuggestion) {
     if (!visibleTrigger || caret === null) return;
@@ -126,6 +149,7 @@ export function useTextareaLinkSuggestions(options: {
   const popover = isOpen ? (
     <TextareaSuggestionsList
       id={listId}
+      anchorRef={boxRef}
       label={
         config.canLinkPages && config.canLinkItems
           ? "Pages and items"
@@ -146,6 +170,7 @@ export function useTextareaLinkSuggestions(options: {
 
   return {
     isOpen,
+    ariaProps,
     onKeyDown,
     syncCaret,
     onBlur: () => setCaret(null),
@@ -155,6 +180,7 @@ export function useTextareaLinkSuggestions(options: {
 
 function TextareaSuggestionsList(props: {
   id: string;
+  anchorRef: RefObject<HTMLTextAreaElement | null>;
   label: string;
   suggestions: readonly LinkSuggestion[];
   showKinds: boolean;
@@ -163,14 +189,63 @@ function TextareaSuggestionsList(props: {
   onHover: (index: number) => void;
   onPick: (suggestion: LinkSuggestion) => void;
 }) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [placeAbove, setPlaceAbove] = useState(false);
+  const activeId = props.suggestions.length > 0 ? `${props.id}-${props.index}` : null;
+
+  // Scroll the active option into view whenever keyboard selection changes
+  useEffect(() => {
+    if (!activeId) return;
+    const activeEl = listRef.current?.querySelector<HTMLElement>(`[id="${activeId}"]`);
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }, [activeId]);
+
+  const updatePlacement = () => {
+    const list = listRef.current;
+    const anchor = props.anchorRef.current;
+    if (!list || !anchor) return;
+    const anchorRect = anchor.getBoundingClientRect();
+    const listHeight = list.offsetHeight || list.getBoundingClientRect().height || 256;
+    const spaceBelow = window.innerHeight - anchorRect.bottom;
+    const spaceAbove = anchorRect.top;
+    setPlaceAbove(spaceBelow < listHeight && spaceAbove > spaceBelow);
+  };
+
+  // Flip above the textarea when there isn't enough room below and more space sits above
+  useLayoutEffect(() => {
+    updatePlacement();
+  });
+
+  useEffect(() => {
+    const onViewportChange = () => {
+      const list = listRef.current;
+      const anchor = props.anchorRef.current;
+      if (!list || !anchor) return;
+      const anchorRect = anchor.getBoundingClientRect();
+      const listHeight = list.offsetHeight || list.getBoundingClientRect().height || 256;
+      const spaceBelow = window.innerHeight - anchorRect.bottom;
+      const spaceAbove = anchorRect.top;
+      setPlaceAbove(spaceBelow < listHeight && spaceAbove > spaceBelow);
+    };
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
+    return () => {
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [props.anchorRef]);
+
   return (
     <div
+      ref={listRef}
       id={props.id}
       role="listbox"
       aria-label={props.label}
       tabIndex={-1}
       onMouseDown={(event) => event.preventDefault()}
-      className="absolute left-0 top-full z-30 mt-1 max-h-64 w-80 max-w-full overflow-y-auto rounded-lg border border-border-strong bg-surface-elevated p-1 text-xs shadow-xl"
+      className={`absolute left-0 z-30 max-h-64 w-80 max-w-full overflow-y-auto rounded-lg border border-border-strong bg-surface-elevated p-1 text-xs shadow-xl ${
+        placeAbove ? "bottom-full mb-1" : "top-full mt-1"
+      }`}
     >
       {props.suggestions.length === 0 && (
         <p className="px-2 py-1.5 text-ink-muted">{props.empty}</p>

@@ -15,7 +15,7 @@ import { listDueItems } from "./deadlines.ts";
 import { EMAIL_ACTOR } from "./email.ts";
 import { AGENT_WATCH_ACTOR, T3_ACTOR } from "./itemEvents.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
-import { getProposal } from "./proposals.ts";
+import { getProposal, resolveProposalSpaceIds } from "./proposals.ts";
 import {
   getMorningReminderLastSentDate,
   getReminderSettings,
@@ -45,6 +45,22 @@ function describeRequest(ctx: CoreContext, event: SlimEventNotification): Alert 
   const request = getProposal(ctx, event.entityId);
   // The user may allow this without being asked
   if (request?.status !== "pending") return null;
+  const allSpaces = resolveProposalSpaceIds(ctx, request);
+  if (allSpaces.some((sid) => !ctx.canAgentAccessSpace(sid))) return null;
+  const mutatedSpaces = resolveProposalSpaceIds(ctx, {
+    spaceId: request.spaceId,
+    commandId: request.commandId,
+    payload: request.payload,
+  });
+  if (
+    mutatedSpaces.some((sid) => {
+      if (sid === null) return false;
+      const space = ctx.getSpace(sid);
+      return !space || space.archivedAt !== null;
+    })
+  ) {
+    return null;
+  }
   return {
     id: event.id,
     topic: getTopic(event),
@@ -195,6 +211,11 @@ export function evaluateMorningReminder(
   };
 }
 
+/** Persists today's local date key once a morning reminder has been delivered. */
+export function markMorningReminderSent(ctx: CoreContext, dateKey: string): void {
+  setMorningReminderLastSentDate(ctx, dateKey);
+}
+
 /**
  * Checks whether the opt-in daily morning reminder should fire now, persisting today's local date
  * key in `app_state` so it emits at most once per local day (even across daemon restarts).
@@ -202,7 +223,7 @@ export function evaluateMorningReminder(
 export function checkMorningReminder(ctx: CoreContext, now?: Date): Alert | null {
   const match = evaluateMorningReminder(ctx, now);
   if (!match) return null;
-  setMorningReminderLastSentDate(ctx, match.dateKey);
+  markMorningReminderSent(ctx, match.dateKey);
   return match.alert;
 }
 
@@ -291,6 +312,15 @@ export function evaluateTimedItemReminders(ctx: CoreContext, now?: Date): TimedI
   return matches.map(({ alert, sentKey, dateKey }) => ({ alert, sentKey, dateKey }));
 }
 
+/** Persists delivered timed-item reminder keys in `app_state`. */
+export function markTimedItemRemindersSent(
+  ctx: CoreContext,
+  entries: ReadonlyArray<{ sentKey: string; dateKey: string }>,
+  todayKey: string,
+): void {
+  recordTimedItemRemindersSent(ctx, entries, todayKey);
+}
+
 /**
  * Checks whether any opt-in 10-minute-before timed-item notifications should fire now, persisting
  * their sent keys in `app_state` so each `(item, day, startTime)` fires at most once.
@@ -300,7 +330,7 @@ export function checkTimedItemReminders(ctx: CoreContext, now?: Date): Alert[] {
   const matches = evaluateTimedItemReminders(ctx, current);
   if (matches.length === 0) return [];
   const todayKey = getLocalDateKey(current);
-  recordTimedItemRemindersSent(
+  markTimedItemRemindersSent(
     ctx,
     matches.map(({ sentKey, dateKey }) => ({ sentKey, dateKey })),
     todayKey,

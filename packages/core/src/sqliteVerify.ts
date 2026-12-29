@@ -194,11 +194,17 @@ export interface CopySqliteSidecarsOptions {
   maxShmBytes?: number;
   /** When true, silently skip symlink/non-regular/oversized sidecars instead of throwing. */
   skipUnsafe?: boolean;
+  /**
+   * Whether to copy `-shm` in addition to `-wal`. Defaults to `false` because copying an active
+   * `-shm` shared-memory WAL index from a live database is unsafe; SQLite regenerates it cleanly
+   * from `-wal` when opening the isolated copy.
+   */
+  includeShm?: boolean;
 }
 
 /**
- * Safely copies optional `-wal` and `-shm` SQLite sidecars for a live database, enforcing
- * `!isSymbolicLink() && isFile()`, `O_NOFOLLOW`, and strict per-sidecar size bounds.
+ * Safely copies optional `-wal` (and optionally `-shm`) SQLite sidecars for a live database,
+ * enforcing `!isSymbolicLink() && isFile()`, `O_NOFOLLOW`, and strict per-sidecar size bounds.
  */
 export function copySqliteSidecarsSafelySync(
   srcDbPath: string,
@@ -207,8 +213,9 @@ export function copySqliteSidecarsSafelySync(
 ): { ok: boolean; cowUnsupported?: boolean } {
   const maxWalBytes = options.maxWalBytes ?? DEFAULT_MAX_WAL_SIDECAR_BYTES;
   const maxShmBytes = options.maxShmBytes ?? DEFAULT_MAX_SHM_SIDECAR_BYTES;
+  const suffixes = options.includeShm ? SQLITE_SIDECARS : (["-wal"] as const);
 
-  for (const suffix of SQLITE_SIDECARS) {
+  for (const suffix of suffixes) {
     const srcSidecar = `${srcDbPath}${suffix}`;
     let lst: ReturnType<typeof lstatSync>;
     try {
@@ -258,9 +265,9 @@ export function copySqliteSidecarsSafelySync(
   return { ok: true };
 }
 
-function validateSidecarsBeforeReadOnlyOpenSync(
+export function validateSqliteSidecarsSync(
   srcDbPath: string,
-  options: { maxWalBytes?: number; maxShmBytes?: number },
+  options: { maxWalBytes?: number; maxShmBytes?: number } = {},
 ): void {
   const maxWalBytes = options.maxWalBytes ?? DEFAULT_MAX_WAL_SIDECAR_BYTES;
   const maxShmBytes = options.maxShmBytes ?? DEFAULT_MAX_SHM_SIDECAR_BYTES;
@@ -331,7 +338,7 @@ export function prepareIsolatedSqliteInspection(
     const tempDir = mkdtempSync(join(tmpdir(), tempPrefix));
     const cleanup = () => {
       try {
-        rmSync(tempDir, { recursive: true, force: true });
+        rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       } catch {
         // ignore cleanup race
       }
@@ -340,7 +347,12 @@ export function prepareIsolatedSqliteInspection(
       const targetPath = join(tempDir, basename(absPath));
       copyRegularFileNoFollowSync(absPath, targetPath);
       if (includeSidecars) {
+        validateSqliteSidecarsSync(absPath, {
+          maxWalBytes: options.maxWalBytes,
+          maxShmBytes: options.maxShmBytes,
+        });
         copySqliteSidecarsSafelySync(absPath, targetPath, {
+          includeShm: false,
           maxWalBytes: options.maxWalBytes,
           maxShmBytes: options.maxShmBytes,
         });
@@ -357,7 +369,7 @@ export function prepareIsolatedSqliteInspection(
     const tempDir = mkdtempSync(join(tmpdir(), tempPrefix));
     const cleanup = () => {
       try {
-        rmSync(tempDir, { recursive: true, force: true });
+        rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       } catch {
         // ignore cleanup race
       }
@@ -369,8 +381,13 @@ export function prepareIsolatedSqliteInspection(
         if (!includeSidecars) {
           return { targetPath, readOnly: false, usedCowClone: true, sizeBytes, cleanup };
         }
+        validateSqliteSidecarsSync(absPath, {
+          maxWalBytes: options.maxWalBytes,
+          maxShmBytes: options.maxShmBytes,
+        });
         const sidecarRes = copySqliteSidecarsSafelySync(absPath, targetPath, {
           cowOnly: true,
+          includeShm: false,
           maxWalBytes: options.maxWalBytes,
           maxShmBytes: options.maxShmBytes,
         });
@@ -387,7 +404,7 @@ export function prepareIsolatedSqliteInspection(
   }
 
   if (includeSidecars) {
-    validateSidecarsBeforeReadOnlyOpenSync(absPath, {
+    validateSqliteSidecarsSync(absPath, {
       maxWalBytes: options.maxWalBytes,
       maxShmBytes: options.maxShmBytes,
     });

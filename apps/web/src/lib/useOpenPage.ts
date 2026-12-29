@@ -114,7 +114,21 @@ export function useOpenPage(props: {
         if (inSameSpace.length === 1 && inSameSpace[0]) {
           return { kind: "page", page: inSameSpace[0], heading };
         }
-        return { kind: "choose", title, heading, pages: named };
+        const archivedSpaceIds = new Set(
+          spaces.filter((s) => s.space.archivedAt !== null).map((s) => s.space.id),
+        );
+        const inActiveSpaces = named.filter(
+          (p) => p.spaceId === null || !archivedSpaceIds.has(p.spaceId),
+        );
+        if (inActiveSpaces.length === 1 && inActiveSpaces[0]) {
+          return { kind: "page", page: inActiveSpaces[0], heading };
+        }
+        return {
+          kind: "choose",
+          title,
+          heading,
+          pages: inActiveSpaces.length > 1 ? inActiveSpaces : named,
+        };
       }
 
       if (onOpenItem) {

@@ -504,6 +504,27 @@ export function createWindows(options: {
     else navigationHistory.goForward();
   }
 
+  /**
+   * Routes Edit → Undo/Redo to the focused B4Work page window so workspace Undo/Redo, TipTap
+   * history, and Markdown Find & Replace history run instead of being swallowed by Cocoa roles,
+   * while keeping native webContents undo/redo for Quick Add, file windows, and other windows.
+   */
+  function runEditHistory(direction: "undo" | "redo"): void {
+    const win = BrowserWindow.getFocusedWindow();
+    if (!win || win.isDestroyed()) return;
+    const isAppPage =
+      hasLoadedHome &&
+      win !== add &&
+      !fileWindows.has(win) &&
+      kindOf(win.webContents.getURL(), home) === "page";
+    if (isAppPage) {
+      win.webContents.send("command", direction);
+      return;
+    }
+    if (direction === "undo") win.webContents.undo();
+    else win.webContents.redo();
+  }
+
   return {
     showMain: () => show(main),
     /** Makes sure that there is a window, other than the small one. */
@@ -563,6 +584,8 @@ export function createWindows(options: {
 
     goBack: () => navigateFocusedPage("back"),
     goForward: () => navigateFocusedPage("forward"),
+    undo: () => runEditHistory("undo"),
+    redo: () => runEditHistory("redo"),
 
     /** Opens the page in front in the browser. */
     openInBrowser(): void {

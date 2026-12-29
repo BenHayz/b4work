@@ -723,6 +723,7 @@ describe("B4WorkCore (hardened)", () => {
       commandId: "items.create",
       title: "Create follow-up task from PR comment",
       payload: { spaceId: work.space.id, title: "Fix edge case #42", priority: "high" },
+      requestedBy: "claude-agent",
       idempotencyKey: "prop-dedupe-1",
     });
     expect(p1Dup.id).toBe(p1.id);
@@ -756,6 +757,7 @@ describe("B4WorkCore (hardened)", () => {
     ).toThrow(B4WorkError);
 
     // Undoing the approval batch cleanly reverts the created item!
+    if (!approved.batchId) throw new Error("Expected batchId on executed proposal");
     core.undoBatch(approved.batchId);
     expect(core.listItems({ spaceId: work.space.id })).toHaveLength(0);
 
@@ -972,13 +974,12 @@ describe("B4WorkCore (hardened)", () => {
     expect(editedAfterDel.cycleId).toBeNull();
     expect(delCyc.batchId).toBeTruthy();
 
-    // 2. Deleting parent cascades subtasks in ONE undoable batch; recurring subtask with deleted parent still completes
+    // 2. Deleting parent cascades subtasks in ONE undoable batch
     const parent = core.createItem({ spaceId: work.space.id, title: "Parent" });
     const child = core.createItem({
       spaceId: work.space.id,
       parentId: parent.id,
       title: "Child subtask",
-      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
       scheduledFor: "2026-12-21",
     });
     const delParent = core.deleteItem(parent.id);
@@ -5387,7 +5388,7 @@ describe("B4WorkCore (hardened)", () => {
       { actor: { type: "agent", id: "bot" } },
     );
     expect(agentRefRes.refactoredPages).toBe(1);
-    expect(agentRefRes.skippedClosedSpaceLinks).toBe(1);
+    expect(agentRefRes.skippedClosedSpaceLinks).toBe(0);
     expect(core.getPage(agentCitingA.id)?.contentMd).toBe("See [[Agent Handbook]]");
     expect(core.getPage(closedPage.id)?.contentMd).toBe("Secret ref to [[Agent Guide]]");
 

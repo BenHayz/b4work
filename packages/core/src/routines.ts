@@ -164,6 +164,21 @@ export function updateScheduledRoutine(
   const cadence = patch.cadence ?? existing.cadence;
   const config = patch.config ? { ...existing.config, ...patch.config } : existing.config;
 
+  if (patch.config && Object.hasOwn(patch.config, "spaceId")) {
+    const rawSpaceId = patch.config.spaceId;
+    if (rawSpaceId !== null && rawSpaceId !== undefined) {
+      if (typeof rawSpaceId !== "string" || rawSpaceId.trim() === "") {
+        throw new B4WorkError("VALIDATION", "Routine spaceId must be a valid Space ID or null");
+      }
+      const space = db
+        .prepare("SELECT id FROM spaces WHERE id = ? AND deleted_at IS NULL")
+        .get(rawSpaceId) as { id: string } | undefined;
+      if (!space) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${rawSpaceId}`);
+      }
+    }
+  }
+
   db.prepare(
     `UPDATE scheduled_routines
      SET enabled = ?, cadence = ?, config_json = ?, updated_at = ?

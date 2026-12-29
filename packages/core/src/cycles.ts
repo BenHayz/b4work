@@ -285,7 +285,7 @@ export function listCycles(
 }
 
 /** Whether a cycle can have these days. */
-function assertDates({ startDate, endDate }: Pick<Cycle, "startDate" | "endDate">): void {
+export function assertDates({ startDate, endDate }: Pick<Cycle, "startDate" | "endDate">): void {
   for (const dateKey of [startDate, endDate]) {
     if (!DateKeySchema.safeParse(dateKey).success) {
       throw new B4WorkError("VALIDATION", `"${dateKey}" is not a date`);

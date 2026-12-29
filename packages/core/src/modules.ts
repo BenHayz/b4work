@@ -108,6 +108,28 @@ export function getAgentAccess(ctx: CoreContext): AgentAccess {
   };
 }
 
+export function buildAgentScopeSql(
+  scope: AgentSpaceScope,
+  column: string,
+): { sql: string; params: string[] } {
+  if (!scope.allowsGlobal && scope.allowedSpaceIds.length === 0) {
+    return { sql: "0 = 1", params: [] };
+  }
+  if (scope.allowsGlobal && scope.allowedSpaceIds.length === 0) {
+    return { sql: `${column} IS NULL`, params: [] };
+  }
+  if (!scope.allowsGlobal) {
+    return {
+      sql: `${column} IN (${scope.allowedSpaceIds.map(() => "?").join(", ")})`,
+      params: [...scope.allowedSpaceIds],
+    };
+  }
+  return {
+    sql: `(${column} IS NULL OR ${column} IN (${scope.allowedSpaceIds.map(() => "?").join(", ")}))`,
+    params: [...scope.allowedSpaceIds],
+  };
+}
+
 export function assertAgentsNotDisabled(ctx: CoreContext): void {
   if (getAgentsGlobalMode(ctx) === "disabled") {
     throw new B4WorkError("MODULE_DISABLED", "Agents are switched off in B4Work.", {
@@ -140,7 +162,18 @@ export function assertAgentsAllowedForAgent(ctx: CoreContext, spaceId: string | 
     return;
   }
   const space = ctx.getSpace(spaceId);
-  if (!space) return;
+  if (!space) {
+    const trashed = ctx.conn.db
+      .prepare("SELECT deleted_at FROM spaces WHERE id = ?")
+      .get(spaceId) as { deleted_at: string | null } | undefined;
+    if (trashed && trashed.deleted_at !== null) {
+      throw new B4WorkError("MODULE_DISABLED", "Agents are switched off in this Space.", {
+        moduleId: "agents",
+        spaceId: null,
+      });
+    }
+    return;
+  }
   if (!isModuleEnabled(ctx, "agents", spaceId)) {
     throw new B4WorkError("MODULE_DISABLED", `Agents are switched off in ${space.name}.`, {
       moduleId: "agents",
@@ -212,7 +245,7 @@ export function upsertModuleConfigRow(
 }
 
 export function listRawModuleConfigs(
-  ctx: CoreContext,
+  ctx: Pick<CoreContext, "conn">,
   spaceId: string | null,
 ): ModuleConfigRecord[] {
   const rows =
@@ -245,20 +278,28 @@ export function listEffectiveModules(
   });
 }
 
+/**
+ * Whether `moduleId` is enabled.
+ * - With a non-null `spaceId`: checks that the active Space exists and enables `moduleId`
+ *   (fails closed to `false` for trashed or unknown Space IDs).
+ * - Without a Space (`undefined` or `null`): returns `true` when `globalMode !== "disabled"`
+ *   (so `"per_space"` still allows Space-scoped operations). Use `isModuleEnabledForScope`
+ *   when checking a nullable entity scope (`spaceId: string | null`) where `null` means
+ *   "No Space" (enabled only when `globalMode === "enabled"`).
+ */
 export function isModuleEnabled(
-  ctx: CoreContext,
+  ctx: Pick<CoreContext, "conn" | "getSpace">,
   moduleId: ModuleId,
   spaceId?: string | null,
 ): boolean {
-  if (spaceId) {
+  if (typeof spaceId === "string") {
     const space = ctx.getSpace(spaceId);
-    if (space) {
-      const mods = resolveEffectiveModules(listRawModuleConfigs(ctx, null), {
-        spaceTemplate: space.template,
-        spaceConfigs: listRawModuleConfigs(ctx, spaceId),
-      });
-      return mods.find((m) => m.manifest.id === moduleId)?.effectiveEnabled ?? false;
-    }
+    if (!space) return false;
+    const mods = resolveEffectiveModules(listRawModuleConfigs(ctx, null), {
+      spaceTemplate: space.template,
+      spaceConfigs: listRawModuleConfigs(ctx, spaceId),
+    });
+    return mods.find((m) => m.manifest.id === moduleId)?.effectiveEnabled ?? false;
   }
   const mods = resolveEffectiveModules(listRawModuleConfigs(ctx, null));
   const mod = mods.find((m) => m.manifest.id === moduleId);
@@ -266,6 +307,42 @@ export function isModuleEnabled(
   // Without a spaceId, "per_space" still allows module operations scoped to an enabling space,
   // while "disabled" blocks everything.
   return mod.globalMode !== "disabled";
+}
+
+/**
+ * Whether `moduleId` is enabled for a concrete entity scope (`spaceId: string | null`):
+ * - Non-null `spaceId`: requires an active Space where `moduleId` is effectively enabled
+ *   (fails closed to `false` if the Space is trashed or missing).
+ * - `null` (No Space): requires `globalMode === "enabled"` (returns `false` for `"per_space"`
+ *   and `"disabled"`).
+ */
+export function isModuleEnabledForScope(
+  ctx: Pick<CoreContext, "conn" | "getSpace">,
+  moduleId: ModuleId,
+  spaceId: string | null,
+): boolean {
+  if (spaceId !== null) {
+    return isModuleEnabled(ctx, moduleId, spaceId);
+  }
+  const mods = resolveEffectiveModules(listRawModuleConfigs(ctx, null));
+  const mod = mods.find((m) => m.manifest.id === moduleId);
+  return mod?.globalMode === "enabled";
+}
+
+/**
+ * Whether `spaceId` is an active (non-deleted, non-archived) scope where the Agents module is
+ * enabled: rejects globally disabled Agents, `per_space` mode for No Space (`spaceId === null`),
+ * Spaces with Agents disabled, deleted Spaces, and archived Spaces.
+ */
+export function isActiveAgentScope(
+  ctx: Pick<CoreContext, "conn" | "getSpace">,
+  spaceId: string | null,
+): boolean {
+  if (spaceId !== null) {
+    const space = ctx.getSpace(spaceId);
+    if (!space || space.archivedAt !== null) return false;
+  }
+  return isModuleEnabledForScope(ctx, "agents", spaceId);
 }
 
 export interface ModuleDisabledMessageOptions {
@@ -357,12 +434,14 @@ export function setModuleConfig(
       ? safeJsonParse<Record<string, unknown>>(existing.settings_json, {})
       : {};
 
+    const prevSpaceEnabled: boolean | null =
+      existing && existing.space_enabled !== null ? Boolean(existing.space_enabled) : null;
+
     const beforePatch: Record<string, unknown> = {
       existed: Boolean(existing),
       spaceId,
       globalMode: existing ? (existing.global_mode as GlobalModuleMode | null) : null,
-      spaceEnabled:
-        existing && existing.space_enabled !== null ? Boolean(existing.space_enabled) : null,
+      spaceEnabled: prevSpaceEnabled,
       settings: prevSettings,
     };
 
@@ -373,14 +452,33 @@ export function setModuleConfig(
       }
     }
 
-    const nextSettings =
-      input.settings !== undefined ? { ...prevSettings, ...input.settings } : prevSettings;
+    let nextSettings =
+      input.settings !== undefined ? { ...prevSettings, ...input.settings } : { ...prevSettings };
+    if (
+      moduleId === "agents" &&
+      input.settings !== undefined &&
+      "access" in input.settings &&
+      input.settings.access === undefined
+    ) {
+      const { access: _omitAccess, ...rest } = nextSettings;
+      nextSettings = rest;
+    }
+    if (
+      moduleId === "agents" &&
+      spaceId !== null &&
+      input.settings?.access === undefined &&
+      (input.enabled === null ||
+        input.enabled === false ||
+        (input.enabled === true && prevSpaceEnabled !== true))
+    ) {
+      const { access: _omitAccess, ...rest } = nextSettings;
+      nextSettings = rest;
+    }
 
     let nextGlobalMode: GlobalModuleMode | null = existing
       ? (existing.global_mode as GlobalModuleMode | null)
       : null;
-    let nextSpaceEnabled: boolean | null =
-      existing && existing.space_enabled !== null ? Boolean(existing.space_enabled) : null;
+    let nextSpaceEnabled: boolean | null = prevSpaceEnabled;
 
     if (spaceId === null) {
       if (input.globalMode !== undefined) {

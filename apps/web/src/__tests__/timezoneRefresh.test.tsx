@@ -299,4 +299,89 @@ describe("Web time zone hint and live SSE refresh", () => {
       }
     }
   });
+
+  it("invalidates events, batches, itemTimeline, trash, focus, proposals, fileStorage, search, and bootstrap on workspace.purged and event.redacted SSE events", async () => {
+    FakeEventSource.opened = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const client = createQueryClient();
+
+    const loadBootstrap = vi.fn(async () => ({ todayDateKey: TODAY }));
+    const loadEvents = vi.fn(async () => ({ events: [] }));
+    const loadBatches = vi.fn(async () => ({ batches: [] }));
+    const loadTimeline = vi.fn(async () => ({ entries: [] }));
+    const loadTrash = vi.fn(async () => ({ entries: [] }));
+    const loadFocus = vi.fn(async () => ({ sessions: [] }));
+    const loadProposals = vi.fn(async () => ({ proposals: [] }));
+    const loadFileStorage = vi.fn(async () => ({ storage: { files: [] } }));
+    const loadSearch = vi.fn(async () => ({ results: [] }));
+
+    renderHook(
+      () => {
+        useQuery({ queryKey: queryKeys.bootstrap(TODAY), queryFn: loadBootstrap });
+        useQuery({ queryKey: queryKeys.history("all", "all", ""), queryFn: loadEvents });
+        useQuery({ queryKey: queryKeys.batches("agent"), queryFn: loadBatches });
+        useQuery({ queryKey: queryKeys.itemTimeline("item-1"), queryFn: loadTimeline });
+        useQuery({ queryKey: queryKeys.trash("all", ""), queryFn: loadTrash });
+        useQuery({ queryKey: queryKeys.focus(TODAY), queryFn: loadFocus });
+        useQuery({ queryKey: queryKeys.proposals("pending"), queryFn: loadProposals });
+        useQuery({ queryKey: queryKeys.fileStorage(), queryFn: loadFileStorage });
+        useQuery({ queryKey: queryKeys.search("secret", {}), queryFn: loadSearch });
+        return useLiveSync(() => {});
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    const allLoaders = [
+      loadBootstrap,
+      loadEvents,
+      loadBatches,
+      loadTimeline,
+      loadTrash,
+      loadFocus,
+      loadProposals,
+      loadFileStorage,
+      loadSearch,
+    ];
+
+    await waitFor(() => {
+      for (const fn of allLoaders) expect(fn).toHaveBeenCalledTimes(1);
+    });
+
+    const source = FakeEventSource.opened[0];
+    source?.emit("connected", { restoredAt: null, latestSeq: 0 });
+
+    source?.emit("change", {
+      seq: 0,
+      id: "redact:1",
+      action: "event.redacted",
+      entityType: "*",
+      entityId: "*",
+      summary: "",
+      actorType: "user",
+      createdAt: "2026-12-26T12:00:00.000Z",
+    });
+
+    await waitFor(() => {
+      for (const fn of allLoaders) expect(fn).toHaveBeenCalledTimes(2);
+    });
+
+    source?.emit("change", {
+      seq: 0,
+      id: "purge:1",
+      action: "workspace.purged",
+      entityType: "*",
+      entityId: "*",
+      summary: "",
+      actorType: "user",
+      createdAt: "2026-12-26T12:01:00.000Z",
+    });
+
+    await waitFor(() => {
+      for (const fn of allLoaders) expect(fn).toHaveBeenCalledTimes(3);
+    });
+  });
 });

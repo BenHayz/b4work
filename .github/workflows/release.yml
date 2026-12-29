@@ -31,7 +31,7 @@ jobs:
     steps:
       - name: Check out pull request history
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - id: changed
@@ -84,9 +84,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -97,7 +97,7 @@ jobs:
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: notes
           path: notes.md
@@ -124,7 +124,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8 # The files that the installer was tried with
+      # The files that the installer was tried with
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       - run: npm pack ./b4work && mv b4work-*.tgz b4work.tgz && tar -tzf b4work.tgz
       - name: Prepare the release
         if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -136,18 +137,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   publish-npm:
-    if: github.event_name == 'release' && github.event.action == 'published'
+    if: github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: .node-version
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
@@ -177,13 +178,24 @@ jobs:
           fi
 
           # Trusted Publishing (OIDC) requires npm >= 11.5.1 when no NPM_TOKEN secret is used.
+          # Never install unpinned `npm@latest` under `id-token: write`; verify the bundled npm instead.
           if [ "$NPM_TOKEN_PRESENT" != "true" ]; then
-            npm install -g npm@latest
+            npm_version="$(env -u NODE_AUTH_TOKEN -u NPM_CONFIG_USERCONFIG npm --version)"
+            node -e '
+              const parts = process.argv[1].split("-")[0].split(".").map(Number);
+              const [maj, min, pat] = parts;
+              const valid = parts.length >= 3 && parts.slice(0, 3).every(Number.isInteger);
+              const ok = valid && (maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))));
+              if (!ok) {
+                console.error(`Refusing to publish via OIDC: npm >= 11.5.1 is required, found ${process.argv[1]}`);
+                process.exit(1);
+              }
+            ' "$npm_version"
           fi
 
           if [ "$NPM_TOKEN_PRESENT" = "true" ]; then
             npm publish b4work.tgz --access public --provenance
           else
-            env -u NODE_AUTH_TOKEN npm publish b4work.tgz --access public --provenance
+            env -u NODE_AUTH_TOKEN -u NPM_CONFIG_USERCONFIG npm publish b4work.tgz --registry https://registry.npmjs.org --access public --provenance
           fi
           echo "Published b4work@$expected_version to npm." >> "$GITHUB_STEP_SUMMARY"

@@ -2869,6 +2869,15 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(filteredBoot.sample).toBeNull();
         expect(filteredBoot.spaces.map((s) => s.space.id)).toEqual([env.open.id]);
         expect(filteredBoot.counts.pendingProposals).toBe(mode === "per_space" ? 1 : 2);
+        // Unscoped -> filtered counts match direct scoped SQL counts identically
+        const directScopedBoot = env.core.getBootstrap({
+          dateKey: "2026-12-24",
+          agentSpaceScope: access.scope,
+        });
+        expect(filteredBoot.counts.today).toBe(directScopedBoot.counts.today);
+        expect(filteredBoot.counts.todayAttention).toBe(directScopedBoot.counts.todayAttention);
+        expect(filteredBoot.counts.later).toBe(directScopedBoot.counts.later);
+        expect(filteredBoot.counts.openItems).toBe(directScopedBoot.counts.openItems);
 
         env.core.pauseFocusSession(env.closedActiveFocus.id);
         try {
@@ -2895,6 +2904,12 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(
           filteredToday.upcomingProjects?.some((p) => p.spaceId === env.closed.id),
         ).toBeFalsy();
+        const directScopedToday = env.core.getTodaySummary("2026-12-24", {
+          agentSpaceScope: access.scope,
+        });
+        expect(filteredToday.laterCount).toBe(directScopedToday.laterCount);
+        expect(filteredToday.scheduledTotal).toBe(directScopedToday.scheduledTotal);
+        expect(filteredToday.needsMeTotal).toBe(directScopedToday.needsMeTotal);
 
         // Weekly review (including recomputed done.total / days / before / estimates / spaces / habits / quietProjects)
         const rawReview = env.core.getWeeklyReview({ date: "2026-12-24", week: "this" });
@@ -3183,6 +3198,112 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(text.toLowerCase(), desc).not.toContain(CANARY);
         expect(text, desc).not.toContain("Closed");
       }
+    });
+
+    it("excludes moved-to-closed proposals and scopes computeProposalDiffs/proposalAffected on GET /api/proposals, and blocks archived-Space proposals cleanly", async () => {
+      applyMode("enabled_one_off");
+
+      // Item & page start in Open with pending proposals, then move into Closed
+      const movedItem = env.core.createItem({ spaceId: env.open.id, title: "Transient item" });
+      const movedPage = env.core.createPage({
+        spaceId: env.open.id,
+        title: "Transient page",
+        contentMd: "Draft",
+      });
+      const movedItemProp = env.core.createProposal({
+        spaceId: env.open.id,
+        kind: "command",
+        commandId: "items.update",
+        title: "Edit transient item",
+        payload: { id: movedItem.id, priority: "high" },
+      });
+      const movedPageProp = env.core.createProposal({
+        spaceId: env.open.id,
+        kind: "command",
+        commandId: "pages.update",
+        title: "Edit transient page",
+        payload: { id: movedPage.id, contentMd: "Updated" },
+      });
+
+      // Move both into Closed with canary details
+      env.core.updateItem(movedItem.id, {
+        spaceId: env.closed.id,
+        title: `Moved secret ${CANARY} item`,
+      });
+      env.core.updatePage(movedPage.id, {
+        spaceId: env.closed.id,
+        title: `Moved secret ${CANARY} page`,
+        contentMd: `Confidential ${CANARY} body`,
+      });
+
+      // Global label delete proposal affecting BOTH openItem and closedItem, plus openItem with a closed blocker
+      const globalLabel = env.core.createLabel({ name: "cross-tag", color: "#10b981" });
+      env.core.updateItem(env.openItem.id, {
+        addLabelIds: [globalLabel.id],
+        blockedByIds: [env.closedItem.id],
+      });
+      env.core.updateItem(env.closedItem.id, { addLabelIds: [globalLabel.id] });
+
+      const globalLabelDelProp = env.core.createProposal({
+        spaceId: null,
+        kind: "command",
+        commandId: "labels.delete",
+        title: "Remove global cross-tag",
+        payload: { id: globalLabel.id },
+      });
+      const openUpdateProp = env.core.createProposal({
+        spaceId: env.open.id,
+        kind: "command",
+        commandId: "items.update",
+        title: "Clear blockers on open item",
+        payload: { id: env.openItem.id, blockedByIds: [] },
+      });
+
+      const listRes = await agentRequest(env, "GET", "/api/proposals?status=pending&limit=200");
+      expect(listRes.status).toBe(200);
+      const listText = await listRes.text();
+      expect(listText.toLowerCase()).not.toContain(CANARY);
+      expect(listText).not.toContain(env.closedItem.id);
+      expect(listText).not.toContain(env.closed.id);
+      expect(listText).not.toContain(movedItemProp.id);
+      expect(listText).not.toContain(movedPageProp.id);
+
+      const parsed = JSON.parse(listText) as {
+        proposals: Array<{ id: string }>;
+        diffs: Record<string, { affected?: { total: number; items: Array<{ id: string }> } }>;
+      };
+      expect(parsed.proposals.map((p) => p.id)).toContain(globalLabelDelProp.id);
+      expect(parsed.proposals.map((p) => p.id)).toContain(openUpdateProp.id);
+      expect(parsed.diffs[globalLabelDelProp.id]?.affected?.total).toBe(1);
+      expect(parsed.diffs[globalLabelDelProp.id]?.affected?.items.map((i) => i.id)).toEqual([
+        env.openItem.id,
+      ]);
+
+      // Archived active Space refuses POST /api/proposals with 422, while closed+archived refuses with 403 without leaking archive state!
+      const archivedActive = env.core.createSpace({
+        name: "Old Garage",
+        template: "project",
+      }).space;
+      env.core.updateSpace(archivedActive.id, { archivedAt: "2026-12-20T10:00:00.000Z" });
+      env.core.updateSpace(env.closed.id, { archivedAt: "2026-12-20T10:00:00.000Z" });
+
+      const archivedActiveRes = await agentRequest(env, "POST", "/api/proposals", {
+        commandId: "items.create",
+        title: "Add to archived Space",
+        payload: { spaceId: archivedActive.id, title: "Blocked" },
+      });
+      expect(archivedActiveRes.status).toBe(422);
+      expect(await archivedActiveRes.text()).toMatch(/archived\. Unarchive it first/i);
+
+      const archivedClosedRes = await agentRequest(env, "POST", "/api/proposals", {
+        commandId: "items.create",
+        title: "Add to closed archived Space",
+        payload: { spaceId: env.closed.id, title: "Blocked" },
+      });
+      expect(archivedClosedRes.status).toBe(403);
+      const archivedClosedText = await archivedClosedRes.text();
+      expect(archivedClosedText.toLowerCase()).not.toContain("archived");
+      expect(archivedClosedText.toLowerCase()).not.toContain(CANARY);
     });
   });
 });
