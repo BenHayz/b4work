@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Client } from "../../apps/server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
@@ -192,11 +193,13 @@ test("an agent shows what it did, and looks at what people show", async (t) => {
   const { dataDir, home, item, page, panel } = app;
   const agent = new Client({ name: "codex", version: "1.0.0" });
   t.after(() => agent.close());
+  const workDir = mkdtempSync(join(tmpdir(), "b4work-e2e-work-"));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
   await agent.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [releaseCommand, "mcp"],
-      cwd: dataDir,
+      cwd: workDir,
       env: { ...environmentWithHome(home), B4WORK_DB_PATH: join(dataDir, "e2e.sqlite") },
       stderr: "ignore",
     }),
@@ -207,7 +210,7 @@ test("an agent shows what it did, and looks at what people show", async (t) => {
     return content;
   };
 
-  const path = join(dataDir, "New shop page.png");
+  const path = join(workDir, "New shop page.png");
   await page.screenshot({ path });
   const [added] = await use("b4work_add_file", { path });
   const { markdown } = JSON.parse(added.text);

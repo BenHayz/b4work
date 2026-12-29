@@ -151,7 +151,30 @@ describe("MCP briefing answeredByUser, read tracking, and approved security (#13
       expect(searchInWithAgents).toMatchObject({ waitingOn: "agent", waitingNote: "On it" });
       expect(searchInWithAgents).not.toHaveProperty("unreadAnswer");
 
-      // Calling list_items and get_briefing again does NOT mark answers as read!
+      // b4work_get_space_context also sets unreadAnswer: true and strips raw user reply from
+      // waitingNote on withAgents, without marking the answer as read
+      const spaceCtx = await agent.use("get_space_context", { space: "Recipes" });
+      const seasonInSpace = spaceCtx.withAgents.find(
+        (i: { title: string }) => i.title === "Sort by season",
+      );
+      expect(seasonInSpace).toMatchObject({
+        waitingOn: "agent",
+        unreadAnswer: true,
+        yours: true,
+      });
+      expect(seasonInSpace).not.toHaveProperty("waitingNote");
+
+      const searchInSpace = spaceCtx.withAgents.find(
+        (i: { title: string }) => i.title === "Search by name",
+      );
+      expect(searchInSpace).toMatchObject({
+        waitingOn: "agent",
+        waitingNote: "On it",
+        yours: true,
+      });
+      expect(searchInSpace).not.toHaveProperty("unreadAnswer");
+
+      // Calling list_items, get_space_context, and get_briefing again does NOT mark answers as read!
       await agent.use("list_items", { space: "Recipes" });
       const briefing2 = await agent.use("get_briefing");
       expect(briefing2.answeredByUser).toHaveLength(3);

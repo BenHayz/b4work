@@ -1,5 +1,14 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -16,12 +25,25 @@ import { B4WorkCore, buildWorkspaceJsonExport, updateUpdateSettings } from "@b4w
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
 import { helpText } from "../cli-help.ts";
-import { type CliUpdateInstallerParams, runUpdateCommand } from "../cli-update.ts";
+import {
+  type CliUpdateInstallerParams,
+  defaultRunUpdateInstaller,
+  runUpdateCommand,
+} from "../cli-update.ts";
+import {
+  acquireInstallLock,
+  INSTALL_LOCK_BUSY_MESSAGE,
+  installLockPath,
+  isInstallLocked,
+} from "../installLock.ts";
 import { usualDbPath } from "../paths.ts";
 import {
   createUpdateChecker,
   type DetachedInstallerParams,
+  defaultLaunchInstaller,
+  type LaunchCommandResult,
   type ReleaseFetchResult,
+  STALE_INSTALL_MS,
 } from "../updates.ts";
 import { extractReleaseTarball } from "../updateTarball.ts";
 
@@ -684,6 +706,352 @@ describe("update checker and /api/about routes", () => {
       badDownload.core.close();
     }
   });
+
+  it("blocks concurrent install-update requests synchronously before async checkNow completes and resets on early failure", async () => {
+    const dir = makeTempDir();
+    const dataDir = join(dir, "data");
+    const core = new B4WorkCore(":memory:");
+    const pendingFetches: Array<(value: ReleaseFetchResult) => void> = [];
+    let downloadCalls = 0;
+    const launched: DetachedInstallerParams[] = [];
+
+    const checker = createUpdateChecker(core, {
+      currentVersion: "1.7.0",
+      dataDir,
+      defaultRepository: { repository: "example/b4work", source: "package" },
+      selfInstallSupport: { supported: true, reason: null },
+      fetchLatestRelease: () =>
+        new Promise<ReleaseFetchResult>((resolvePromise) => {
+          pendingFetches.push(resolvePromise);
+        }),
+      downloadReleaseTarball: async () => {
+        downloadCalls += 1;
+        return buildValidReleaseTarball("1.8.0");
+      },
+      launchInstaller: (params) => {
+        launched.push(params);
+      },
+    });
+    const app = createApp(core, {
+      authToken: AUTH_TOKEN,
+      agentToken: AGENT_TOKEN,
+      updateChecker: checker,
+    });
+    const postInstall = () =>
+      app.request("http://127.0.0.1:4310/api/about/install-update", {
+        method: "POST",
+        headers: {
+          host: "127.0.0.1:4310",
+          authorization: `Bearer ${AUTH_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      });
+
+    try {
+      // 1. Two concurrent requests while state is "idle" (uncached) -> second fails 409 immediately
+      const firstReq = postInstall();
+      const secondRes = await postInstall();
+      expect(secondRes.status).toBe(409);
+      expect(pendingFetches).toHaveLength(1);
+
+      // Resolve first fetch as up_to_date -> first fails 422 and MUST reset installInFlight!
+      pendingFetches.shift()?.({
+        kind: "ok",
+        release: {
+          tagName: "v1.7.0",
+          htmlUrl: "https://github.com/example/b4work/releases/tag/v1.7.0",
+          publishedAt: null,
+          body: "",
+          draft: false,
+          prerelease: false,
+          hasTarballAsset: true,
+        },
+      });
+      const firstRes = await firstReq;
+      expect(firstRes.status).toBe(422);
+
+      // 2. Subsequent concurrent pair when newer release IS available -> only one succeeds
+      const reqA = postInstall();
+      const resB = await postInstall();
+      expect(resB.status).toBe(409);
+      expect(pendingFetches).toHaveLength(1);
+
+      pendingFetches.shift()?.({
+        kind: "ok",
+        release: {
+          tagName: "v1.8.0",
+          htmlUrl: "https://github.com/example/b4work/releases/tag/v1.8.0",
+          publishedAt: null,
+          body: "",
+          draft: false,
+          prerelease: false,
+          hasTarballAsset: true,
+        },
+      });
+      const resA = await reqA;
+      expect(resA.status).toBe(200);
+
+      await vi.waitFor(() => {
+        expect(launched).toHaveLength(1);
+      });
+      expect(downloadCalls).toBe(1);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("refuses in-app installUpdate when install.lock is held and preserves live/locked staging dirs on startup", async () => {
+    const dir = makeTempDir();
+    const dataDir = join(dir, "data");
+    const stagingRoot = join(dataDir, "updates");
+    const freshStaging = join(stagingRoot, "v1.8.0-fresh");
+    const staleStaging = join(stagingRoot, "v1.7.9-stale");
+    mkdirSync(freshStaging, { recursive: true });
+    mkdirSync(staleStaging, { recursive: true });
+    const oldDate = new Date(Date.now() - STALE_INSTALL_MS - 60_000);
+    utimesSync(staleStaging, oldDate, oldDate);
+
+    const core = new B4WorkCore(":memory:");
+    const downloadSpy = vi.fn(async () => buildValidReleaseTarball("1.8.0"));
+    const shutdown = new AbortController();
+    const checker = createUpdateChecker(core, {
+      currentVersion: "1.7.0",
+      dataDir,
+      defaultRepository: { repository: "example/b4work", source: "package" },
+      selfInstallSupport: { supported: true, reason: null },
+      fetchLatestRelease: async () => ({
+        kind: "ok",
+        release: {
+          tagName: "v1.8.0",
+          htmlUrl: "https://github.com/example/b4work/releases/tag/v1.8.0",
+          publishedAt: null,
+          body: "",
+          draft: false,
+          prerelease: false,
+          hasTarballAsset: true,
+        },
+      }),
+      downloadReleaseTarball: downloadSpy,
+      shutdownSignal: shutdown.signal,
+    });
+
+    try {
+      // While install.lock is held:
+      // 1. start() must NOT delete EITHER fresh or stale staging dirs
+      // 2. installUpdate() must reject with CONFLICT without downloading
+      const lock = acquireInstallLock(dataDir, { source: "cli-install" });
+      expect(lock).not.toBeNull();
+      try {
+        checker.start();
+        expect(existsSync(freshStaging)).toBe(true);
+        expect(existsSync(staleStaging)).toBe(true);
+
+        await expect(checker.installUpdate()).rejects.toThrow(/already in progress/i);
+        expect(downloadSpy).not.toHaveBeenCalled();
+      } finally {
+        lock?.release();
+      }
+
+      // After install.lock is released, start() prunes ONLY stale staging dirs (> STALE_INSTALL_MS)
+      // and NEVER wipes a fresh live staging dir
+      const checker2 = createUpdateChecker(core, {
+        currentVersion: "1.8.0",
+        dataDir,
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        selfInstallSupport: { supported: true, reason: null },
+        shutdownSignal: shutdown.signal,
+      });
+      checker2.start();
+      expect(existsSync(freshStaging)).toBe(true);
+      expect(existsSync(staleStaging)).toBe(false);
+    } finally {
+      shutdown.abort();
+      core.close();
+    }
+  });
+});
+
+describe("defaultLaunchInstaller service-manager safety", () => {
+  function makeParams() {
+    const root = makeTempDir();
+    const dataDir = join(root, "data");
+    const stagingDir = join(dataDir, "updates", "v1.8.0-test");
+    const releaseDir = join(stagingDir, "package");
+    mkdirSync(releaseDir, { recursive: true });
+    writeFileSync(join(releaseDir, "b4work.mjs"), "#!/usr/bin/env node\n");
+    return {
+      root,
+      params: {
+        releaseDir,
+        stagingDir,
+        statusFilePath: join(dataDir, "update-install.json"),
+        dataDir,
+        fromVersion: "1.7.0",
+        targetVersion: "1.8.0",
+      } satisfies DetachedInstallerParams,
+    };
+  }
+
+  it("polls launchctl print after bootout on macOS before calling launchctl bootstrap", async () => {
+    const { params } = makeParams();
+    const calls: string[] = [];
+    const sleeps: number[] = [];
+    let printChecks = 0;
+    const spawnDetached = vi.fn();
+
+    await defaultLaunchInstaller(params, {
+      platform: "darwin",
+      uid: 501,
+      home: "/Users/alex",
+      env: { PATH: "/usr/bin:/bin" },
+      nodePath: "/usr/local/bin/node",
+      run(command, args): LaunchCommandResult {
+        const line = [command, ...args].join(" ");
+        calls.push(line);
+        if (command === "launchctl" && args[0] === "print") {
+          printChecks += 1;
+          // Still loaded on first 2 checks, unloaded on 3rd
+          return { status: printChecks <= 2 ? 0 : 113 };
+        }
+        return { status: 0 };
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      spawnDetached,
+    });
+
+    expect(calls).toEqual([
+      "launchctl bootout gui/501/com.b4work.updater",
+      "launchctl print gui/501/com.b4work.updater",
+      "launchctl print gui/501/com.b4work.updater",
+      "launchctl print gui/501/com.b4work.updater",
+      `launchctl bootstrap gui/501 ${join(params.stagingDir, "com.b4work.updater.plist")}`,
+    ]);
+    expect(sleeps).toEqual([100, 100]);
+    expect(spawnDetached).not.toHaveBeenCalled();
+
+    // Verify generated runner script parses cleanly and job JSON includes lockPath
+    const job = JSON.parse(readFileSync(join(params.stagingDir, "install-job.json"), "utf8")) as {
+      lockPath?: string;
+    };
+    expect(job.lockPath).toBe(installLockPath(params.dataDir));
+    await execFileAsync(process.execPath, ["--check", join(params.stagingDir, "run-install.mjs")]);
+  });
+
+  it("throws a clear error instead of falling back to spawn(detached) when launchctl bootstrap fails on launchd-managed macOS", async () => {
+    const { params } = makeParams();
+    const spawnDetached = vi.fn();
+
+    await expect(
+      defaultLaunchInstaller(params, {
+        platform: "darwin",
+        uid: 501,
+        home: "/Users/alex",
+        env: { PATH: "/usr/bin:/bin", XPC_SERVICE_NAME: "com.b4work.daemon" },
+        nodePath: "/usr/local/bin/node",
+        run(command, args): LaunchCommandResult {
+          if (command === "launchctl" && args[0] === "print") return { status: 113 };
+          if (command === "launchctl" && args[0] === "bootstrap") {
+            return { status: 5, stderr: "Bootstrap failed: 5: Input/output error" };
+          }
+          return { status: 0 };
+        },
+        sleep: async () => {},
+        spawnDetached,
+      }),
+    ).rejects.toThrow(/macOS background updater.*Bootstrap failed.*still running.*b4work update/i);
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it("throws a clear error instead of falling back to spawn(detached) when systemd-run fails on systemd-managed Linux", async () => {
+    const { params } = makeParams();
+    const spawnDetached = vi.fn();
+
+    // Case 1: INVOCATION_ID present (running inside a systemd service cgroup)
+    await expect(
+      defaultLaunchInstaller(params, {
+        platform: "linux",
+        home: "/home/alex",
+        env: { INVOCATION_ID: "abc123" },
+        nodePath: "/usr/bin/node",
+        run(command): LaunchCommandResult {
+          if (command === "systemd-run") {
+            return { status: 1, stderr: "Failed to connect to bus: Permission denied" };
+          }
+          return { status: 1 };
+        },
+        spawnDetached,
+      }),
+    ).rejects.toThrow(
+      /Linux background updater.*Failed to connect to bus.*still running.*b4work update/i,
+    );
+    expect(spawnDetached).not.toHaveBeenCalled();
+
+    // Case 2: b4work.service active/registered under user systemd
+    await expect(
+      defaultLaunchInstaller(params, {
+        platform: "linux",
+        home: "/home/alex",
+        env: {},
+        nodePath: "/usr/bin/node",
+        existsSync: (p) => p.endsWith("b4work.service"),
+        run(command, args): LaunchCommandResult {
+          if (command === "systemd-run") return { status: 1, stderr: "Transient unit refused" };
+          if (command === "systemctl" && args[1] === "show-environment") return { status: 0 };
+          return { status: 1 };
+        },
+        spawnDetached,
+      }),
+    ).rejects.toThrow(/Linux background updater.*Transient unit refused.*b4work update/i);
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it("still falls back to spawn(detached) on Windows and unmanaged foreground environments", async () => {
+    // 1. Windows
+    const win = makeParams();
+    const winSpawn = vi.fn();
+    await defaultLaunchInstaller(win.params, {
+      platform: "win32",
+      home: "C:\\Users\\alex",
+      env: {},
+      nodePath: "C:\\Program Files\\nodejs\\node.exe",
+      spawnDetached: winSpawn,
+    });
+    expect(winSpawn).toHaveBeenCalledTimes(1);
+
+    // 2. Linux without systemd
+    const linux = makeParams();
+    const linuxSpawn = vi.fn();
+    await defaultLaunchInstaller(linux.params, {
+      platform: "linux",
+      home: "/home/alex",
+      env: {},
+      nodePath: "/usr/bin/node",
+      existsSync: () => false,
+      run: () => ({ status: 1, stderr: "No systemd" }),
+      spawnDetached: linuxSpawn,
+    });
+    expect(linuxSpawn).toHaveBeenCalledTimes(1);
+
+    // 3. Unmanaged foreground macOS (no launchd daemon registered or running)
+    const mac = makeParams();
+    const macSpawn = vi.fn();
+    await defaultLaunchInstaller(mac.params, {
+      platform: "darwin",
+      uid: 501,
+      home: "/Users/alex",
+      env: { PATH: "/usr/bin:/bin" },
+      nodePath: "/usr/local/bin/node",
+      existsSync: () => false,
+      run: () => ({ status: 113, stderr: "Could not find service" }),
+      sleep: async () => {},
+      spawnDetached: macSpawn,
+    });
+    expect(macSpawn).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("b4work update CLI command", () => {
@@ -999,4 +1367,222 @@ describe("b4work update CLI command", () => {
       "npx --yes https://github.com/alex/custom-fork/releases/download/v1.9.0/b4work.tgz install",
     );
   });
+
+  it("refuses `b4work update` before touching the network when install.lock is held, and holds the lock during updates", async () => {
+    const fakeHome = makeTempDir();
+    const dbPath = usualDbPath(fakeHome);
+    const dataDir = join(fakeHome, ".b4work");
+    const releaseDir = join(fakeHome, "release");
+    const fetchSpy = vi.fn<() => Promise<ReleaseFetchResult>>();
+
+    const lock = acquireInstallLock(dataDir, { source: "other-installer" });
+    expect(lock).not.toBeNull();
+    try {
+      const blockedBuf = captureIo();
+      const code = await runUpdateCommand({
+        dbPath,
+        home: fakeHome,
+        releaseDir,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: fetchSpy,
+        io: blockedBuf.io,
+      });
+      expect(code).toBe(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(blockedBuf.err()).toContain(INSTALL_LOCK_BUSY_MESSAGE);
+    } finally {
+      lock?.release();
+    }
+
+    // While runInstaller executes, install.lock is held and lockToken is passed; released afterward
+    let lockedDuringInstall = false;
+    let receivedToken: string | undefined;
+    const okBuf = captureIo();
+    const code = await runUpdateCommand({
+      dbPath,
+      home: fakeHome,
+      releaseDir,
+      currentVersion: "1.8.0",
+      defaultRepository: { repository: "example/b4work", source: "package" },
+      fetchLatestRelease: async () => ({
+        kind: "ok",
+        release: {
+          tagName: "v1.9.0",
+          htmlUrl: "https://github.com/example/b4work/releases/tag/v1.9.0",
+          publishedAt: null,
+          body: "",
+          draft: false,
+          prerelease: false,
+          hasTarballAsset: true,
+        },
+      }),
+      downloadReleaseTarball: async () => buildValidReleaseTarball("1.9.0"),
+      runInstaller: async (params) => {
+        lockedDuringInstall = isInstallLocked(dataDir);
+        receivedToken = params.lockToken;
+        return {
+          code: 0,
+          stdout: "B4Work 1.9.0 is running at http://127.0.0.1:4310\n",
+          stderr: "",
+        };
+      },
+      io: okBuf.io,
+    });
+    expect(code).toBe(0);
+    expect(lockedDuringInstall).toBe(true);
+    expect(typeof receivedToken).toBe("string");
+    expect(receivedToken?.length).toBeGreaterThan(10);
+    expect(isInstallLocked(dataDir)).toBe(false);
+  });
+
+  it("defaultRunUpdateInstaller returns immediately when already aborted without spawning", async () => {
+    const dir = makeTempDir();
+    const abort = new AbortController();
+    abort.abort(new Error("Cancelled."));
+    const result = await defaultRunUpdateInstaller({
+      nodePath: process.execPath,
+      cliPath: join(dir, "nonexistent.mjs"),
+      stagingDir: dir,
+      targetVersion: "1.9.0",
+      signal: abort.signal,
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe("Cancelled.");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "waits for child installer rollback to exit before deleting stagingDir on Ctrl-C, timeout, or SIGKILL escalation",
+    async () => {
+      // 1. Ctrl-C (AbortSignal): child traps SIGTERM, takes 120ms to roll back, checks stagingDir still exists
+      const fakeHome = makeTempDir();
+      const dbPath = usualDbPath(fakeHome);
+      const dataDir = join(fakeHome, ".b4work");
+      const markerPath = join(fakeHome, "rollback-marker.json");
+      const abort = new AbortController();
+
+      const childRollbackScript = `#!/usr/bin/env node
+import { existsSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(markerPath)};
+process.on("SIGTERM", () => {
+  setTimeout(() => {
+    writeFileSync(marker, JSON.stringify({
+      stagingExistedAtRollbackEnd: existsSync(process.cwd()),
+      hasLockToken: Boolean(process.env.B4WORK_INSTALL_LOCK_TOKEN),
+    }));
+    process.stderr.write("Error: Cancelled.\\nThe version you had is running again.\\n");
+    process.exit(1);
+  }, 120);
+});
+process.stdout.write("READY\\n");
+setInterval(() => {}, 1000);
+`;
+      const customTarball = buildTarGz([
+        { name: "package/", typeflag: "5" },
+        {
+          name: "package/package.json",
+          content: JSON.stringify({ name: "b4work", version: "1.9.0", type: "module" }),
+        },
+        { name: "package/b4work.mjs", content: childRollbackScript, mode: 0o755 },
+        { name: "package/lib/cli.js", content: "export {};\n" },
+        { name: "package/web/index.html", content: "<!doctype html><html></html>\n" },
+      ]);
+
+      let capturedStagingDir = "";
+      const cancelBuf = captureIo();
+      const cancelCode = await runUpdateCommand({
+        dbPath,
+        home: fakeHome,
+        releaseDir: join(fakeHome, "release"),
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: async () => ({
+          kind: "ok",
+          release: {
+            tagName: "v1.9.0",
+            htmlUrl: "https://github.com/example/b4work/releases/tag/v1.9.0",
+            publishedAt: null,
+            body: "",
+            draft: false,
+            prerelease: false,
+            hasTarballAsset: true,
+          },
+        }),
+        downloadReleaseTarball: async () => customTarball,
+        signal: abort.signal,
+        runInstaller: async (params) => {
+          capturedStagingDir = params.stagingDir;
+          setTimeout(() => abort.abort(new Error("Cancelled.")), 80);
+          return defaultRunUpdateInstaller({ ...params, killGraceMs: 2_000 });
+        },
+        io: cancelBuf.io,
+      });
+
+      expect(cancelCode).toBe(1);
+      expect(cancelBuf.err()).toContain("The version you had is running again.");
+      expect(existsSync(markerPath)).toBe(true);
+      const marker = JSON.parse(readFileSync(markerPath, "utf8")) as {
+        stagingExistedAtRollbackEnd: boolean;
+        hasLockToken: boolean;
+      };
+      expect(marker.stagingExistedAtRollbackEnd).toBe(true);
+      expect(marker.hasLockToken).toBe(true);
+      expect(existsSync(capturedStagingDir)).toBe(false);
+      expect(isInstallLocked(dataDir)).toBe(false);
+
+      // 2. Timeout waits for child's SIGTERM rollback before resolving
+      const timeoutDir = makeTempDir();
+      const timeoutMarker = join(timeoutDir, "timeout-rollback.txt");
+      const timeoutScript = join(timeoutDir, "child.mjs");
+      writeFileSync(
+        timeoutScript,
+        `import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => {
+  setTimeout(() => {
+    writeFileSync(${JSON.stringify(timeoutMarker)}, "rolled-back");
+    process.stderr.write("The version you had is running again.\\n");
+    process.exit(1);
+  }, 80);
+});
+setInterval(() => {}, 1000);
+`,
+      );
+      const timeoutRes = await defaultRunUpdateInstaller({
+        nodePath: process.execPath,
+        cliPath: timeoutScript,
+        stagingDir: timeoutDir,
+        targetVersion: "1.9.0",
+        timeoutMs: 80,
+        killGraceMs: 2_000,
+      });
+      expect(timeoutRes.code).toBe(1);
+      expect(existsSync(timeoutMarker)).toBe(true);
+      expect(timeoutRes.stderr).toContain("timed out");
+      expect(timeoutRes.stderr).toContain("The version you had is running again.");
+
+      // 3. Stubborn child ignoring SIGTERM gets escalated to SIGKILL after killGraceMs
+      const stuckDir = makeTempDir();
+      const stuckScript = join(stuckDir, "stuck.mjs");
+      writeFileSync(
+        stuckScript,
+        `process.on("SIGTERM", () => {});
+setInterval(() => {}, 1000);
+`,
+      );
+      const startMs = Date.now();
+      const stuckRes = await defaultRunUpdateInstaller({
+        nodePath: process.execPath,
+        cliPath: stuckScript,
+        stagingDir: stuckDir,
+        targetVersion: "1.9.0",
+        timeoutMs: 60,
+        killGraceMs: 120,
+      });
+      const elapsedMs = Date.now() - startMs;
+      expect(stuckRes.code).toBe(1);
+      expect(stuckRes.stderr).toContain("timed out");
+      expect(elapsedMs).toBeGreaterThanOrEqual(150);
+      expect(elapsedMs).toBeLessThan(2_000);
+    },
+  );
 });

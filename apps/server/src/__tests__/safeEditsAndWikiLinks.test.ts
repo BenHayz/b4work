@@ -406,11 +406,11 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
         pages: 1, // citingPage (target's own self-link is updated alongside the rename itself)
         items: 2, // activeItem + archivedItem
         comments: 1,
-        templates: 1,
-        spaceInstructions: 1,
       });
-      expect(renamed.linksLeftUntouched).toBe(2); // secretPage + Boat agentInstructions
-      expect(renamed.note).toBe("Links in Spaces you can't access were left untouched.");
+      // Closed Spaces are never scanned or counted (no link-count oracle), and protected Space
+      // settings (`itemTemplates` and `agentInstructions`) are never mutated by direct agent renames.
+      expect(renamed.linksLeftUntouched).toBeUndefined();
+      expect(renamed.note).toBeUndefined();
       // Never leak closed Space name, page title, or ID
       expect(JSON.stringify(renamed)).not.toContain("Boat");
       expect(JSON.stringify(renamed)).not.toContain("Private Boat Secret");
@@ -427,14 +427,14 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
       expect(core.listItemComments(activeItem.id).find((c) => c.id === comment.id)?.body).toBe(
         "Checked [[Metal Roof Plan|the plan]].",
       );
-      const updatedTemplate = core
+      const templateAfterAgent = core
         .listSpaceItemTemplates(house.space.id)
         .find((t) => t.id === template.id);
-      expect(updatedTemplate?.title).toBe("Inspect [[Metal Roof Plan]]");
-      expect(updatedTemplate?.description).toBe("Bring [[Metal Roof Plan]]");
-      expect(updatedTemplate?.subtasks).toEqual(["Review [[Metal Roof Plan]]"]);
+      expect(templateAfterAgent?.title).toBe("Inspect [[Roof Plan]]");
+      expect(templateAfterAgent?.description).toBe("Bring [[Roof Plan]]");
+      expect(templateAfterAgent?.subtasks).toEqual(["Review [[Roof Plan]]"]);
       expect(core.getSpace(house.space.id)?.settings.agentInstructions).toBe(
-        "Always read [[Metal Roof Plan]].",
+        "Always read [[Roof Plan]].",
       );
 
       // Closed Space and Trash stayed completely untouched!
@@ -451,7 +451,7 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
 
       // Agent undo_batch atomically reverts rename AND all accessible link updates!
       const undone = await agent.use("undo_batch", { batchId: renamed.batchId });
-      expect(undone.undone).toHaveLength(6);
+      expect(undone.undone).toHaveLength(5);
       expect(core.getPage(target.id)?.title).toBe("Roof Plan");
       expect(core.getPage(citingPage.id)?.contentMd).toContain("[[Roof Plan#Costs|Roof costs]]");
       expect(core.getItem(archivedItem.id)?.description).toBe("Archived ref to [[Roof Plan]].");
@@ -461,6 +461,81 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
       expect(core.getSpace(house.space.id)?.settings.agentInstructions).toBe(
         "Always read [[Roof Plan]].",
       );
+    });
+
+    it("omits closed-Space skip counts from HTTP and MCP responses and skips ask-first and archived Spaces on agent rename", async () => {
+      const askSpace = core.createSpace({ name: "WorkshopAsk", template: "project" }).space;
+      const archivedSpace = core.createSpace({ name: "OldHouse", template: "project" }).space;
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", {
+        spaceId: house.space.id,
+        enabled: true,
+        settings: { access: "change" },
+      });
+      core.setModuleConfig("agents", {
+        spaceId: askSpace.id,
+        enabled: true,
+        settings: { access: "ask" },
+      });
+      core.setModuleConfig("agents", {
+        spaceId: archivedSpace.id,
+        enabled: true,
+        settings: { access: "change" },
+      });
+      core.setModuleConfig("agents", { spaceId: boat.space.id, enabled: false });
+
+      const target = core.createPage({
+        spaceId: house.space.id,
+        title: "Pump Manual",
+        contentMd: "Pump details",
+      });
+      const houseRef = core.createPage({
+        spaceId: house.space.id,
+        title: "House Ops",
+        contentMd: "See [[Pump Manual]]",
+      });
+      const askRef = core.createPage({
+        spaceId: askSpace.id,
+        title: "Workshop Ops",
+        contentMd: "See [[Pump Manual]]",
+      });
+      const archivedRef = core.createPage({
+        spaceId: archivedSpace.id,
+        title: "Archive Ops",
+        contentMd: "See [[Pump Manual]]",
+      });
+      core.updateSpace(archivedSpace.id, { archivedAt: "2026-12-24T12:00:00.000Z" });
+      const closedRef = core.createPage({
+        spaceId: boat.space.id,
+        title: "Closed Ops",
+        contentMd: "See [[Pump Manual]]",
+      });
+
+      // Verify HTTP POST /api/commands/pages.update omits skippedClosedSpaceLinks for agents
+      const app = createApp(core, { authToken: "human-token", agentToken: "agent-token" });
+      const httpRes = await app.request("/api/commands/pages.update", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer agent-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          id: target.id,
+          title: "Well Pump Manual",
+          refactorWikiLinks: true,
+        }),
+      });
+      expect(httpRes.status).toBe(200);
+      const httpJson = (await httpRes.json()) as {
+        effects?: Record<string, unknown>;
+      };
+      expect(httpJson.effects?.refactoredPages).toBe(1);
+      expect(httpJson.effects?.skippedClosedSpaceLinks).toBeUndefined();
+
+      expect(core.getPage(houseRef.id)?.contentMd).toBe("See [[Well Pump Manual]]");
+      expect(core.getPage(askRef.id)?.contentMd).toBe("See [[Pump Manual]]");
+      expect(core.getPage(archivedRef.id)?.contentMd).toBe("See [[Pump Manual]]");
+      expect(core.getPage(closedRef.id)?.contentMd).toBe("See [[Pump Manual]]");
     });
 
     it("updates archived items, trashed entities, Space templates, instructions, and user page templates on human rename with atomic undo/redo", () => {
@@ -498,6 +573,9 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
         name: "Season Log",
         contentMd: "Linked to [[Garden Spec]].",
       });
+      core.updateSpace(house.space.id, {
+        settings: { ...house.space.settings, agentInstructions: "Follow [[Garden Spec]]." },
+      });
 
       const outcome = core.updatePageWithRefactor(
         target.id,
@@ -508,12 +586,16 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
       expect(outcome.refactoredPages).toBe(1); // trashedPage
       expect(outcome.refactoredItems).toBe(2); // archivedItem + trashedItem
       expect(outcome.refactoredTemplates).toBe(2); // itemTemplate + pageTemplate
+      expect(outcome.refactoredInstructions).toBe(1); // house agentInstructions
       expect(outcome.batchId).toBeTruthy();
 
       expect(core.getItem(archivedItem.id)?.description).toBe("See [[Orchard Spec]]");
       expect(
         core.listSpaceItemTemplates(house.space.id).find((t) => t.id === itemTemplate.id)?.title,
       ).toBe("Prep [[Orchard Spec]]");
+      expect(core.getSpace(house.space.id)?.settings.agentInstructions).toBe(
+        "Follow [[Orchard Spec]].",
+      );
       expect(core.listUserPageTemplates().find((t) => t.id === pageTemplate.id)?.contentMd).toBe(
         "Linked to [[Orchard Spec]].",
       );
@@ -522,6 +604,9 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
       core.undoBatch(outcome.batchId as string, USER);
       expect(core.getPage(target.id)?.title).toBe("Garden Spec");
       expect(core.getItem(archivedItem.id)?.description).toBe("See [[Garden Spec]]");
+      expect(core.getSpace(house.space.id)?.settings.agentInstructions).toBe(
+        "Follow [[Garden Spec]].",
+      );
       expect(core.listUserPageTemplates().find((t) => t.id === pageTemplate.id)?.contentMd).toBe(
         "Linked to [[Garden Spec]].",
       );
@@ -534,7 +619,8 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
       expect(core.getPage(trashedPage.id)?.contentMd).toBe("Trashed page ref [[Orchard Spec]]");
     });
 
-    it("reports linksLeftUntouched cleanly when an agent renames a page to a title with wiki-link delimiters", async () => {
+    it("reports linksLeftUntouched cleanly when an agent renames a page to a title with wiki-link delimiters without counting closed Spaces", async () => {
+      core.setModuleConfig("agents", { spaceId: boat.space.id, enabled: false });
       const target = core.createPage({
         spaceId: house.space.id,
         title: "Budget",
@@ -544,6 +630,11 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
         spaceId: house.space.id,
         title: "Summary",
         contentMd: "See [[Budget]]",
+      });
+      core.createPage({
+        spaceId: boat.space.id,
+        title: "Closed Summary",
+        contentMd: "Private [[Budget]]",
       });
 
       const res = await agent.use("write_page", {
@@ -631,6 +722,89 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
       expect(core.getPageBacklinks(boatNotes.id).backlinks.map((b) => b.title)).toEqual([
         "Boat Hub",
       ]);
+    });
+
+    it("resolves titleExact pages in archived Spaces, prefers active Spaces on ties, and keeps closed Spaces hidden from agents", async () => {
+      const archivedSpace = core.createSpace({ name: "Old Barn", template: "project" });
+      const archivedOnly = core.createPage({
+        spaceId: archivedSpace.space.id,
+        title: "Barn Spec",
+        contentMd: "# Barn Spec\n\n## Timber\nOak beams",
+      });
+      const activeNotes = core.createPage({
+        spaceId: house.space.id,
+        title: "Shared Notes",
+        contentMd: "Active house notes",
+      });
+      const archivedNotes = core.createPage({
+        spaceId: archivedSpace.space.id,
+        title: "Shared Notes",
+        contentMd: "Old barn notes",
+      });
+      // Give archivedNotes a newer updatedAt so sorting must explicitly prefer active Spaces
+      core.conn.db
+        .prepare("UPDATE pages SET updated_at = ? WHERE id = ?")
+        .run("2026-12-25T10:00:00.000Z", activeNotes.id);
+      core.conn.db
+        .prepare("UPDATE pages SET updated_at = ? WHERE id = ?")
+        .run("2026-12-26T10:00:00.000Z", archivedNotes.id);
+
+      const closedArchived = core.createSpace({ name: "Secret Vault", template: "project" });
+      core.setModuleConfig("agents", { spaceId: closedArchived.space.id, enabled: false });
+      core.createPage({
+        spaceId: closedArchived.space.id,
+        title: "Vault Blueprint",
+        contentMd: "Top secret",
+      });
+
+      core.updateSpace(archivedSpace.space.id, { archivedAt: "2026-12-27T00:00:00.000Z" });
+      core.updateSpace(closedArchived.space.id, { archivedAt: "2026-12-27T00:00:00.000Z" });
+
+      // 1. titleExact finds the archived Space page, while general listing/titleContains still hide it
+      expect(core.listPages({ titleExact: "Barn Spec" }).map((p) => p.id)).toEqual([
+        archivedOnly.id,
+      ]);
+      expect(core.listPages({ titleContains: "Barn Spec" })).toEqual([]);
+
+      // 2. Active Space wins ahead of archived Space even with older updatedAt, while same-Space still wins first
+      expect(
+        core
+          .listPages({ titleExact: "Shared Notes", preferSpaceId: boat.space.id })
+          .map((p) => p.id),
+      ).toEqual([activeNotes.id, archivedNotes.id]);
+      expect(
+        core
+          .listPages({ titleExact: "Shared Notes", preferSpaceId: archivedSpace.space.id })
+          .map((p) => p.id),
+      ).toEqual([archivedNotes.id, activeNotes.id]);
+
+      // Backlinks resolve identically: link from Boat resolves to activeNotes ahead of archivedNotes
+      const boatLinkPage = core.createPage({
+        spaceId: boat.space.id,
+        title: "Boat Links",
+        contentMd: "See [[Shared Notes]] and [[Barn Spec]].",
+      });
+      const outgoing = core.getPageBacklinks(boatLinkPage.id).outgoing;
+      expect(outgoing.find((o) => o.target === "Shared Notes")?.pageId).toBe(activeNotes.id);
+      expect(outgoing.find((o) => o.target === "Barn Spec")?.pageId).toBe(archivedOnly.id);
+
+      // 3. Closed Spaces (even archived ones) stay hidden from agents under GET /api/pages?titleExact=...
+      const app = createApp(core, { authToken: "human-token", agentToken: "agent-token" });
+      const humanRes = await app.request(
+        `/api/pages?titleExact=${encodeURIComponent("Vault Blueprint")}`,
+        { headers: { authorization: "Bearer human-token" } },
+      );
+      expect(humanRes.status).toBe(200);
+      expect(((await humanRes.json()) as { pages: Array<{ title: string }> }).pages).toHaveLength(
+        1,
+      );
+
+      const agentRes = await app.request(
+        `/api/pages?titleExact=${encodeURIComponent("Vault Blueprint")}`,
+        { headers: { authorization: "Bearer agent-token" } },
+      );
+      expect(agentRes.status).toBe(200);
+      expect(((await agentRes.json()) as { pages: Array<{ title: string }> }).pages).toEqual([]);
     });
   });
 });

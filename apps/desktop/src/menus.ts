@@ -91,12 +91,12 @@ export function createAppMenu(windows: Windows) {
           {
             label: "Back",
             accelerator: "Command+[",
-            click: () => pageInFront()?.navigationHistory.goBack(),
+            click: () => windows.goBack(),
           },
           {
             label: "Forward",
             accelerator: "Command+]",
-            click: () => pageInFront()?.navigationHistory.goForward(),
+            click: () => windows.goForward(),
           },
           { role: "reload" },
           { type: "separator" },

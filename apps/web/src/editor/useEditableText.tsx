@@ -202,7 +202,7 @@ export function useEditableText(options: EditableTextOptions): {
               message="Something went wrong while opening the formatted editor. You can edit the Markdown below and save."
               onSave={async (nextMarkdown) => {
                 onChange(nextMarkdown);
-                editor.onSave?.();
+                await editor.onSave?.();
               }}
               onRetry={retry}
             />

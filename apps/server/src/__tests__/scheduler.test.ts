@@ -127,4 +127,148 @@ describe("startRoutineScheduler", () => {
       vi.useRealTimers();
     }
   });
+
+  it("catches timezoneSync and SQLite busy/full/corrupt errors inside tickNow and setInterval without unhandled rejections", async () => {
+    const core = new B4WorkCore(":memory:");
+    cores.push(core);
+    for (const r of core.listRoutines()) {
+      core.updateRoutine(r.id, { enabled: false });
+    }
+
+    const warnings: unknown[][] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((...args) => {
+      warnings.push(args);
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    let failTz = true;
+    let failListMode: "busy" | "full" | "corrupt" | null = "busy";
+    const listSpy = vi.spyOn(core, "listRoutines").mockImplementation(() => {
+      if (failListMode === "busy") {
+        const err = new Error("database is locked") as Error & { errstr?: string };
+        err.errstr = "SQLITE_BUSY";
+        throw err;
+      }
+      if (failListMode === "full") {
+        const err = new Error("database or disk is full") as Error & { errstr?: string };
+        err.errstr = "SQLITE_FULL";
+        throw err;
+      }
+      if (failListMode === "corrupt") {
+        throw new Error("database disk image is malformed");
+      }
+      return [];
+    });
+
+    const handle = startRoutineScheduler(core, {
+      intervalMs: 25,
+      timezoneSync: {
+        pinned: false,
+        getCurrentTimeZone: () => "UTC",
+        syncIfDue: () => false,
+        syncNow: () => {
+          if (failTz) throw new Error("tz fs failure");
+          return false;
+        },
+        applyBrowserHint: () => false,
+        applyDaemonHint: () => false,
+        onChange: () => () => {},
+      },
+    });
+
+    try {
+      // 1. Both timezoneSync.syncNow() and listRoutines() throwing SQLITE_BUSY resolve cleanly
+      await expect(handle.tickNow()).resolves.toBeUndefined();
+      expect(warnings.some((w) => String(w[0]).includes("timezone sync failed"))).toBe(true);
+      expect(warnings.some((w) => String(w[0]).includes("routine listing failed"))).toBe(true);
+
+      // 2. SQLITE_FULL and corrupt DB errors also resolve cleanly and leave scheduler usable
+      failTz = false;
+      failListMode = "full";
+      await expect(handle.tickNow()).resolves.toBeUndefined();
+
+      failListMode = "corrupt";
+      await expect(handle.tickNow()).resolves.toBeUndefined();
+
+      // 3. Interval ticks recover cleanly and never produce unhandled rejections
+      failListMode = "busy";
+      await new Promise((r) => setTimeout(r, 80));
+      failListMode = null;
+      await expect(handle.tickNow()).resolves.toBeUndefined();
+      expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+      expect(unhandled).toEqual([]);
+    } finally {
+      await handle.drain();
+      process.off("unhandledRejection", onUnhandled);
+      listSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("drain() waits for an in-flight async routine run before resolving", async () => {
+    const core = new B4WorkCore(":memory:");
+    cores.push(core);
+
+    const routines = core.listRoutines();
+    const weekly = routines.find((r) => r.kind === "weekly_review_page");
+    expect(weekly).toBeTruthy();
+    if (!weekly) return;
+
+    for (const r of routines) {
+      core.updateRoutine(r.id, { enabled: r.id === weekly.id });
+    }
+    core.conn.db.prepare("UPDATE scheduled_routines SET updated_at = '2026-12-01'").run();
+
+    let releaseRoutine!: () => void;
+    let routineStarted = false;
+    let routineFinished = false;
+    const runSpy = vi.spyOn(core, "runRoutine").mockImplementation(async () => {
+      routineStarted = true;
+      await new Promise<void>((res) => {
+        releaseRoutine = res;
+      });
+      routineFinished = true;
+      return {
+        run: {
+          id: "run-1",
+          routineId: weekly.id,
+          startedAt: core.nowIso(),
+          finishedAt: core.nowIso(),
+          status: "ok",
+          summary: "done",
+          detail: {},
+        },
+        routine: weekly,
+        batchId: null,
+      };
+    });
+
+    const handle = startRoutineScheduler(core, { intervalMs: 60_000 });
+    try {
+      const tickPromise = handle.tickNow();
+      expect(routineStarted).toBe(true);
+
+      let drained = false;
+      const drainPromise = handle.drain().then(() => {
+        drained = true;
+      });
+
+      // Give microtasks a chance to settle — drain MUST still wait for runRoutine!
+      await new Promise((r) => setTimeout(r, 20));
+      expect(routineFinished).toBe(false);
+      expect(drained).toBe(false);
+
+      releaseRoutine();
+      await Promise.all([tickPromise, drainPromise]);
+      expect(routineFinished).toBe(true);
+      expect(drained).toBe(true);
+    } finally {
+      runSpy.mockRestore();
+      handle.stop();
+    }
+  });
 });

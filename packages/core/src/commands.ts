@@ -1783,6 +1783,117 @@ export class CommandRegistry {
     return COMMAND_MAP.has(commandId) && !PROPOSAL_BLOCKED_COMMANDS.has(commandId);
   }
 
+  /**
+   * Rejects privileged / internal item and page fields (`id`, `source`, `externalRef`, arbitrary
+   * `meta`) for agent callers BEFORE Zod strips unknown keys or hits DB uniqueness lookups.
+   */
+  assertAgentRawCommandPayload(
+    commandId: string,
+    rawPayload: unknown,
+    mode: "command" | "proposal" = "command",
+  ): void {
+    if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) return;
+    const errorCode = mode === "proposal" ? "VALIDATION" : "FORBIDDEN";
+    const subject =
+      mode === "proposal" ? `Proposals for "${commandId}"` : `Agents running "${commandId}"`;
+    const ALLOWED_CREATE_META_KEYS = new Set(["links", "startTime"]);
+
+    const checkCreateItemObj = (rawObj: unknown, cmdName: string) => {
+      if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return;
+      const obj = rawObj as Record<string, unknown>;
+      if (Object.hasOwn(obj, "id") && obj.id !== undefined) {
+        throw new B4WorkError(errorCode, `${subject} cannot specify an explicit item ID.`);
+      }
+      if (Object.hasOwn(obj, "source") && obj.source !== undefined) {
+        throw new B4WorkError(errorCode, `${subject} cannot specify item source.`);
+      }
+      if (Object.hasOwn(obj, "externalRef") && obj.externalRef !== undefined) {
+        throw new B4WorkError(errorCode, `${subject} cannot set externalRef on items.`);
+      }
+      if (
+        Object.hasOwn(obj, "meta") &&
+        obj.meta !== undefined &&
+        obj.meta !== null &&
+        typeof obj.meta === "object" &&
+        !Array.isArray(obj.meta)
+      ) {
+        const metaObj = obj.meta as Record<string, unknown>;
+        if (Object.hasOwn(metaObj, "email") || metaObj.connector === "email") {
+          throw new B4WorkError(errorCode, "Agents cannot set verified email metadata.");
+        }
+        const extraMetaKeys = Object.keys(metaObj).filter((k) => !ALLOWED_CREATE_META_KEYS.has(k));
+        if (extraMetaKeys.length > 0) {
+          throw new B4WorkError(
+            errorCode,
+            `${mode === "proposal" ? `Proposals for "${cmdName}"` : `Agents running "${cmdName}"`} cannot set internal meta keys (${extraMetaKeys.join(", ")})`,
+          );
+        }
+      }
+    };
+
+    const checkUpdateItemObj = (rawObj: unknown) => {
+      if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return;
+      const obj = rawObj as Record<string, unknown>;
+      if (Object.hasOwn(obj, "source") && obj.source !== undefined) {
+        throw new B4WorkError(errorCode, `${subject} cannot modify item source.`);
+      }
+      if (Object.hasOwn(obj, "externalRef") && obj.externalRef !== undefined) {
+        throw new B4WorkError(errorCode, `${subject} cannot modify item externalRef.`);
+      }
+      if (Object.hasOwn(obj, "meta") && obj.meta !== undefined) {
+        if (
+          obj.meta &&
+          typeof obj.meta === "object" &&
+          !Array.isArray(obj.meta) &&
+          (Object.hasOwn(obj.meta, "email") ||
+            (obj.meta as Record<string, unknown>).connector === "email")
+        ) {
+          throw new B4WorkError(errorCode, "Agents cannot modify verified email metadata.");
+        }
+        throw new B4WorkError(
+          errorCode,
+          `${subject} cannot set meta directly; use addLinks, removeLinkUrls, clearLinks, or startTime instead`,
+        );
+      }
+    };
+
+    if (commandId === "items.create") {
+      checkCreateItemObj(rawPayload, "items.create");
+    } else if (commandId === "items.create_plan") {
+      const items = (rawPayload as { items?: unknown }).items;
+      if (Array.isArray(items)) {
+        for (const rawItem of items) {
+          checkCreateItemObj(rawItem, "items.create_plan");
+          if (
+            rawItem &&
+            typeof rawItem === "object" &&
+            Array.isArray((rawItem as { subtasks?: unknown }).subtasks)
+          ) {
+            for (const rawSub of (rawItem as { subtasks: unknown[] }).subtasks) {
+              checkCreateItemObj(rawSub, "items.create_plan");
+            }
+          }
+        }
+      }
+    } else if (commandId === "items.update") {
+      checkUpdateItemObj(rawPayload);
+    } else if (commandId === "items.bulk_update") {
+      const patch = (rawPayload as { patch?: unknown }).patch;
+      if (patch && typeof patch === "object" && !Array.isArray(patch)) {
+        const patchObj = patch as Record<string, unknown>;
+        if (Object.hasOwn(patchObj, "id") && patchObj.id !== undefined) {
+          throw new B4WorkError(errorCode, `${subject} cannot modify item ID.`);
+        }
+        checkUpdateItemObj(patchObj);
+      }
+    } else if (commandId === "pages.create") {
+      const obj = rawPayload as Record<string, unknown>;
+      if (Object.hasOwn(obj, "id") && obj.id !== undefined) {
+        throw new B4WorkError(errorCode, `${subject} cannot specify an explicit page ID.`);
+      }
+    }
+  }
+
   validateProposalCommand(
     commandId: string,
     rawPayload: unknown,
@@ -1834,62 +1945,8 @@ export class CommandRegistry {
         }
       }
     }
-    // Internal item metadata (`waitingSince`, sync keys, etc.) is never part of a proposal:
-    // item updates must use incremental link fields (`addLinks`, `removeLinkUrls`, `clearLinks`),
-    // and new-item/plan proposals may only attach `meta.links`.
-    if (
-      commandId === "items.update" &&
-      rawPayload &&
-      typeof rawPayload === "object" &&
-      Object.hasOwn(rawPayload, "meta") &&
-      (rawPayload as { meta?: unknown }).meta !== undefined
-    ) {
-      throw new B4WorkError(
-        "VALIDATION",
-        'Proposals for "items.update" cannot set meta directly; use addLinks, removeLinkUrls, or clearLinks instead',
-      );
-    }
-    const checkCreateMeta = (rawObj: unknown, cmdName: string) => {
-      if (
-        rawObj &&
-        typeof rawObj === "object" &&
-        (rawObj as { meta?: unknown }).meta &&
-        typeof (rawObj as { meta?: unknown }).meta === "object" &&
-        !Array.isArray((rawObj as { meta?: unknown }).meta)
-      ) {
-        const extraMetaKeys = Object.keys(
-          (rawObj as { meta: Record<string, unknown> }).meta,
-        ).filter((k) => k !== "links");
-        if (extraMetaKeys.length > 0) {
-          throw new B4WorkError(
-            "VALIDATION",
-            `Proposals for "${cmdName}" cannot set internal meta keys (${extraMetaKeys.join(", ")})`,
-          );
-        }
-      }
-    };
-    if (commandId === "items.create") {
-      checkCreateMeta(rawPayload, "items.create");
-    }
-    if (
-      commandId === "items.create_plan" &&
-      rawPayload &&
-      typeof rawPayload === "object" &&
-      Array.isArray((rawPayload as { items?: unknown }).items)
-    ) {
-      for (const rawItem of (rawPayload as { items: unknown[] }).items) {
-        checkCreateMeta(rawItem, "items.create_plan");
-        if (
-          rawItem &&
-          typeof rawItem === "object" &&
-          Array.isArray((rawItem as { subtasks?: unknown }).subtasks)
-        ) {
-          for (const rawSub of (rawItem as { subtasks: unknown[] }).subtasks) {
-            checkCreateMeta(rawSub, "items.create_plan");
-          }
-        }
-      }
-    }
+    // Block explicit IDs, source/externalRef spoofing, and internal item metadata BEFORE Zod parses!
+    this.assertAgentRawCommandPayload(commandId, rawPayload, "proposal");
     const parsed = def.inputSchema.parse(rawPayload) as Record<string, unknown>;
     const validateMetaLinks = (meta: unknown) => {
       if (meta && typeof meta === "object") {
@@ -2183,6 +2240,10 @@ export class CommandRegistry {
     const def = COMMAND_MAP.get(commandId);
     if (!def) {
       throw new B4WorkError("NOT_FOUND", `Unknown command: ${commandId}`);
+    }
+
+    if (options.actor?.type === "agent" && !options.allowInternalAgentFields) {
+      this.assertAgentRawCommandPayload(commandId, rawInput, "command");
     }
 
     const parsed = def.inputSchema.parse(rawInput);

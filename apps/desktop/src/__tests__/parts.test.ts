@@ -533,9 +533,19 @@ describe.skipIf(process.platform === "win32")("where the terminal looks for prog
   }
 
   it("is what the shell of this person says, without its greeting", async () => {
-    const path = "/Users/alex/.local/bin:/usr/bin";
+    const path = "/Users/alex/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     const talkative = shell(`echo "Welcome back"\nPATH=${path}\neval "$2"\necho "Bye"`);
     expect(await terminalPath(talkative)).toBe(path);
+  });
+
+  it("reads the exported colon-separated PATH even in fish-like shells and preserves system directories", async () => {
+    const expected = "/opt/homebrew/bin:/Users/alex/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    // Simulate a shell where expanding `$PATH` directly would corrupt the list, while exported
+    // environment PATH (read via `/usr/bin/printenv PATH`) stays colon-separated.
+    const fishLike = shell(
+      `echo "Welcome to fish"\nexport PATH="/opt/homebrew/bin:/Users/alex/.local/bin"\n/bin/sh -c "$2"`,
+    );
+    expect(await terminalPath(fishLike)).toBe(expected);
   });
 
   it("is where most people have their programs when the shell doesn't say it", async () => {

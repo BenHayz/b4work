@@ -55,6 +55,79 @@ export function sanitizeItemsForAgent(
   return items.map((item) => sanitizeItemForAgent(core, item, access));
 }
 
+function isItemLike(value: unknown): value is Item {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    typeof (value as { id?: unknown }).id === "string" &&
+    Array.isArray((value as { blockedByIds?: unknown }).blockedByIds) &&
+    typeof (value as { meta?: unknown }).meta === "object" &&
+    (value as { meta?: unknown }).meta !== null
+  );
+}
+
+export function redactDeepRepoPath<T>(val: T): T {
+  if (!val || typeof val !== "object") return val;
+  if (Array.isArray(val)) {
+    return val.map((el) => redactDeepRepoPath(el)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    out[k] = k === "repoPath" ? null : redactDeepRepoPath(v);
+  }
+  return out as T;
+}
+
+/**
+ * Sanitizes command execution results returned to scoped agents (`POST /api/commands/:commandId`,
+ * ask-mode auto-approvals, and Standing-Order auto-approved proposals) so closed-Space
+ * `blockedByIds`, closed-Space `meta.cycleHistory` UUIDs, and `repoPath` values never leak.
+ */
+export function sanitizeAgentCommandResult<T>(
+  core: B4WorkCore,
+  commandId: string,
+  result: T,
+  access: AgentAccess,
+): T {
+  const redacted = redactDeepRepoPath(result);
+  if (!redacted || typeof redacted !== "object") return redacted;
+
+  if (isItemLike(redacted)) {
+    return sanitizeItemForAgent(core, redacted, access) as unknown as T;
+  }
+
+  if (Array.isArray(redacted)) {
+    return redacted.map((el) =>
+      isItemLike(el) ? sanitizeItemForAgent(core, el, access) : el,
+    ) as unknown as T;
+  }
+
+  const record = redacted as Record<string, unknown>;
+  let changed = false;
+  const next: Record<string, unknown> = { ...record };
+
+  if (isItemLike(record.item)) {
+    next.item = sanitizeItemForAgent(core, record.item, access);
+    changed = true;
+  }
+  if (Array.isArray(record.items)) {
+    next.items = record.items.map((el) =>
+      isItemLike(el) ? sanitizeItemForAgent(core, el, access) : el,
+    );
+    changed = true;
+  }
+  if (Array.isArray(record.subtasks)) {
+    next.subtasks = record.subtasks.map((el) =>
+      isItemLike(el) ? sanitizeItemForAgent(core, el, access) : el,
+    );
+    changed = true;
+  }
+
+  void commandId;
+  return (changed ? next : redacted) as T;
+}
+
 export function sanitizeSpaceOverviewForAgent(
   core: B4WorkCore,
   overview: SpaceOverview,

@@ -132,6 +132,8 @@ import {
   filterItemBacklinksForAgent,
   filterPageBacklinksForAgent,
   filterTodaySummaryForAgent,
+  redactDeepRepoPath,
+  sanitizeAgentCommandResult,
   sanitizeItemForAgent,
   sanitizeItemsForAgent,
   sanitizeSpaceOverviewForAgent,
@@ -489,25 +491,13 @@ function redactPatchRepoPath(
   return { ...patch, repoPath: null };
 }
 
-function redactDeepRepoPath<T>(val: T): T {
-  if (!val || typeof val !== "object") return val;
-  if (Array.isArray(val)) {
-    return val.map((el) => redactDeepRepoPath(el)) as unknown as T;
-  }
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-    out[k] = k === "repoPath" ? null : redactDeepRepoPath(v);
-  }
-  return out as T;
-}
-
-function redactProposalForAgent<T extends { payload: Record<string, unknown>; result: unknown }>(
-  proposal: T,
-): T {
+function redactProposalForAgent<
+  T extends { commandId: string; payload: Record<string, unknown>; result: unknown },
+>(core: B4WorkCore, proposal: T, access: ReturnType<B4WorkCore["getAgentAccess"]>): T {
   return {
     ...proposal,
     payload: redactDeepRepoPath(proposal.payload),
-    result: redactDeepRepoPath(proposal.result),
+    result: sanitizeAgentCommandResult(core, proposal.commandId, proposal.result, access),
   };
 }
 
@@ -1514,7 +1504,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ...((pageEffects?.refactoredInstructions ?? 0) > 0
           ? { refactoredInstructions: pageEffects?.refactoredInstructions }
           : {}),
-        ...((pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
+        ...(principal !== "agent" &&
+        mutationOpts.actor?.type !== "agent" &&
+        (pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
           ? { skippedClosedSpaceLinks: pageEffects?.skippedClosedSpaceLinks }
           : {}),
       };
@@ -1522,6 +1514,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     };
 
     if (principal === "agent") {
+      commands.assertAgentRawCommandPayload(commandId, body, "command");
       const parsed = commands.parseCommandInput(commandId, body);
       const touched = commands.collectTouchedSpacesForCommand(commandId, parsed);
       core.assertAgentsNotDisabled();
@@ -1564,7 +1557,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           const effects = buildCommandEffects();
           return c.json({
             commandId,
-            result: redactDeepRepoPath(outcome.executionResult),
+            result: sanitizeAgentCommandResult(core, commandId, outcome.executionResult, access),
             autoApproved: true,
             batchId: outcome.batchId,
             ...(effects ? { effects } : {}),
@@ -1579,7 +1572,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             queued: true,
             autoApproved: false,
             batchId: null,
-            proposal: redactProposalForAgent(outcome.proposal),
+            proposal: redactProposalForAgent(core, outcome.proposal, access),
           },
           202,
         );
@@ -1615,7 +1608,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
     }
     const effects = buildCommandEffects();
-    return c.json({ commandId, result, ...(effects ? { effects } : {}) });
+    const responseResult =
+      principal === "agent"
+        ? sanitizeAgentCommandResult(core, commandId, result, core.getAgentAccess())
+        : result;
+    return c.json({ commandId, result: responseResult, ...(effects ? { effects } : {}) });
   });
 
   // -------------------------------------------------------------------------
@@ -2974,7 +2971,16 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
               !access.canAccessSpace(habit.spaceId) &&
               (isId(habit.id, match) || isNamed(habit.title, match)),
           );
-          if (closed) core.assertAgentsAllowedForAgent(closed.habit.spaceId);
+          if (closed) {
+            if (closed.habit.spaceId === null) {
+              core.assertAgentsAllowedForAgent(null);
+            }
+            throw new B4WorkError(
+              "MODULE_DISABLED",
+              "This habit is in a Space where Agents are switched off.",
+              { moduleId: "agents", spaceId: null },
+            );
+          }
         }
       }
       return c.json({ habits: allowed, ...range });
@@ -3263,6 +3269,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (body && typeof body === "object" && body.refactorWikiLinks) {
       const parsed = UpdatePageInputSchema.parse(body);
       const outcome = core.updatePageWithRefactor(id, parsed, opts);
+      if (requestPrincipal.get(c.req.raw) === "agent" || opts.actor?.type === "agent") {
+        const { skippedClosedSpaceLinks: _omit, ...agentOutcome } = outcome;
+        return c.json(agentOutcome);
+      }
       return c.json(outcome);
     }
     const page = commands.execute("pages.update", { ...body, id }, opts);
@@ -3645,9 +3655,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ? rawProposals.filter((proposal) => canAgentSeeProposal(core, proposal, access))
       : rawProposals;
     const diffs = core.computeProposalDiffs(proposals, { includeTextDiffs: !isAgent });
-    if (isAgent) {
+    if (isAgent && access) {
       return c.json({
-        proposals: proposals.map(redactProposalForAgent),
+        proposals: proposals.map((proposal) => redactProposalForAgent(core, proposal, access)),
         diffs: redactProposalDiffsForAgent(diffs),
       });
     }
@@ -3699,7 +3709,25 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       (proposal, execOpts) => commands.execute(proposal.commandId, proposal.payload, execOpts),
       mutationOpts,
     );
-    return c.json(isAgent ? redactDeepRepoPath(outcome) : outcome, 201);
+    if (isAgent) {
+      const access = core.getAgentAccess();
+      const safeOutcome = {
+        ...outcome,
+        proposal: redactProposalForAgent(core, outcome.proposal, access),
+        ...(outcome.executionResult !== undefined
+          ? {
+              executionResult: sanitizeAgentCommandResult(
+                core,
+                parsed.commandId,
+                outcome.executionResult,
+                access,
+              ),
+            }
+          : {}),
+      };
+      return c.json(redactDeepRepoPath(safeOutcome), 201);
+    }
+    return c.json(outcome, 201);
   });
 
   app.get("/api/proposals/:id", (c) => {
@@ -4820,14 +4848,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(type ? {} : { "Content-Disposition": "attachment" }),
       // Files never change, because another content has another address
       "Cache-Control": "private, max-age=31536000, immutable",
-      // Whatever is in the file, a browser must not run it. Its viewer for PDF files is safe, and
-      // would not work with these rules.
+      // Whatever is in the file, a browser must not run it. PDFs use the browser's built-in viewer,
+      // which needs `object-src 'self'` without `sandbox`, while still blocking scripts, framing,
+      // base overrides, and form submissions.
       "X-Content-Type-Options": "nosniff",
-      ...(type === "application/pdf"
-        ? {}
-        : {
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-          }),
+      "Content-Security-Policy":
+        type === "application/pdf"
+          ? "default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+          : "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       "Cross-Origin-Resource-Policy": "same-origin",
       "X-Frame-Options": "DENY",
     });

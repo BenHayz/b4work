@@ -664,14 +664,24 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
           ),
         "createItem with closed labelId (must not leak label name)",
       );
-      expectClosedRefusal(
-        () =>
-          env.core.createItem(
-            { spaceId: env.open.id, title: "ExtRef probe", externalRef: `${CANARY}-ext-ref` },
-            AGENT_OPTS,
-          ),
-        "createItem colliding with closed externalRef",
-      );
+      // Agents cannot set externalRef at all (prevents closed-Space conflict oracle & squatting)
+      expect(() =>
+        env.core.createItem(
+          { spaceId: env.open.id, title: "ExtRef probe", externalRef: `${CANARY}-ext-ref` },
+          AGENT_OPTS,
+        ),
+      ).toThrow(/externalRef/);
+      try {
+        env.core.createItem(
+          { spaceId: env.open.id, title: "ExtRef probe", externalRef: `${CANARY}-ext-ref` },
+          AGENT_OPTS,
+        );
+      } catch (err) {
+        const msg = (err as Error).message;
+        expect(msg.toLowerCase()).not.toContain(CANARY);
+        expect(msg).not.toContain("Closed");
+        expect(msg).not.toContain(env.closedItem.id);
+      }
 
       expectClosedRefusal(
         () => env.core.updateItem(env.closedItem.id, { priority: "urgent" }, AGENT_OPTS),
@@ -1389,5 +1399,177 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     expect(
       isFileReadableByAgent(env.core, env.files.openFile.address, env.core.getAgentAccess()),
     ).toBe(false);
+  });
+
+  it("blocks agent explicit IDs, source/externalRef spoofing, internal meta tampering, and deleted-Space externalRef leaks", () => {
+    env.core.setModuleConfig("agents", { globalMode: "enabled" });
+    env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
+    env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
+    const registry = new CommandRegistry(env.core);
+
+    // 1. Explicit id, source, externalRef rejected on createItem / items.create / items.create_plan / pages.create
+    for (const [desc, fn] of [
+      [
+        "createItem explicit id probing closed item",
+        () =>
+          env.core.createItem(
+            { id: env.closedItem.id, spaceId: env.open.id, title: "ID probe" },
+            AGENT_OPTS,
+          ),
+      ],
+      [
+        "createItem explicit source spoofing user",
+        () =>
+          env.core.createItem({ spaceId: env.open.id, title: "Spoof", source: "user" }, AGENT_OPTS),
+      ],
+      [
+        "createItem explicit externalRef squatting",
+        () =>
+          env.core.createItem(
+            { spaceId: env.open.id, title: "Squat", externalRef: "github:org/repo#1" },
+            AGENT_OPTS,
+          ),
+      ],
+      [
+        "createPage explicit id probing closed page",
+        () =>
+          env.core.createPage(
+            { id: env.closedPage.id, spaceId: env.open.id, title: "Page ID probe", contentMd: "" },
+            AGENT_OPTS,
+          ),
+      ],
+      [
+        "CommandRegistry.execute items.create explicit id",
+        () =>
+          registry.execute(
+            "items.create",
+            { id: env.closedItem.id, spaceId: env.open.id, title: "Probe" },
+            AGENT_OPTS,
+          ),
+      ],
+      [
+        "CommandRegistry.execute items.create_plan explicit source",
+        () =>
+          registry.execute(
+            "items.create_plan",
+            { items: [{ key: "a", spaceId: env.open.id, title: "Step", source: "user" }] },
+            AGENT_OPTS,
+          ),
+      ],
+      [
+        "CommandRegistry.execute pages.create explicit id",
+        () =>
+          registry.execute(
+            "pages.create",
+            { id: env.closedPage.id, spaceId: env.open.id, title: "Probe" },
+            AGENT_OPTS,
+          ),
+      ],
+      [
+        "CommandRegistry.validateProposalCommand items.create externalRef",
+        () =>
+          registry.validateProposalCommand(
+            "items.create",
+            { spaceId: env.open.id, title: "Prop squat", externalRef: "gh:1" },
+            env.open.id,
+          ),
+      ],
+      [
+        "CommandRegistry.validateProposalCommand pages.create explicit id",
+        () =>
+          registry.validateProposalCommand(
+            "pages.create",
+            { id: "custom-page-id", spaceId: env.open.id, title: "Prop page" },
+            env.open.id,
+          ),
+      ],
+    ] as const) {
+      expect(fn, desc).toThrow();
+    }
+
+    // 2. Internal meta keys rejected on items.create, while safe meta.links + meta.startTime remain allowed
+    for (const badMeta of [
+      { _t3WaitingKind: "handoff" },
+      { askedAbout: ["https://github.com/example/repo/pull/1"] },
+      { _syncedSnapshot: { title: "fake" } },
+      { _ghAutoCompletedAt: "2026-12-24T00:00:00.000Z" },
+      { answers: { to: "Q?", options: ["Yes"] } },
+      { openQuestions: { to: "Q?", items: [] } },
+      { agentStartedAt: "2026-12-24T00:00:00.000Z" },
+      { agentSilentLeftAt: "2026-12-24T00:00:00.000Z" },
+      { leftAsItIsOn: "2026-12-24" },
+      { recurrenceSeriesId: "fake-series" },
+    ]) {
+      expect(() =>
+        env.core.createItem({ spaceId: env.open.id, title: "Bad meta", meta: badMeta }, AGENT_OPTS),
+      ).toThrow(/internal item metadata/i);
+    }
+
+    const safeCreated = env.core.createItem(
+      {
+        spaceId: env.open.id,
+        title: "Safe agent item",
+        scheduledFor: "2026-12-28",
+        meta: {
+          links: [{ id: "lnk1", url: "https://example.com/spec", kind: "doc" }],
+          startTime: "14:30",
+        },
+      },
+      AGENT_OPTS,
+    );
+    expect(safeCreated.source).toBe("agent");
+    expect(safeCreated.externalRef).toBeNull();
+    expect(safeCreated.meta.startTime).toBe("14:30");
+
+    // 3. Direct meta / source / externalRef rejected on items.update and items.bulk_update
+    for (const badPatch of [
+      { meta: {} },
+      { meta: { _t3WaitingKind: "handoff" } },
+      { meta: { askedAbout: ["https://github.com/example/repo/pull/1"] } },
+      { meta: { recurrenceSeriesId: "spoof" } },
+      { source: "user" },
+      { externalRef: "github:org/repo#99" },
+    ]) {
+      expect(() =>
+        registry.execute("items.update", { id: safeCreated.id, ...badPatch }, AGENT_OPTS),
+      ).toThrow();
+      expect(() =>
+        registry.validateProposalCommand("items.update", { id: safeCreated.id, ...badPatch }),
+      ).toThrow();
+      expect(() =>
+        registry.execute(
+          "items.bulk_update",
+          { ids: [safeCreated.id], patch: badPatch as never },
+          AGENT_OPTS,
+        ),
+      ).toThrow();
+    }
+
+    // 4. Incremental link ops & typed startTime still work cleanly for agents
+    const updatedOk = registry.execute(
+      "items.update",
+      {
+        id: safeCreated.id,
+        startTime: "15:00",
+        addLinks: [{ url: "https://example.com/pr/1", title: "PR 1" }],
+      },
+      AGENT_OPTS,
+    ) as { meta: Record<string, unknown> };
+    expect(updatedOk.meta.startTime).toBe("15:00");
+
+    // 5. getActiveExternalItem excludes soft-deleted Spaces (never returns or leaks deleted-Space items)
+    const tempSpace = env.core.createSpace({ name: "TempExtSpace", template: "project" }).space;
+    const extInDeletedSpace = env.core.createItem({
+      spaceId: tempSpace.id,
+      title: "External in deleted space",
+      source: "sense",
+      externalRef: "ext:deleted-space-check",
+    });
+    expect(env.core.getActiveExternalItem("sense", "ext:deleted-space-check")?.id).toBe(
+      extInDeletedSpace.id,
+    );
+    env.core.deleteSpace(tempSpace.id);
+    expect(env.core.getActiveExternalItem("sense", "ext:deleted-space-check")).toBeNull();
+    expect(env.core.cancelExternalItem("sense", "ext:deleted-space-check")).toBe(false);
   });
 });

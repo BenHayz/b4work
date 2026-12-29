@@ -83,6 +83,53 @@ describe("Today", () => {
       expect(core.getItem(water.id)?.daySlot).toBeNull();
       expect(plan()[0]).toBe("Water the plants");
     });
+
+    it("clears startTime when reordering a non-calendar timed item into Any time or another slot, while preserving calendar event times", () => {
+      const timed = core.createItem({
+        title: "Dentist",
+        scheduledFor: `${TODAY}T14:30`,
+        position: "a0",
+      });
+      const calEvent = core.createItem({
+        title: "15:00 Standup",
+        scheduledFor: TODAY,
+        position: "a1",
+        source: "sense",
+        externalRef: "ics:standup-1@example.com",
+        meta: { connector: "ics", startTime: "15:00" },
+      });
+
+      // Dragging non-calendar timed item to Any time (daySlot: null) clears startTime in one undoable batch
+      core.reorderTodayItems(
+        {
+          dateKey: TODAY,
+          moves: [
+            { id: timed.id, position: "a0", daySlot: null },
+            { id: calEvent.id, position: "a1" },
+          ],
+        },
+        { batchId: "clear-clock-time" },
+      );
+      expect(core.getItem(timed.id)?.daySlot).toBeNull();
+      expect(core.getItem(timed.id)?.meta.startTime).toBeUndefined();
+
+      core.undoBatch("clear-clock-time");
+      expect(core.getItem(timed.id)?.meta.startTime).toBe("14:30");
+
+      // Dragging non-calendar timed item to Morning sets daySlot and clears startTime
+      core.reorderTodayItems({
+        dateKey: TODAY,
+        moves: [
+          { id: timed.id, position: "a0", daySlot: "morning" },
+          { id: calEvent.id, position: "a1", daySlot: "morning" },
+        ],
+      });
+      expect(core.getItem(timed.id)?.daySlot).toBe("morning");
+      expect(core.getItem(timed.id)?.meta.startTime).toBeUndefined();
+      // Calendar event preserves its calendar clock time even when moved to Morning
+      expect(core.getItem(calEvent.id)?.daySlot).toBe("morning");
+      expect(core.getItem(calEvent.id)?.meta.startTime).toBe("15:00");
+    });
   });
 
   describe("What is left from earlier days", () => {

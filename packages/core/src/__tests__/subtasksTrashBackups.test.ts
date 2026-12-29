@@ -502,11 +502,12 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
   // -------------------------------------------------------------------------
 
   describe("#104 Archiving, canceling, and completing items with subtasks", () => {
-    it("archives open subtasks with the parent and restores them together, while leaving previously-archived and done subtasks untouched", () => {
+    it("archives all unarchived subtasks (open, completed, and canceled) with the parent and restores them together, while leaving previously-archived subtasks untouched", () => {
       const core = new B4WorkCore(":memory:");
       try {
         const { space, statuses } = core.createSpace({ name: "Bike shed", template: "project" });
         const doneStatus = statuses.find((s) => s.group === "done");
+        const canceledStatus = statuses.find((s) => s.group === "canceled");
         const todayKey = core.todayDateKey();
 
         const parent = core.createItem({ spaceId: space.id, title: "Overhaul the bike" });
@@ -529,6 +530,12 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
           title: "Clean the chain",
           statusId: doneStatus?.id,
         });
+        const canceledSub = core.createItem({
+          spaceId: space.id,
+          parentId: parent.id,
+          title: "Add basket",
+          statusId: canceledStatus?.id,
+        });
         const preArchivedSub = core.createItem({
           spaceId: space.id,
           parentId: parent.id,
@@ -536,7 +543,7 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         });
         core.updateItem(preArchivedSub.id, { archivedAt: "2026-12-20T10:00:00.000Z" });
 
-        // Archive parent -> cascades to the 2 open subtasks in ONE batch
+        // Archive parent -> cascades to ALL 4 unarchived descendants (open, completed, and canceled) in ONE batch
         const archiveEffects = {
           affectedSubtasks: 0,
           archivedBecauseNoCanceledStatus: false,
@@ -547,30 +554,37 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
           { archivedAt: core.nowIso(), waitingOn: null },
           { itemEffects: archiveEffects },
         );
-        expect(archiveEffects.affectedSubtasks).toBe(2);
+        expect(archiveEffects.affectedSubtasks).toBe(4);
         expect(core.getItem(openSub1.id)?.archivedAt).not.toBeNull();
         expect(core.getItem(openSub1.id)?.waitingOn).toBeNull();
         expect(core.getItem(openSub2.id)?.archivedAt).not.toBeNull();
-        // Done subtask was not open -> stayed unarchived
-        expect(core.getItem(doneSub.id)?.archivedAt).toBeNull();
+        expect(core.getItem(doneSub.id)?.archivedAt).not.toBeNull();
+        expect(core.getItem(doneSub.id)?.meta.archivedWithParentId).toBe(parent.id);
+        expect(core.getItem(canceledSub.id)?.archivedAt).not.toBeNull();
+        expect(core.getItem(canceledSub.id)?.meta.archivedWithParentId).toBe(parent.id);
+        expect(core.getItem(preArchivedSub.id)?.archivedAt).toBe("2026-12-20T10:00:00.000Z");
         // Today no longer shows archived subtasks!
         const todayAfterArchive = core.getTodaySummary(todayKey);
         expect(todayAfterArchive.scheduledItems.map((i) => i.id)).not.toContain(openSub1.id);
         expect(todayAfterArchive.needsMeItems.map((i) => i.id)).not.toContain(openSub1.id);
 
-        // Restoring parent restores the 2 subtasks archived with it, NOT preArchivedSub!
+        // Restoring parent restores all 4 subtasks archived with it, NOT preArchivedSub!
         const restoreEffects = {
           affectedSubtasks: 0,
           archivedBecauseNoCanceledStatus: false,
           openSubtaskIds: [] as string[],
         };
         core.updateItem(parent.id, { archivedAt: null }, { itemEffects: restoreEffects });
-        expect(restoreEffects.affectedSubtasks).toBe(2);
+        expect(restoreEffects.affectedSubtasks).toBe(4);
         expect(core.getItem(openSub1.id)?.archivedAt).toBeNull();
         expect(core.getItem(openSub2.id)?.archivedAt).toBeNull();
+        expect(core.getItem(doneSub.id)?.archivedAt).toBeNull();
+        expect(core.getItem(doneSub.id)?.meta.archivedWithParentId).toBeUndefined();
+        expect(core.getItem(canceledSub.id)?.archivedAt).toBeNull();
+        expect(core.getItem(canceledSub.id)?.meta.archivedWithParentId).toBeUndefined();
         expect(core.getItem(preArchivedSub.id)?.archivedAt).toBe("2026-12-20T10:00:00.000Z");
 
-        // Undo the restore -> re-archives parent + the 2 subtasks in one step!
+        // Undo the restore -> re-archives parent + all 4 subtasks in one step!
         const restoreEv = core
           .listEvents({ limit: 10 })
           .find((e) => e.action === "item.updated" && e.entityId === parent.id);
@@ -579,6 +593,8 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         expect(core.getItem(parent.id)?.archivedAt).not.toBeNull();
         expect(core.getItem(openSub1.id)?.archivedAt).not.toBeNull();
         expect(core.getItem(openSub2.id)?.archivedAt).not.toBeNull();
+        expect(core.getItem(doneSub.id)?.archivedAt).not.toBeNull();
+        expect(core.getItem(canceledSub.id)?.archivedAt).not.toBeNull();
       } finally {
         core.close();
       }
