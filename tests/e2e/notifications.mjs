@@ -43,8 +43,12 @@ test("notifications say what agents need, and a click on one leads there", async
 
   await page.goto(`${baseUrl}/settings/general`);
   const toggle = page.getByRole("switch", { name: "Show notifications" });
+  const alertsStreamReady = page.waitForResponse(
+    (res) => res.url().includes("/api/stream?alerts=1") && res.ok(),
+  );
   await toggle.click();
   await page.getByRole("button", { name: "Show an example" }).waitFor();
+  await alertsStreamReady;
   assert.deepEqual(await listShown(), ["Notifications are on"]);
 
   // While someone looks at B4Work, it says so itself
