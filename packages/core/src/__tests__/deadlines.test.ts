@@ -123,4 +123,59 @@ describe("deadlines on Today", () => {
     expect(dueTitles()).toEqual(["Send request", "Await reply"]);
     expect(badge()).toBe(2);
   });
+
+  it("clears stale putOffOn when dueAt is pulled earlier so the deadline reappears on Today", () => {
+    const snoozed = dueItem("Submit permit", "2026-12-24");
+    const parked = dueItem("Send contract", "2026-12-23");
+    core.updateItem(snoozed.id, { scheduledFor: "2026-12-28" });
+    core.rolloverItem({ id: parked.id, action: "later" });
+    expect(core.getItem(snoozed.id)?.meta.putOffOn).toBe(today);
+    expect(core.getItem(parked.id)?.meta.putOffOn).toBe(today);
+    expect(dueTitles()).toEqual([]);
+
+    // Pulling dueAt earlier to today or overdue clears meta.putOffOn and brings both back to Today
+    const dueToday = core.updateItem(snoozed.id, { dueAt: `${today}T23:59:59.000Z` });
+    const overdue = core.updateItem(parked.id, { dueAt: "2026-12-20T23:59:59.000Z" });
+    expect(dueToday.meta.putOffOn).toBeUndefined();
+    expect(overdue.meta.putOffOn).toBeUndefined();
+    expect(dueTitles()).toEqual(["Send contract", "Submit permit"]);
+    expect(badge()).toBe(2);
+
+    // Changing dueAt AND explicitly snoozing in the same human patch still puts the new deadline off
+    const resnoozed = core.updateItem(snoozed.id, {
+      dueAt: "2026-12-21T23:59:59.000Z",
+      scheduledFor: "2026-12-29",
+    });
+    expect(resnoozed.meta.putOffOn).toBe(today);
+    expect(dueTitles()).toEqual(["Send contract"]);
+  });
+
+  it("clears putOffOn when bringing a due-today item back from Later so a later agent reschedule cannot hide it", () => {
+    const item = dueItem("File quarterly return", today);
+    core.rolloverItem({ id: item.id, action: "later" });
+    expect(core.getItem(item.id)?.meta.putOffOn).toBe(today);
+    expect(dueTitles()).toEqual([]);
+
+    // Bringing it back from Later (unscheduled with waitingOn: null) clears putOffOn
+    const back = core.updateItem(item.id, { waitingOn: null });
+    expect(back.meta.putOffOn).toBeUndefined();
+    expect(dueTitles()).toEqual(["File quarterly return"]);
+
+    // A subsequent agent reschedule MUST NOT hide the deadline
+    core.updateItem(item.id, { scheduledFor: "2026-12-28" }, AGENT);
+    expect(core.getItem(item.id)?.meta.putOffOn).toBeUndefined();
+    expect(dueTitles()).toEqual(["File quarterly return"]);
+    expect(badge()).toBe(1);
+
+    // Same when put off again and brought back by scheduling for today (including with a clock time)
+    core.rolloverItem({ id: item.id, action: "later" });
+    expect(dueTitles()).toEqual([]);
+    const plannedToday = core.updateItem(item.id, { scheduledFor: `${today}T14:30` });
+    expect(plannedToday.meta.putOffOn).toBeUndefined();
+
+    core.rolloverItem({ id: item.id, action: "later" }, AGENT);
+    expect(core.getItem(item.id)?.meta.putOffOn).toBeUndefined();
+    expect(dueTitles()).toEqual(["File quarterly return"]);
+    expect(badge()).toBe(1);
+  });
 });

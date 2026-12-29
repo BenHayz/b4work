@@ -486,7 +486,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       const trelloItems = core.listItems({ spaceId: trelloSp?.id, includeCompleted: true });
       expect(trelloItems.every((i) => i.completedAt === null)).toBe(true);
 
-      // B4Work JSON v2: Canceled status with completedAt stays Canceled AND blockedByIds remap + undo/redo!
+      // B4Work JSON v2: Canceled status never persists completedAt (even if present in a legacy export) AND blockedByIds remap + undo/redo!
       const src = new B4WorkCore(":memory:");
       const dst = new B4WorkCore(":memory:");
       try {
@@ -498,10 +498,12 @@ describe("Wave 12D: Universal Local Importer", () => {
           title: "Canceled With Timestamp",
           statusId: canceledSt.id,
         });
-        src.updateItem(cancItem.id, {
+        const updatedCanc = src.updateItem(cancItem.id, {
           statusId: canceledSt.id,
           completedAt: "2026-04-01T10:00:00.000Z",
         });
+        expect(updatedCanc.statusId).toBe(canceledSt.id);
+        expect(updatedCanc.completedAt).toBeNull();
         const prereq = src.createItem({ spaceId: s1.space.id, title: "Prereq Task" });
         src.createItem({
           spaceId: s1.space.id,
@@ -509,7 +511,12 @@ describe("Wave 12D: Universal Local Importer", () => {
           blockedByIds: [prereq.id],
         });
 
-        const exported = JSON.stringify(buildWorkspaceJsonExport(src));
+        const exportedObj = buildWorkspaceJsonExport(src);
+        const exportedCanc = exportedObj.items.find((i) => i.title === "Canceled With Timestamp");
+        if (exportedCanc) {
+          exportedCanc.completedAt = "2026-04-01T10:00:00.000Z";
+        }
+        const exported = JSON.stringify(exportedObj);
         const imp = commitWorkspaceImport(dst, { format: "b4work_json", content: exported });
         const dstSp = dst.listSpaces().find((s) => s.name === "DepExport");
         if (!dstSp) throw new Error("Expected imported space");
@@ -517,7 +524,7 @@ describe("Wave 12D: Universal Local Importer", () => {
         const dstItems = dst.listItems({ spaceId: dstSp.id, includeCompleted: true });
         const impCanc = dstItems.find((i) => i.title === "Canceled With Timestamp");
         expect(dstStatuses.get(impCanc?.statusId ?? "")).toBe("canceled");
-        expect(impCanc?.completedAt).toBe("2026-04-01T10:00:00.000Z");
+        expect(impCanc?.completedAt).toBeNull();
 
         const impPrereq = dstItems.find((i) => i.title === "Prereq Task");
         const impDep = dstItems.find((i) => i.title === "Dependent Task");
