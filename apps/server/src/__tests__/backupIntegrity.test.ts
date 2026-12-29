@@ -426,7 +426,9 @@ describe("Server backup integrity, corrupt DB recovery, status counting, and doc
         cCore.createItem({ title: `Corrupt probe ${i} ${"payload ".repeat(25)}` });
       }
       corruptOpenTablePage(cCore, "items");
-      writeFileSync(`${corruptDb}-shm`, "active-shm-must-not-be-copied");
+      // The live WAL handle already has an active `-shm` sidecar on disk; avoid overwriting it
+      // directly (Windows locks memory-mapped `-shm` exclusively) and verify it is never copied.
+      expect(existsSync(`${corruptDb}-shm`)).toBe(true);
 
       const inspected = prepareLiveSqliteInspection(corruptDb, {
         fallbackToRawCopyOnCorrupt: true,
