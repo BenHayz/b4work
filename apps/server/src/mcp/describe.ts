@@ -7,6 +7,7 @@ import {
   extractItemMentions,
   type FieldChange,
   formatItemMention,
+  formatRepeatRuleDescription,
   getLocalTime,
   type Item,
   type ItemBacklink,
@@ -169,11 +170,18 @@ export const WAITING_ON = {
   date: "later",
 } as const satisfies Record<WaitingOn, string>;
 
-function describeRepeatRule({ frequency, interval, from }: RepeatRule) {
+function describeRepeatRule(rule: RepeatRule) {
   return {
-    frequency,
-    interval: interval === 1 ? undefined : interval,
-    from: from === "scheduled" ? undefined : from,
+    inWords: formatRepeatRuleDescription(rule),
+    frequency: rule.frequency,
+    interval: rule.interval === 1 ? undefined : rule.interval,
+    from: rule.from === "scheduled" ? undefined : rule.from,
+    weekdays: rule.weekdays,
+    monthWeekday: rule.monthWeekday,
+    monthLastDay: rule.monthLastDay || undefined,
+    until: rule.until,
+    count: rule.count,
+    breaks: rule.breaks,
   };
 }
 

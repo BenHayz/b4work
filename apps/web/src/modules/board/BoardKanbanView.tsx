@@ -156,9 +156,12 @@ export default function BoardKanbanView(props: SpaceViewProps) {
       const subtasks = res.affectedSubtasks
         ? ` and ${countOf(res.affectedSubtasks, "subtask")}`
         : "";
+      const repeatNote = res.lastOccurrence
+        ? "That was the last time."
+        : formatSingleEndedRepeatNote(res);
       const base = appendSentence(
         `Moved "${moved.title}"${subtasks} to ${moved.statusName}`,
-        formatSingleEndedRepeatNote(res),
+        repeatNote,
       );
       if (res.openSubtaskIds && res.openSubtaskIds.length > 0) {
         const n = res.openSubtaskIds.length;

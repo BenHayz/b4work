@@ -268,7 +268,11 @@ export function ItemBadges(props: {
           {props.subtaskCount?.completed}/{props.subtaskCount?.total}
         </Badge>
       )}
-      {item.repeatRule && <Badge icon={Repeat}>{formatRepeatRuleLabel(item.repeatRule)}</Badge>}
+      {item.repeatRule && (
+        <Badge icon={Repeat}>
+          {formatRepeatRuleLabel(item.repeatRule, { refYear: Number(todayKey.slice(0, 4)) })}
+        </Badge>
+      )}
       {day && !closed && (
         <Badge icon={Calendar} title={item.waitingOn === "other" ? "Ask again on" : "Scheduled"}>
           {capitalize(day)}

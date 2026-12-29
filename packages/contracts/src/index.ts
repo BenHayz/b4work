@@ -11,6 +11,14 @@ import {
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
 import { MAX_SPACE_AGENT_INSTRUCTIONS_LEN } from "./promptBuilder.ts";
 import { PROPOSAL_DIFF_ACTIONS } from "./proposalSummary.ts";
+import {
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
+  REPEAT_FREQUENCIES,
+  REPEAT_WEEKDAYS,
+  validateRepeatRule,
+} from "./recurrence.ts";
 import { REMINDER_TIME_RE } from "./reminders.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
@@ -165,17 +173,38 @@ export {
 } from "./quickParse.ts";
 export {
   appendSentence,
+  comingDates,
   computeNextOccurrenceDate,
+  describeMonthPosition,
   effectiveMonthlyAnchorDay,
   formatBulkEndedRepeatNote,
+  formatOrdinalDay,
+  formatRepeatBreakRange,
+  formatRepeatIntervalLabel,
+  formatRepeatRuleDescription,
   formatRepeatRuleLabel,
   formatSingleEndedRepeatNote,
+  isCalendarAnchoredRepeatRule,
+  isKnownRepeatFrequency,
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
   type NextOccurrenceResult,
   nextOccurrenceForItem,
+  REPEAT_FREQUENCIES,
+  REPEAT_MONTH_WEEKS,
+  REPEAT_WEEKDAYS,
   type RecurringItemLike,
+  type RepeatBreak,
+  type RepeatMonthWeek,
+  type RepeatMonthWeekday,
   type RepeatRuleLike,
+  type RepeatRuleValidationResult,
+  type RepeatWeekday,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
+  validateRepeatRule,
+  weekdayOfDateKey,
 } from "./recurrence.ts";
 export {
   DEFAULT_REMINDER_SETTINGS,
@@ -884,16 +913,58 @@ export type WaitingOn = z.infer<typeof WaitingOnSchema>;
 export const WaitingOnFilterSchema = z.union([WaitingOnSchema, z.literal("none")]);
 export type WaitingOnFilter = z.infer<typeof WaitingOnFilterSchema>;
 
-export const RepeatFrequencySchema = z.enum(["daily", "weekdays", "weekly", "monthly"]);
+export const RepeatFrequencySchema = z.enum(REPEAT_FREQUENCIES);
 export type RepeatFrequency = z.infer<typeof RepeatFrequencySchema>;
 
 export const RepeatFromSchema = z.enum(["scheduled", "completion"]);
 export type RepeatFrom = z.infer<typeof RepeatFromSchema>;
 
-export const RepeatRuleSchema = z.object({
+export const RepeatWeekdaySchema = z.enum(REPEAT_WEEKDAYS);
+
+export const RepeatMonthWeekSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(-1),
+]);
+
+export const RepeatMonthWeekdaySchema = z.object({
+  week: RepeatMonthWeekSchema,
+  weekday: RepeatWeekdaySchema,
+});
+
+export const RepeatBreakSchema = z
+  .object({
+    from: DateKeySchema,
+    to: DateKeySchema,
+  })
+  .refine((brk) => brk.from <= brk.to, {
+    message: "A repeat break's end date must be on or after its start date.",
+  });
+
+const RepeatRuleBaseSchema = z.object({
   frequency: RepeatFrequencySchema,
-  interval: z.number().int().min(1).max(365).default(1),
+  interval: z.number().int().min(1).max(MAX_REPEAT_INTERVAL).default(1),
   from: RepeatFromSchema.default("scheduled"),
+  weekdays: z.array(RepeatWeekdaySchema).min(1).max(7).optional(),
+  monthWeekday: RepeatMonthWeekdaySchema.optional(),
+  monthLastDay: z.boolean().optional(),
+  until: DateKeySchema.optional(),
+  count: z.number().int().min(1).max(MAX_REPEAT_COUNT).optional(),
+  breaks: z.array(RepeatBreakSchema).max(MAX_REPEAT_BREAKS).optional(),
+});
+
+export const RepeatRuleSchema = RepeatRuleBaseSchema.transform((raw, ctx) => {
+  const checked = validateRepeatRule(raw);
+  if (!checked.ok) {
+    ctx.addIssue({
+      code: "custom",
+      message: checked.error,
+    });
+    return z.NEVER;
+  }
+  return checked.value;
 });
 export type RepeatRule = z.infer<typeof RepeatRuleSchema>;
 
@@ -2063,6 +2134,18 @@ export const BatchCommentSummarySchema = z.object({
 });
 export type BatchCommentSummary = z.infer<typeof BatchCommentSummarySchema>;
 
+export const BatchEventEntrySchema = EventLogEntrySchema.extend({
+  /** Human-readable field diffs (same as History). */
+  changes: z.array(FieldChangeSchema).optional(),
+  /** Parent item title when this entry is about a subtask. */
+  parentTitle: z.string().nullable().optional(),
+  /** Live Space ID for entities like pages so clicking opens them in the right Space. */
+  spaceId: z.string().nullable().optional(),
+  /** Active undo event ID when this change is currently undone, enabling single-change Redo. */
+  undoEventId: z.string().nullable().optional(),
+});
+export type BatchEventEntry = z.infer<typeof BatchEventEntrySchema>;
+
 export const AgentBatchSummarySchema = z.object({
   batchId: z.string(),
   actorType: ActorTypeSchema,
@@ -2075,7 +2158,7 @@ export const AgentBatchSummarySchema = z.object({
   summary: z.string(),
   firstCreatedAt: z.string(),
   lastCreatedAt: z.string(),
-  events: z.array(EventLogEntrySchema),
+  events: z.array(BatchEventEntrySchema),
   undoPreview: UndoBatchPreviewSchema.optional(),
   /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
   comments: z.array(BatchCommentSummarySchema).optional(),
@@ -2525,6 +2608,8 @@ export const ListEventsQuerySchema = z.object({
   afterSeq: z.coerce.number().int().min(0).optional(),
   actorType: ActorTypeSchema.optional(),
   entityType: z.string().trim().min(1).max(40).optional(),
+  threadId: z.string().trim().min(1).max(120).optional(),
+  batchId: z.string().trim().min(1).max(120).optional(),
   q: z.string().trim().max(120).optional(),
 });
 

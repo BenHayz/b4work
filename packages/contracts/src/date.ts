@@ -282,18 +282,19 @@ export function dayInWords(dateKey: string, todayKey: string): string {
 }
 
 /** "Wed, Dec 23", with the year when it is another one than now. */
-export function formatHumanDateKey(dateKey: string): string {
+export function formatHumanDateKey(dateKey: string, todayKey?: string): string {
   const parts = dateKey.split("-").map(Number);
   const year = parts[0];
   const month = parts[1];
   const day = parts[2];
   if (!year || !month || !day) return dateKey;
   const local = new Date(year, month - 1, day);
+  const currentYear = todayKey ? Number(todayKey.slice(0, 4)) : new Date().getFullYear();
   return local.toLocaleDateString(undefined, {
     weekday: "short",
     month: "short",
     day: "numeric",
-    ...(year === new Date().getFullYear() ? {} : { year: "numeric" }),
+    ...(year === currentYear ? {} : { year: "numeric" }),
   });
 }
 

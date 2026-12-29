@@ -541,6 +541,11 @@ export const updateItem = defineTool({
       if ("id" in change.result) {
         const effects = change.effects;
         const singleNote = effects ? formatSingleEndedRepeatNote(effects) : null;
+        const note = effects?.lastOccurrence
+          ? "That was the last time."
+          : singleNote
+            ? `${singleNote.replace(/\.$/, "")}; no next occurrence was made.`
+            : undefined;
         return {
           ...describeItem(change.result, names),
           ...formatTextEditFeedback(effects?.textEdit),
@@ -550,11 +555,8 @@ export const updateItem = defineTool({
             : !effects?.endedRepeat && (effects?.endedRepeatCount ?? 0) > 0
               ? { endedRepeatCount: effects?.endedRepeatCount }
               : {}),
-          ...(singleNote
-            ? {
-                note: `${singleNote.replace(/\.$/, "")}; no next occurrence was made.`,
-              }
-            : {}),
+          ...(effects?.lastOccurrence ? { lastOccurrence: true } : {}),
+          ...(note ? { note } : {}),
           batchId,
         };
       }

@@ -172,6 +172,8 @@ interface RootSearch {
   savedView?: string;
   date?: string;
   section?: string;
+  thread?: string;
+  batch?: string;
   capture?: string;
 }
 
@@ -721,11 +723,16 @@ function HistoryRoutePage() {
   const { openPage } = useOpenPage({ bootstrap, spaceId: null });
   const search = useSearch({ from: "__root__" });
   return (
-    <ErrorBoundary resetKey={search.section ?? "all"} label="History">
+    <ErrorBoundary
+      resetKey={`${search.section ?? "all"}:${search.thread ?? ""}:${search.batch ?? ""}`}
+      label="History"
+    >
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading history...</p>}>
         <LazyHistoryView
           modules={bootstrap.modules}
           section={search.section}
+          threadId={search.thread}
+          batchId={search.batch}
           onOpenItem={openItem}
           onOpenPage={(id, spaceId) => openPage({ id, spaceId: spaceId ?? null })}
         />
@@ -822,6 +829,9 @@ const rootRoute = createRootRoute({
         : undefined,
     section:
       typeof search.section === "string" && search.section.length > 0 ? search.section : undefined,
+    thread:
+      typeof search.thread === "string" && search.thread.length > 0 ? search.thread : undefined,
+    batch: typeof search.batch === "string" && search.batch.length > 0 ? search.batch : undefined,
     // `?capture=42` arrives as a number
     capture: search.capture === undefined ? undefined : String(search.capture),
   }),
