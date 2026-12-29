@@ -1,5 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +21,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
 import { runAddCommand } from "../cli-commands.ts";
 import { resolveCliConnection } from "../cliApi.ts";
-import { findDaemon } from "../daemonDiscovery.ts";
+import { findDaemon, formatHttpHost, parseDaemonPort, readPidFile } from "../daemonDiscovery.ts";
+import { createDaemonShutdownController } from "../daemonShutdown.ts";
 
 /** Stands in for the default port, so these tests never reach a B4Work that is really running. */
 const defaultPort = await vi.hoisted(async () => {
@@ -218,6 +229,14 @@ describe("finding the daemon that serves a database", () => {
     await vi.waitFor(() => expect(existsSync(`${dbPath}.pid`)).toBe(true), { timeout: 10_000 });
     // The file promises a daemon that answers, so it must not appear before the port is open.
     expect((await fetch(`http://127.0.0.1:${defaultPort}/api/health`)).status).toBe(401);
+    if (process.platform !== "win32") {
+      expect(statSync(`${dbPath}.pid`).mode & 0o777).toBe(0o600);
+    }
+
+    // Remove the backups folder before starting a second daemon on the occupied port so we can
+    // prove EADDRINUSE exits before running ensureDailyBackup() / VACUUM INTO.
+    const backupsDir = join(dir, "backups");
+    rmSync(backupsDir, { recursive: true, force: true });
 
     const second = start();
     const code = await new Promise((resolve) => second.child.once("exit", resolve));
@@ -226,6 +245,150 @@ describe("finding the daemon that serves a database", () => {
     expect(second.stderr()).not.toContain("at Server");
     expect(JSON.parse(readFileSync(`${dbPath}.pid`, "utf8"))).toMatchObject({
       pid: first.child.pid,
+      port: defaultPort,
     });
+    expect(existsSync(backupsDir) ? readdirSync(backupsDir) : []).toEqual([]);
+  });
+
+  it("validates B4WORK_PORT strictly and refuses overwriting a symlinked .pid file", async () => {
+    expect(formatHttpHost("::1")).toBe("[::1]");
+    expect(formatHttpHost("[::1]")).toBe("[::1]");
+    expect(formatHttpHost("2001:db8::1")).toBe("[2001:db8::1]");
+    expect(formatHttpHost("127.0.0.1")).toBe("127.0.0.1");
+    expect(formatHttpHost("  localhost  ")).toBe("localhost");
+
+    expect(parseDaemonPort(undefined)).toBeUndefined();
+    expect(parseDaemonPort("")).toBeUndefined();
+    expect(parseDaemonPort("   ")).toBeUndefined();
+    expect(parseDaemonPort("4311")).toBe(4311);
+    expect(parseDaemonPort("65535")).toBe(65535);
+    for (const bad of ["0", "-1", "65536", "NaN", "abc", "4311.5", "1e3"]) {
+      expect(() => parseDaemonPort(bad)).toThrow(/Invalid B4WORK_PORT/);
+    }
+
+    writeFileSync(
+      `${dbPath}.pid`,
+      JSON.stringify({ pid: process.pid, host: "::1", port: defaultPort }),
+    );
+    expect(readPidFile(dbPath)).toEqual({
+      pid: process.pid,
+      port: defaultPort,
+      url: `http://[::1]:${defaultPort}`,
+    });
+    rmSync(`${dbPath}.pid`, { force: true });
+
+    const entry = fileURLToPath(new URL("../index.ts", import.meta.url));
+    const baseEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("B4WORK_")),
+    );
+
+    // 1. Invalid B4WORK_PORT (0, NaN, out-of-range) exits 1 before creating DB or .pid
+    for (const badPort of ["0", "NaN", "abc", "70000", "-5"]) {
+      const rejectedDb = join(dir, `bad-port-${badPort}.sqlite`);
+      const child = spawn(process.execPath, [entry], {
+        env: { ...baseEnv, B4WORK_DB_PATH: rejectedDb, B4WORK_PORT: badPort },
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let stderr = "";
+      child.stderr?.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      const code = await new Promise((resolve) => child.once("exit", resolve));
+      expect(code, `B4WORK_PORT=${badPort}`).toBe(1);
+      expect(stderr, `B4WORK_PORT=${badPort}`).toContain("Invalid B4WORK_PORT");
+      expect(existsSync(`${rejectedDb}.pid`)).toBe(false);
+      expect(existsSync(rejectedDb)).toBe(false);
+    }
+
+    // 2. Pre-existing symlink at <dbPath>.pid must NEVER be followed or clobbered
+    if (process.platform !== "win32") {
+      const symlinkDb = join(dir, "symlink-pid.sqlite");
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "do-not-overwrite", "utf8");
+      symlinkSync(victim, `${symlinkDb}.pid`);
+
+      const child = spawn(process.execPath, [entry], {
+        env: { ...baseEnv, B4WORK_DB_PATH: symlinkDb, B4WORK_PORT: String(defaultPort) },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      child.stdout?.on("data", (chunk) => {
+        output += String(chunk);
+      });
+      child.stderr?.on("data", (chunk) => {
+        output += String(chunk);
+      });
+      cleanups.push(async () => {
+        if (child.exitCode !== null) return;
+        const exited = new Promise((resolve) => child.once("exit", resolve));
+        child.kill("SIGTERM");
+        await exited;
+      });
+
+      await vi.waitFor(() => expect(output).toContain("B4Work"), { timeout: 10_000 });
+      expect(readFileSync(victim, "utf8")).toBe("do-not-overwrite");
+      expect(output).toContain("Refusing to overwrite symbolic link");
+    }
+  });
+
+  it("drains background jobs before closing SQLite on shutdown, bounded by timeout and immediate on second signal", async () => {
+    const events: string[] = [];
+    let releaseJob!: () => void;
+    const shutdown = createDaemonShutdownController({
+      stopBackground: () => events.push("stop"),
+      closeServer: async () => {
+        events.push("server-closed");
+      },
+      getDrainPromises: () => [
+        new Promise<void>((res) => {
+          releaseJob = () => {
+            events.push("job-drained");
+            res();
+          };
+        }),
+      ],
+      finishShutdown: () => events.push("core-closed"),
+      forceShutdownNow: () => events.push("force-now"),
+      drainTimeoutMs: 500,
+    });
+
+    shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    // Server already closed, but finishShutdown MUST wait for background job drain!
+    expect(events).toEqual(["stop", "server-closed"]);
+
+    releaseJob();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toEqual(["stop", "server-closed", "job-drained", "core-closed"]);
+
+    // Bounded timeout: a hung background job still triggers finishShutdown once drainTimeoutMs elapses
+    const hungEvents: string[] = [];
+    const hungShutdown = createDaemonShutdownController({
+      stopBackground: () => hungEvents.push("stop"),
+      closeServer: async () => {
+        hungEvents.push("server-closed");
+      },
+      getDrainPromises: () => [new Promise(() => {})],
+      finishShutdown: () => hungEvents.push("core-closed"),
+      forceShutdownNow: () => hungEvents.push("force-now"),
+      drainTimeoutMs: 40,
+    });
+    hungShutdown();
+    await new Promise((r) => setTimeout(r, 90));
+    expect(hungEvents).toEqual(["stop", "server-closed", "core-closed"]);
+
+    // Second signal forces immediate exit without waiting
+    const doubleEvents: string[] = [];
+    const doubleShutdown = createDaemonShutdownController({
+      stopBackground: () => doubleEvents.push("stop"),
+      closeServer: () => new Promise(() => {}),
+      getDrainPromises: () => [new Promise(() => {})],
+      finishShutdown: () => doubleEvents.push("core-closed"),
+      forceShutdownNow: () => doubleEvents.push("force-now"),
+      drainTimeoutMs: 5_000,
+    });
+    doubleShutdown();
+    doubleShutdown();
+    expect(doubleEvents).toEqual(["stop", "force-now"]);
   });
 });
