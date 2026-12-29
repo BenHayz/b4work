@@ -54,8 +54,10 @@ describe("Clock times on items (#122)", () => {
       expect(rolled.scheduledFor).toBe("2026-12-31");
       expect(rolled.meta.startTime).toBe("14:30");
 
-      // Setting a new clock time clears an earlier daySlot override, records History Time diff, and Undo/Redo restores both
-      core.updateItem(dentist.id, { daySlot: "morning" });
+      // Moving a non-calendar timed item to a daySlot clears meta.startTime; setting a clock time clears daySlot, with History & Undo/Redo
+      const slotted = core.updateItem(dentist.id, { daySlot: "morning" });
+      expect(slotted.daySlot).toBe("morning");
+      expect(slotted.meta.startTime).toBeUndefined();
       const retimed = core.updateItem(dentist.id, { startTime: "16:15" });
       expect(retimed.meta.startTime).toBe("16:15");
       expect(retimed.daySlot).toBeNull();
@@ -67,7 +69,7 @@ describe("Clock times on items (#122)", () => {
           expect.objectContaining({
             field: "startTime",
             label: "Time",
-            before: "14:30",
+            before: null,
             after: "16:15",
           }),
           expect.objectContaining({
@@ -81,7 +83,7 @@ describe("Clock times on items (#122)", () => {
 
       core.undoLatestUserAction();
       const afterUndo = core.getItem(dentist.id);
-      expect(afterUndo?.meta.startTime).toBe("14:30");
+      expect(afterUndo?.meta.startTime).toBeUndefined();
       expect(afterUndo?.daySlot).toBe("morning");
 
       core.redoLatestUserAction();
@@ -342,6 +344,93 @@ describe("Clock times on items (#122)", () => {
       expect(unchangedAllDay.created).toBe(0);
       expect(unchangedAllDay.updated).toBe(0);
       expect(unchangedAllDay.skipped).toBe(1);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("clears ghost daySlot/startTime when unscheduled or parked in Later and keeps daySlot/startTime in sync for non-calendar items", () => {
+    const core = new B4WorkCore(":memory:", {
+      clock: () => new Date("2026-12-28T10:00:00"),
+    });
+    try {
+      const { space } = core.createSpace({ name: "Personal", template: "life_area" });
+
+      // Creating without scheduledFor drops ghost daySlot and startTime
+      const unsched = core.createItem({
+        spaceId: space.id,
+        title: "Unscheduled ghost check",
+        daySlot: "morning",
+        startTime: "14:30",
+      });
+      expect(unsched.scheduledFor).toBeNull();
+      expect(unsched.daySlot).toBeNull();
+      expect(unsched.meta.startTime).toBeUndefined();
+
+      // Unscheduling via scheduledFor: null clears both daySlot and startTime (and Undo restores them)
+      const timed = core.createItem({
+        spaceId: space.id,
+        title: "Call clinic",
+        scheduledFor: "2026-12-28T14:30",
+      });
+      expect(timed.meta.startTime).toBe("14:30");
+      const clearedDay = core.updateItem(timed.id, { scheduledFor: null });
+      expect(clearedDay.scheduledFor).toBeNull();
+      expect(clearedDay.daySlot).toBeNull();
+      expect(clearedDay.meta.startTime).toBeUndefined();
+      core.undoLatestUserAction();
+      expect(core.getItem(timed.id)?.meta.startTime).toBe("14:30");
+
+      // Setting waitingOn: "date" clears scheduledFor, daySlot, and startTime
+      const parkedDirect = core.updateItem(timed.id, { waitingOn: "date" });
+      expect(parkedDirect.scheduledFor).toBeNull();
+      expect(parkedDirect.daySlot).toBeNull();
+      expect(parkedDirect.meta.startTime).toBeUndefined();
+
+      // rolloverItem("later") and welcomeBackClear("park_later") clear daySlot and startTime
+      const earlier1 = core.createItem({
+        spaceId: space.id,
+        title: "Earlier timed",
+        scheduledFor: "2026-12-24T09:15",
+      });
+      const rolledLater = core.rolloverItem({ id: earlier1.id, action: "later" });
+      expect(rolledLater.scheduledFor).toBeNull();
+      expect(rolledLater.daySlot).toBeNull();
+      expect(rolledLater.meta.startTime).toBeUndefined();
+
+      const earlier2 = core.createItem({
+        spaceId: space.id,
+        title: "Earlier slotted",
+        scheduledFor: "2026-12-24",
+        daySlot: "evening",
+      });
+      core.welcomeBackClear({ action: "park_later", dateKey: "2026-12-28" });
+      expect(core.getItem(earlier2.id)?.scheduledFor).toBeNull();
+      expect(core.getItem(earlier2.id)?.daySlot).toBeNull();
+      expect(core.getItem(earlier2.id)?.meta.startTime).toBeUndefined();
+
+      // Moving a non-calendar timed item to daySlot: null ("Any time") or a named slot clears meta.startTime
+      const regularTimed = core.createItem({
+        spaceId: space.id,
+        title: "Afternoon call",
+        scheduledFor: "2026-12-28T15:00",
+      });
+      const toAnyTime = core.updateItem(regularTimed.id, { daySlot: null });
+      expect(toAnyTime.daySlot).toBeNull();
+      expect(toAnyTime.meta.startTime).toBeUndefined();
+
+      // Moving an ICS calendar event to a daySlot preserves its calendar startTime
+      const calEvent = core.createItem({
+        spaceId: space.id,
+        title: "10:30 Team sync",
+        scheduledFor: "2026-12-28",
+        source: "sense",
+        externalRef: "ics:team-sync@example.com",
+        meta: { connector: "ics", startTime: "10:30" },
+      });
+      const movedCal = core.updateItem(calEvent.id, { daySlot: "evening" });
+      expect(movedCal.daySlot).toBe("evening");
+      expect(movedCal.meta.startTime).toBe("10:30");
     } finally {
       core.close();
     }

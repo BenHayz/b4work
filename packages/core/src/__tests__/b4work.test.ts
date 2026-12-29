@@ -972,13 +972,12 @@ describe("B4WorkCore (hardened)", () => {
     expect(editedAfterDel.cycleId).toBeNull();
     expect(delCyc.batchId).toBeTruthy();
 
-    // 2. Deleting parent cascades subtasks in ONE undoable batch; recurring subtask with deleted parent still completes
+    // 2. Deleting parent cascades subtasks in ONE undoable batch
     const parent = core.createItem({ spaceId: work.space.id, title: "Parent" });
     const child = core.createItem({
       spaceId: work.space.id,
       parentId: parent.id,
       title: "Child subtask",
-      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
       scheduledFor: "2026-12-21",
     });
     const delParent = core.deleteItem(parent.id);

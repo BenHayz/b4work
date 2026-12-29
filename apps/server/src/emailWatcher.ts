@@ -59,6 +59,8 @@ export interface EmailWatcher {
   /** Checks for mail now, or joins the check that is already running. */
   checkNow(): Promise<EmailCheckResult>;
   stop(): void;
+  /** Stops checking and resolves once any in-flight check or tick has finished. */
+  drain(): Promise<void>;
 }
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
@@ -136,6 +138,7 @@ export function createEmailWatcher(
 
   let timer: NodeJS.Timeout | undefined;
   let running: { abort: AbortController; done: Promise<EmailCheckResult> } | null = null;
+  let inFlightTick: Promise<void> | null = null;
   let stopped = false;
   let retryLoginAt = 0;
   let failedChecks = 0;
@@ -502,7 +505,14 @@ export function createEmailWatcher(
   const start = () => {
     if (stopped || timer) return;
     const run = () => {
-      tick().catch((err) => console.warn("[b4work-email] couldn't report a problem:", err));
+      if (stopped) return;
+      const p = tick().catch((err) =>
+        console.warn("[b4work-email] couldn't report a problem:", err),
+      );
+      inFlightTick = p;
+      void p.finally(() => {
+        if (inFlightTick === p) inFlightTick = null;
+      });
     };
     timer = setInterval(run, CHECK_INTERVAL_MS);
     timer.unref();
@@ -514,9 +524,17 @@ export function createEmailWatcher(
     clearInterval(timer);
     running?.abort.abort(STOPPED);
   };
+
+  const drain = async (): Promise<void> => {
+    stop();
+    const pending: Array<Promise<unknown>> = [];
+    if (running) pending.push(running.done.catch(() => {}));
+    if (inFlightTick) pending.push(inFlightTick.catch(() => {}));
+    if (pending.length > 0) await Promise.allSettled(pending);
+  };
   shutdownSignal?.addEventListener("abort", stop, { once: true });
 
-  return { start, getStatus, update, remove, checkNow, stop };
+  return { start, getStatus, update, remove, checkNow, stop, drain };
 }
 
 /** Ends a check because of new settings or a shutdown, which isn't a problem with the mailbox. */

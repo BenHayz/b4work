@@ -13,7 +13,7 @@ async function finishItems(app) {
   const { space } = await api("POST", "/api/spaces", { name: "Bakery", template: "project" });
   const finish = async (title, dateKey, isByAgent = false) => {
     const { item } = await api("POST", "/api/items", { title, spaceId: space.id });
-    const patch = { id: item.id, completedAt: new Date(`${dateKey}T10:00`).toISOString() };
+    const patch = { id: item.id, completedAt: new Date(`${dateKey}T10:00:00Z`).toISOString() };
     const send = isByAgent ? asAgent(app, "codex") : (...input) => api("POST", ...input);
     await send("/api/commands/items.update", patch);
   };
