@@ -223,7 +223,7 @@ export function upsertModuleConfigRow(
 }
 
 export function listRawModuleConfigs(
-  ctx: CoreContext,
+  ctx: Pick<CoreContext, "conn">,
   spaceId: string | null,
 ): ModuleConfigRecord[] {
   const rows =
@@ -266,7 +266,7 @@ export function listEffectiveModules(
  *   "No Space" (enabled only when `globalMode === "enabled"`).
  */
 export function isModuleEnabled(
-  ctx: CoreContext,
+  ctx: Pick<CoreContext, "conn" | "getSpace">,
   moduleId: ModuleId,
   spaceId?: string | null,
 ): boolean {
@@ -295,7 +295,7 @@ export function isModuleEnabled(
  *   and `"disabled"`).
  */
 export function isModuleEnabledForScope(
-  ctx: CoreContext,
+  ctx: Pick<CoreContext, "conn" | "getSpace">,
   moduleId: ModuleId,
   spaceId: string | null,
 ): boolean {
@@ -305,6 +305,22 @@ export function isModuleEnabledForScope(
   const mods = resolveEffectiveModules(listRawModuleConfigs(ctx, null));
   const mod = mods.find((m) => m.manifest.id === moduleId);
   return mod?.globalMode === "enabled";
+}
+
+/**
+ * Whether `spaceId` is an active (non-deleted, non-archived) scope where the Agents module is
+ * enabled: rejects globally disabled Agents, `per_space` mode for No Space (`spaceId === null`),
+ * Spaces with Agents disabled, deleted Spaces, and archived Spaces.
+ */
+export function isActiveAgentScope(
+  ctx: Pick<CoreContext, "conn" | "getSpace">,
+  spaceId: string | null,
+): boolean {
+  if (spaceId !== null) {
+    const space = ctx.getSpace(spaceId);
+    if (!space || space.archivedAt !== null) return false;
+  }
+  return isModuleEnabledForScope(ctx, "agents", spaceId);
 }
 
 export interface ModuleDisabledMessageOptions {

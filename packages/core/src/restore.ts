@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -12,11 +16,13 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { BackupRestoreResult, NotBroughtAlongFeature } from "@b4work/contracts";
 import { B4WorkCore } from "./b4work.ts";
 import {
   COMPUTER_SETTING_KEYS,
   clearBackupFailure,
+  isDatabaseFileHeaderInvalid,
   newBackupPath,
   prunePreRestoreBackups,
   verifyPartialBackupFile,
@@ -38,16 +44,13 @@ import { EMAIL_SETTINGS_KEY } from "./email.ts";
 import { B4WorkError } from "./errors.ts";
 import { type CopiedFiles, copyNewFiles } from "./files.ts";
 import { isEncryptedBackupFilename } from "./offsiteCommon.ts";
-import {
-  copyRegularFileNoFollowSync,
-  copySqliteSidecarsSafelySync,
-  SQLITE_SIDECARS,
-} from "./sqliteVerify.ts";
-import { classifyStorageError } from "./storageErrors.ts";
+import { copyRegularFileNoFollowSync, copySqliteSidecarsSafelySync } from "./sqliteVerify.ts";
+import { classifyStorageError, isDatabaseCorruptionError } from "./storageErrors.ts";
 import { dropWaitingReplies } from "./t3.ts";
 import { T3_SETTINGS_KEY } from "./t3Settings.ts";
 
-const SIDECARS = SQLITE_SIDECARS;
+const ALL_SQLITE_SIDECARS = ["-wal", "-shm", "-journal"] as const;
+const BACKUP_BUSY_RETRY_DELAYS_MS = [50, 100, 150, 250, 400, 500] as const;
 
 /** The most pages Node can copy in one step. Newer versions no longer accept -1 for "all". */
 const EVERY_PAGE = 2 ** 31 - 1;
@@ -64,6 +67,8 @@ interface CurrentData {
   safetyCopy: string | null;
   /** False when the file is missing or isn't a database any more, so it can only be replaced. */
   isDatabase: boolean;
+  /** True when the existing database failed SQLite backup/verification due to corruption. */
+  isCorrupt: boolean;
   /** This computer's own settings (empty on a fresh machine or unreadable database). */
   computerSettings: StoredSetting[];
 }
@@ -158,8 +163,8 @@ export async function restoreSqliteBackup(options: {
     });
     const { counts } = checkBackup(restoredPath, { includeSidecars: true });
 
-    if (current.isDatabase) {
-      await overwriteDatabase(restored.conn.db, targetPath);
+    if (current.isDatabase && (!current.isCorrupt || options.isOpen)) {
+      await overwriteDatabase(restored.conn.db, targetPath, { isOpen: options.isOpen });
     } else if (options.isOpen) {
       throw new B4WorkError(
         "CONFLICT",
@@ -186,7 +191,7 @@ export async function restoreSqliteBackup(options: {
     };
   } finally {
     restored?.close();
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 }
 
@@ -318,6 +323,10 @@ async function copyBackupFiles(
 }
 
 function readComputerSettings(db: DatabaseSync): StoredSetting[] {
+  const hasAppState = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_state'").get(),
+  );
+  if (!hasAppState) return [];
   return db
     .prepare(
       `SELECT key, value_json, updated_at FROM app_state
@@ -381,28 +390,69 @@ function findNotBroughtAlongFeatures(
 }
 
 /** Saves the current data among the backups, so that a restore can be taken back. */
-function setAsideCurrentData(dbPath: string, now?: Date): CurrentData {
-  if (!existsSync(dbPath)) return { safetyCopy: null, isDatabase: false, computerSettings: [] };
+export function setAsideCurrentData(
+  dbPath: string,
+  now?: Date,
+  options: { busyTimeoutMs?: number } = {},
+): CurrentData {
+  if (!existsSync(dbPath)) {
+    return { safetyCopy: null, isDatabase: false, isCorrupt: false, computerSettings: [] };
+  }
 
   const backupsDir = join(dirname(dbPath), "backups");
   mkdirSync(backupsDir, { recursive: true });
+  // If the file on disk does not even start with the SQLite 3 header, treat it as damaged
+  // without opening it in SQLite (which could otherwise choke on a rogue/symlinked sidecar).
+  if (isDatabaseFileHeaderInvalid(dbPath)) {
+    const damagedCopy = newBackupPath(backupsDir, "b4work-pre-restore-corrupt-", now);
+    copyDatabaseFiles(dbPath, damagedCopy);
+    return { safetyCopy: damagedCopy, isDatabase: false, isCorrupt: true, computerSettings: [] };
+  }
   const safetyCopy = newBackupPath(backupsDir, "b4work-pre-restore-", now);
   const safetyPartial = `${safetyCopy}.partial`;
+  const busyTimeoutMs = options.busyTimeoutMs ?? 5000;
   let db: DatabaseSync | null = null;
   let isDatabase = false;
   try {
     db = new DatabaseSync(dbPath);
-    db.exec("PRAGMA busy_timeout = 5000;");
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
     db.prepare("PRAGMA schema_version;").get(); // Fails when the file isn't a database
     isDatabase = true;
     db.exec(`VACUUM INTO '${safetyPartial.replaceAll("'", "''")}';`);
     verifyPartialBackupFile(safetyPartial);
     renameSync(safetyPartial, safetyCopy);
     const computerSettings = readComputerSettings(db);
-    return { safetyCopy, isDatabase, computerSettings };
-  } catch {
-    // Damaged, so SQLite can't copy it. Keep its files as they are and still try to read this
-    // computer's local settings before falling back to empty so another computer's
+    return { safetyCopy, isDatabase, isCorrupt: false, computerSettings };
+  } catch (err) {
+    rmSync(safetyPartial, { force: true });
+    rmSync(safetyCopy, { force: true });
+
+    // Transient/storage errors (e.g. SQLITE_BUSY, ENOSPC, EACCES, EROFS, EIO) must NOT be
+    // misclassified as corruption: abort cleanly before modifying the target or wiping settings.
+    if (!isDatabaseCorruptionError(err)) {
+      const storage = classifyStorageError(err, {
+        dbPath,
+        targetPath: backupsDir,
+        operation: "backup",
+      });
+      if (storage) {
+        if (storage.kind === "busy") {
+          throw new B4WorkError(
+            "CONFLICT",
+            "Could not write to the database, so nothing was changed. Try again.",
+            { kind: storage.kind },
+          );
+        }
+        throw new B4WorkError(storage.code, storage.message, {
+          kind: storage.kind,
+          ...(storage.path ? { path: storage.path } : {}),
+        });
+      }
+      throw err;
+    }
+
+    // Genuine corruption: preserve the damaged files as a forensic pre-restore copy and still try
+    // to read this computer's local settings before falling back to empty so another computer's
     // COMPUTER_SETTING_KEYS are never silently inherited.
     let computerSettings: StoredSetting[] = [];
     if (db && isDatabase) {
@@ -412,11 +462,9 @@ function setAsideCurrentData(dbPath: string, now?: Date): CurrentData {
         computerSettings = [];
       }
     }
-    rmSync(safetyPartial, { force: true });
-    rmSync(safetyCopy, { force: true });
     const damagedCopy = newBackupPath(backupsDir, "b4work-pre-restore-corrupt-", now);
     copyDatabaseFiles(dbPath, damagedCopy);
-    return { safetyCopy: damagedCopy, isDatabase, computerSettings };
+    return { safetyCopy: damagedCopy, isDatabase, isCorrupt: true, computerSettings };
   } finally {
     try {
       db?.close();
@@ -443,11 +491,38 @@ function replaceComputerSettings(core: B4WorkCore, current: StoredSetting[]): vo
   });
 }
 
-async function overwriteDatabase(source: DatabaseSync, targetPath: string): Promise<void> {
+export async function overwriteDatabase(
+  source: DatabaseSync,
+  targetPath: string,
+  options: {
+    isOpen?: boolean;
+    backupFn?: typeof backup;
+    retryDelaysMs?: readonly number[];
+  } = {},
+): Promise<void> {
+  const runBackup = options.backupFn ?? backup;
+  const retryDelays = options.retryDelaysMs ?? BACKUP_BUSY_RETRY_DELAYS_MS;
   try {
     waitForOtherWriters(targetPath);
-    await backup(source, targetPath, { rate: EVERY_PAGE });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await runBackup(source, targetPath, { rate: EVERY_PAGE });
+        return;
+      } catch (err) {
+        const storage = classifyStorageError(err, { dbPath: targetPath });
+        if (storage?.kind !== "busy" || attempt >= retryDelays.length) {
+          throw err;
+        }
+        await sleep(retryDelays[attempt] ?? 250);
+      }
+    }
   } catch (err) {
+    if (options.isOpen && isDatabaseCorruptionError(err)) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "The database file is too damaged to restore while B4Work is running. Stop B4Work, then run `b4work backup restore`.",
+      );
+    }
     const storage = classifyStorageError(err, { dbPath: targetPath });
     if (
       storage &&
@@ -484,15 +559,39 @@ function waitForOtherWriters(dbPath: string): void {
   }
 }
 
-function replaceDatabaseFile(source: DatabaseSync, targetPath: string): void {
+export function replaceDatabaseFile(
+  source: DatabaseSync,
+  targetPath: string,
+  deps: { renameFile?: typeof renameSync } = {},
+): void {
   mkdirSync(dirname(targetPath), { recursive: true });
   // Beside the target, because a file can only be renamed into place on the same disk.
   const newFile = join(dirname(targetPath), `.b4work-restore-${randomUUID()}.sqlite`);
+  const doRename = deps.renameFile ?? renameSync;
   try {
     source.exec(`VACUUM INTO '${newFile.replaceAll("'", "''")}';`);
-    // SQLite would add what is left in an old write-ahead log to the new data.
-    for (const suffix of SIDECARS) rmSync(`${targetPath}${suffix}`, { force: true });
-    renameSync(newFile, targetPath);
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(newFile, 0o600);
+      } catch {
+        // Ignore platform chmod limitations
+      }
+    }
+    const fd = openSync(newFile, "r+");
+    try {
+      fsyncSync(fd);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EINVAL" && code !== "ENOTSUP") throw err;
+    } finally {
+      closeSync(fd);
+    }
+    doRename(newFile, targetPath);
+    // Remove stale sidecars ONLY after renameSync succeeds so a failed rename never destroys
+    // the original database's uncheckpointed WAL or rollback journal.
+    for (const suffix of ALL_SQLITE_SIDECARS) {
+      rmSync(`${targetPath}${suffix}`, { force: true });
+    }
   } finally {
     rmSync(newFile, { force: true });
   }

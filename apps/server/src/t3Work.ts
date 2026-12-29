@@ -22,6 +22,7 @@ import {
   getT3SyncPollingHints,
   getT3WaitingThreadState,
   hasAgent,
+  isActiveAgentScope,
   listItemsInChats,
   listWaitingReplies,
   type MutationOptions,
@@ -232,6 +233,15 @@ export function createT3Work(
       throw new B4WorkError("VALIDATION", "Switch on T3 Code in Settings > Connections first.");
     }
     const item = core.getItemForAgent(itemId);
+    if (item.spaceId !== null) {
+      const space = core.getSpace(item.spaceId);
+      if (space && space.archivedAt !== null) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `The Space "${space.name}" is archived. Unarchive it first.`,
+        );
+      }
+    }
     if (starting.has(item.id)) {
       throw new B4WorkError("CONFLICT", "An agent is starting on this already.");
     }
@@ -396,6 +406,7 @@ export function createT3Work(
       if (stopped) return;
       for (const [index, { item, isReturned }] of items.entries()) {
         if (!isUnchanged(item)) continue;
+        if (!isActiveAgentScope(core, item.spaceId)) continue;
         if (problem !== null && !isReturned) returnFromChat(core, item.id, problem, chatId);
         // Nobody knows which of its items the agent goes on with, but most likely with the last one
         if (problem === null && isReturned && index === 0) resumeInChat(core, item.id);
