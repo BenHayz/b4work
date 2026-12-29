@@ -17,6 +17,7 @@ import {
   MAX_PROPOSAL_TEXT_DIFF_BYTES,
   nextOccurrenceForItem,
   normalizeItemLinkKey,
+  normalizeStartTime,
   type PlanItemEdit,
   PlanItemEditSchema,
   type Proposal,
@@ -28,7 +29,9 @@ import {
   type ProposalPlanSubtask,
   type ProposalStatus,
   type ProposalTextDiff,
+  parseScheduledForInput,
   readItemLinks,
+  readItemStartTime,
   readSpaceAgentInstructions,
   readSpaceTargetDate,
   reconcileScheduleAndWaiting,
@@ -56,7 +59,7 @@ import {
   subtaskStatusLookup,
 } from "./fieldChanges.ts";
 import { createItemUpdateEffects } from "./items.ts";
-import { deepEqual, mapProposalRow, type ProposalRow } from "./mappers.ts";
+import { deepEqual, mapProposalRow, type ProposalRow, safeJsonParse } from "./mappers.ts";
 import { markdownToPlainText } from "./plainText.ts";
 import {
   classifyItemUpdateAction,
@@ -874,6 +877,23 @@ function applyPlanApprovalEdits(
   const keptItems: CreateItemsPlanInput["items"] = [];
   const keptKeys = new Set<string>();
 
+  const preservePlanTime = <T extends { scheduledFor?: string | null; startTime?: string | null }>(
+    entry: T,
+    editedScheduledFor: string | null | undefined,
+  ): Partial<Pick<T, "scheduledFor" | "startTime">> => {
+    if (editedScheduledFor === undefined) return {};
+    const origTime =
+      entry.startTime !== undefined
+        ? entry.startTime
+        : typeof entry.scheduledFor === "string"
+          ? (parseScheduledForInput(entry.scheduledFor)?.startTime ?? undefined)
+          : undefined;
+    return {
+      scheduledFor: editedScheduledFor,
+      ...(origTime !== undefined ? { startTime: origTime } : {}),
+    };
+  };
+
   for (const item of original.items) {
     const edit = editByKey.get(item.key);
     if (edit?.included === false) continue;
@@ -885,7 +905,7 @@ function applyPlanApprovalEdits(
         {
           ...sub,
           ...(subEdit?.title !== undefined ? { title: subEdit.title } : {}),
-          ...(subEdit?.scheduledFor !== undefined ? { scheduledFor: subEdit.scheduledFor } : {}),
+          ...preservePlanTime(sub, subEdit?.scheduledFor),
         },
       ];
     });
@@ -893,7 +913,7 @@ function applyPlanApprovalEdits(
     keptItems.push({
       ...item,
       ...(edit?.title !== undefined ? { title: edit.title } : {}),
-      ...(edit?.scheduledFor !== undefined ? { scheduledFor: edit.scheduledFor } : {}),
+      ...preservePlanTime(item, edit?.scheduledFor),
       ...(item.subtasks !== undefined ? { subtasks: keptSubtasks } : {}),
     });
   }
@@ -920,15 +940,18 @@ function applyPlanApprovalEdits(
       : {}),
   }));
 
+  const planDateKey = (value: string | null | undefined): string | null =>
+    typeof value === "string" ? (parseScheduledForInput(value)?.dateKey ?? value) : null;
+
   const toSnapshots = (items: CreateItemsPlanInput["items"]) =>
     items.map((item) => ({
       key: item.key,
       title: item.title,
-      scheduledFor: item.scheduledFor ?? null,
+      scheduledFor: planDateKey(item.scheduledFor),
       subtasks: (item.subtasks ?? []).map((sub) => ({
         key: sub.key,
         title: sub.title,
-        scheduledFor: sub.scheduledFor ?? null,
+        scheduledFor: planDateKey(sub.scheduledFor),
       })),
     }));
 
@@ -1584,7 +1607,10 @@ function computeSingleProposalDiff(
             ? { description: clipText(sub.description, LONG_TEXT_CLIP) }
             : {}),
           priority: sub.priority && sub.priority !== "none" ? sub.priority : null,
-          scheduledFor: sub.scheduledFor ?? null,
+          scheduledFor:
+            typeof sub.scheduledFor === "string"
+              ? (parseScheduledForInput(sub.scheduledFor)?.dateKey ?? sub.scheduledFor)
+              : null,
           dueOn: sub.dueAt ? sub.dueAt.slice(0, 10) : null,
           blockedByKeys: [...(sub.blockedByKeys ?? [])],
           existingBlockedByTitles: (sub.blockedByIds ?? []).map((bid) => nameOf("item", bid)),
@@ -1600,7 +1626,10 @@ function computeSingleProposalDiff(
           ? { description: clipText(item.description, LONG_TEXT_CLIP) }
           : {}),
         priority: item.priority && item.priority !== "none" ? item.priority : null,
-        scheduledFor: item.scheduledFor ?? null,
+        scheduledFor:
+          typeof item.scheduledFor === "string"
+            ? (parseScheduledForInput(item.scheduledFor)?.dateKey ?? item.scheduledFor)
+            : null,
         dueOn: item.dueAt ? item.dueAt.slice(0, 10) : null,
         blockedByKeys: [...(item.blockedByKeys ?? [])],
         existingBlockedByTitles: (item.blockedByIds ?? []).map((bid) => nameOf("item", bid)),
@@ -1628,10 +1657,20 @@ function computeSingleProposalDiff(
   if (cmd === "items.create" || cmd === "intake.capture") {
     const title = getStringProp(payload, "title");
     const isSubtask = getStringProp(payload, "parentId") !== null;
+    const parsedCreateSchedule =
+      typeof payload.scheduledFor === "string"
+        ? parseScheduledForInput(payload.scheduledFor)
+        : null;
+    const createStartTime =
+      payload.startTime !== undefined
+        ? normalizeStartTime(payload.startTime)
+        : (parsedCreateSchedule?.startTime ?? null);
     const reconciledCreate = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
       {
-        scheduledFor: typeof payload.scheduledFor === "string" ? payload.scheduledFor : null,
+        scheduledFor:
+          parsedCreateSchedule?.dateKey ??
+          (typeof payload.scheduledFor === "string" ? payload.scheduledFor : null),
         waitingOn:
           payload.waitingOn === "me" ||
           payload.waitingOn === "agent" ||
@@ -1646,6 +1685,7 @@ function computeSingleProposalDiff(
       ...(payload.scheduledFor !== undefined
         ? { scheduledFor: reconciledCreate.scheduledFor }
         : {}),
+      ...(createStartTime !== null ? { startTime: createStartTime } : {}),
       ...(payload.waitingOn !== undefined ? { waitingOn: reconciledCreate.waitingOn } : {}),
     };
     const knownKeys = [
@@ -1654,6 +1694,7 @@ function computeSingleProposalDiff(
       "parentId",
       "priority",
       "scheduledFor",
+      "startTime",
       "dueAt",
       "estimatedMinutes",
       "daySlot",
@@ -1964,19 +2005,37 @@ function computeSingleProposalDiff(
             : payload;
 
     let effectivePatch = rawPatch;
-    if (rawPatch.scheduledFor !== undefined || rawPatch.waitingOn !== undefined) {
+    const parsedUpdateSchedule =
+      typeof rawPatch.scheduledFor === "string"
+        ? parseScheduledForInput(rawPatch.scheduledFor)
+        : null;
+    const patchStartTime =
+      rawPatch.startTime !== undefined
+        ? rawPatch.startTime === null
+          ? null
+          : normalizeStartTime(rawPatch.startTime)
+        : parsedUpdateSchedule?.startTime !== undefined && parsedUpdateSchedule.startTime !== null
+          ? parsedUpdateSchedule.startTime
+          : undefined;
+    if (
+      rawPatch.scheduledFor !== undefined ||
+      rawPatch.waitingOn !== undefined ||
+      patchStartTime !== undefined
+    ) {
+      const normalizedPatchDate =
+        rawPatch.scheduledFor === undefined
+          ? undefined
+          : rawPatch.scheduledFor === null
+            ? null
+            : (parsedUpdateSchedule?.dateKey ??
+              (typeof rawPatch.scheduledFor === "string" ? rawPatch.scheduledFor : null));
       const reconciled = reconcileScheduleAndWaiting(
         {
           scheduledFor: existing?.scheduledFor ?? null,
           waitingOn: existing?.waitingOn ?? null,
         },
         {
-          ...(rawPatch.scheduledFor !== undefined
-            ? {
-                scheduledFor:
-                  typeof rawPatch.scheduledFor === "string" ? rawPatch.scheduledFor : null,
-              }
-            : {}),
+          ...(normalizedPatchDate !== undefined ? { scheduledFor: normalizedPatchDate } : {}),
           ...(rawPatch.waitingOn !== undefined
             ? {
                 waitingOn:
@@ -1995,6 +2054,14 @@ function computeSingleProposalDiff(
         ...(rawPatch.scheduledFor !== undefined ||
         reconciled.scheduledFor !== (existing?.scheduledFor ?? null)
           ? { scheduledFor: reconciled.scheduledFor }
+          : {}),
+        ...(patchStartTime !== undefined ? { startTime: patchStartTime } : {}),
+        ...(rawPatch.daySlot === undefined &&
+        patchStartTime !== undefined &&
+        patchStartTime !== null &&
+        existing?.daySlot !== null &&
+        existing !== null
+          ? { daySlot: null }
           : {}),
         ...(rawPatch.waitingOn !== undefined ||
         reconciled.waitingOn !== (existing?.waitingOn ?? null)
@@ -2112,6 +2179,19 @@ function computeSingleProposalDiff(
       }
       if (k === "meta") {
         pushMetaLinksDiff(fields, existing?.meta ?? null, v, nameOf);
+        continue;
+      }
+      if (k === "startTime") {
+        const beforeTime = readItemStartTime(existing?.meta);
+        const afterTime = typeof v === "string" ? normalizeStartTime(v) : null;
+        if (beforeTime !== afterTime) {
+          fields.push({
+            field: "startTime",
+            label: FIELD_LABELS.startTime ?? "Time",
+            before: beforeTime,
+            after: afterTime,
+          });
+        }
         continue;
       }
       if (k === "description" && existing && typeof v === "string") {
@@ -2348,6 +2428,8 @@ function computeSingleProposalDiff(
         : [];
     const allSubtasks = targets.length > 0 && targets.every((item) => item.parentId !== null);
     let effectiveBulkPatch = patch;
+    const parsedBulkSchedule =
+      typeof patch.scheduledFor === "string" ? parseScheduledForInput(patch.scheduledFor) : null;
     if (
       cmd === "items.bulk_update" &&
       (patch.scheduledFor !== undefined || patch.waitingOn !== undefined)
@@ -2355,7 +2437,9 @@ function computeSingleProposalDiff(
       const swPatch: { scheduledFor?: string | null; waitingOn?: WaitingOn | null } = {
         ...(patch.scheduledFor !== undefined
           ? {
-              scheduledFor: typeof patch.scheduledFor === "string" ? patch.scheduledFor : null,
+              scheduledFor:
+                parsedBulkSchedule?.dateKey ??
+                (typeof patch.scheduledFor === "string" ? patch.scheduledFor : null),
             }
           : {}),
         ...(patch.waitingOn !== undefined
@@ -2374,7 +2458,13 @@ function computeSingleProposalDiff(
         { scheduledFor: null, waitingOn: null },
         swPatch,
       );
-      effectiveBulkPatch = { ...patch };
+      effectiveBulkPatch = {
+        ...patch,
+        ...(parsedBulkSchedule ? { scheduledFor: parsedBulkSchedule.dateKey } : {}),
+        ...(parsedBulkSchedule?.startTime && patch.startTime === undefined
+          ? { startTime: parsedBulkSchedule.startTime }
+          : {}),
+      };
       if (swPatch.scheduledFor !== undefined && swPatch.scheduledFor !== null) {
         if (swPatch.waitingOn === "date") {
           if (targets.some((t) => t.waitingOn === "date")) {
@@ -3222,7 +3312,7 @@ function computeSingleProposalDiff(
     const existing = id
       ? (ctx.conn.db
           .prepare(
-            "SELECT id, title, description, target_per_week, color, space_id, archived_at FROM habits WHERE id = ? AND deleted_at IS NULL",
+            "SELECT id, title, description, target_per_week, daily_target, unit, breaks_json, color, space_id, archived_at FROM habits WHERE id = ? AND deleted_at IS NULL",
           )
           .get(id) as
           | {
@@ -3230,6 +3320,9 @@ function computeSingleProposalDiff(
               title: string;
               description: string;
               target_per_week: number;
+              daily_target: number | null;
+              unit: string;
+              breaks_json: string;
               color: string;
               space_id: string | null;
               archived_at: string | null;
@@ -3277,6 +3370,15 @@ function computeSingleProposalDiff(
         const dateKey = rawDateKeys[0] ?? getStringProp(payload, "dateKey");
         if (dateKey) fields.push({ field: "dateKey", label: "Date", before: null, after: dateKey });
       }
+      if (typeof payload.value === "number" && Number.isFinite(payload.value)) {
+        const unit = existing?.unit?.trim();
+        fields.push({
+          field: "value",
+          label: "Amount",
+          before: null,
+          after: unit ? `${payload.value} ${unit}` : String(payload.value),
+        });
+      }
       if (typeof payload.completed === "boolean") {
         fields.push({
           field: "completed",
@@ -3296,7 +3398,7 @@ function computeSingleProposalDiff(
       appendUnhandledPayloadFields(
         fields,
         payload,
-        new Set(["dateKey", "dateKeys", "completed", "note"]),
+        new Set(["dateKey", "dateKeys", "completed", "value", "note"]),
         nameOf,
       );
       return {
@@ -3313,6 +3415,9 @@ function computeSingleProposalDiff(
           title: existing.title,
           description: existing.description,
           targetPerWeek: existing.target_per_week,
+          dailyTarget: existing.daily_target,
+          unit: existing.unit,
+          breaks: safeJsonParse(existing.breaks_json, []),
           color: existing.color,
           spaceId: existing.space_id,
           archivedAt: existing.archived_at,
@@ -3333,6 +3438,9 @@ function computeSingleProposalDiff(
       "title",
       "description",
       "targetPerWeek",
+      "dailyTarget",
+      "unit",
+      "breaks",
       "color",
       "spaceId",
     ];

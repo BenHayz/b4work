@@ -266,6 +266,7 @@ describe("Wave 20C: Outbound .ics Feed Security, Token Isolation & CLI Export", 
         morningReminderEnabled: false,
         morningReminderTime: "09:00",
         calendarFeedReminders: false,
+        timedItemReminderEnabled: false,
       });
 
       const agentGet = await app.request("/api/reminders/settings", {
@@ -333,6 +334,7 @@ describe("Wave 20C: Outbound .ics Feed Security, Token Isolation & CLI Export", 
           morningReminderEnabled: true,
           morningReminderTime: "08:15",
           calendarFeedReminders: true,
+          timedItemReminderEnabled: true,
         }),
       });
       expect(savedRes.status).toBe(200);
@@ -340,6 +342,7 @@ describe("Wave 20C: Outbound .ics Feed Security, Token Isolation & CLI Export", 
         morningReminderEnabled: true,
         morningReminderTime: "08:15",
         calendarFeedReminders: true,
+        timedItemReminderEnabled: true,
       });
 
       const savedFeed = await (

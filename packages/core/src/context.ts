@@ -57,6 +57,8 @@ export interface ListItemsFilter {
   /** Local days, the last one included. */
   completedFrom?: string;
   completedTo?: string;
+  /** Local day: keeps open items (`completed_at IS NULL`) and completed items finished on or after this day. */
+  recentCompletedFrom?: string;
   waitingOn?: WaitingOnQuery | readonly WaitingOnQuery[];
   unscheduled?: boolean;
   /** Only what comes back after it is done. */

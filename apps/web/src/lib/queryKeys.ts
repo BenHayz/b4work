@@ -25,6 +25,8 @@ export const queryKeys = {
   spaceRepo: (spaceId: string, path: string | null) => ["spaces", spaceId, "repo", path] as const,
   spaceDeleteInfo: (spaceId: string) => ["spaces", spaceId, "delete_info"] as const,
   spaceDeletedFields: (spaceId: string) => ["spaces", spaceId, "deleted_fields"] as const,
+  archiveDonePreview: (spaceId: string, statusId: string, dateKey: string) =>
+    ["items", "space", spaceId, "archive_done_preview", statusId, dateKey] as const,
   calendarDaysPrefix: ["items", "calendar", "days"] as const,
   calendarDays: (place: string, from: string, to: string) =>
     ["items", "calendar", "days", place, from, to] as const,
@@ -51,6 +53,7 @@ export const queryKeys = {
     ["habits", "page", dateKey, spaceId ?? "all"] as const,
   habitHistory: (habitId: string, dateKey: string) =>
     ["habits", "history", habitId, dateKey] as const,
+  habitNotes: (habitId: string) => ["habits", "notes", habitId] as const,
   pagesPrefix: ["pages"] as const,
   pagesListPrefix: ["pages", "list"] as const,
   pagesList: (filter: string) => ["pages", "list", filter] as const,

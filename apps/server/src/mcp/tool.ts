@@ -1,4 +1,10 @@
-import { cleanLine, cleanText, isDateKey } from "@b4work/contracts";
+import {
+  cleanLine,
+  cleanText,
+  isDateKey,
+  normalizeStartTime,
+  parseScheduledForInput,
+} from "@b4work/contracts";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { AgentApi } from "./api.ts";
@@ -105,6 +111,21 @@ export function name() {
 
 export function day() {
   return z.string().refine(isDateKey, "Use a date such as 2026-12-24");
+}
+
+export function dayOrTime() {
+  return z
+    .string()
+    .refine(
+      (value) => parseScheduledForInput(value) !== null,
+      "Use a date such as 2026-12-24, or a date and time such as 2026-12-24T14:30",
+    );
+}
+
+export function clockTime() {
+  return z
+    .string()
+    .refine((value) => normalizeStartTime(value) !== null, "Use a 24-hour time such as 14:30");
 }
 
 /** A list. Agents may give one text alone. */

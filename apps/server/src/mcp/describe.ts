@@ -9,6 +9,7 @@ import {
   type FieldChange,
   formatItemMention,
   formatRepeatRuleDescription,
+  formatScheduledWithTime,
   getLocalTime,
   type Item,
   type ItemBacklink,
@@ -18,6 +19,7 @@ import {
   type LinkedPageSummary,
   type RepeatRule,
   readItemLinks,
+  readItemStartTime,
   readOpenQuestions,
   readSpaceAgentInstructions,
   readSpaceTargetDate,
@@ -236,6 +238,7 @@ export function describeItem(
 ) {
   const subtasks = counts.subtaskCounts?.[item.id];
   const openQuestions = readOpenQuestions(item);
+  const startTime = readItemStartTime(item.meta);
   return {
     id: shortId(item.id),
     title: cleanLine(item.title),
@@ -262,7 +265,8 @@ export function describeItem(
           }))
         : undefined,
     agentRef: cleanOptionalLine(item.agentRef),
-    scheduledFor: item.scheduledFor,
+    scheduledFor: formatScheduledWithTime(item.scheduledFor, startTime),
+    ...(startTime && !item.scheduledFor ? { startTime } : {}),
     daySlot: item.daySlot,
     dueOn: item.dueAt?.slice(0, 10),
     estimatedMinutes: item.estimatedMinutes,

@@ -1,6 +1,7 @@
 import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
 import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
 import { comingDates } from "@b4work/contracts/recurrence";
+import { startTimeToMinutes } from "@b4work/contracts/schedule";
 import { type DayEffort, effortFromItems } from "../../lib/dayEffort.ts";
 import { startTimeOf, TIMES_OF_DAY, timeOfDay } from "../../lib/timeOfDay.ts";
 
@@ -97,8 +98,9 @@ function rankOf({ kind, isDue, isClosed }: Entry): number {
 function timeRank({ item, span }: Entry): number {
   if (span && span.day > 1) return 0;
   const part = TIMES_OF_DAY.findIndex(({ value }) => value === timeOfDay(item));
-  const [hours = 0, minutes = 0] = (startTimeOf(item) ?? "").split(":").map(Number);
-  return part * 24 * 60 + hours * 60 + minutes;
+  const start = startTimeOf(item);
+  const mins = start ? startTimeToMinutes(start) + 1 : 0;
+  return part * (24 * 60 + 2) + mins;
 }
 
 /** Whether an entry counts toward the effort total of its day (planned, or unscheduled & due). */

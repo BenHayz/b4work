@@ -28,7 +28,7 @@ export interface SearchOptions {
   waitingOn?: SearchWaitingFilter;
   labelId?: string;
   labelIds?: readonly string[];
-  /** Also finds archived items, after the others that fit as well. */
+  /** Also finds archived items and habits, after the others that fit as well. */
   includeArchived?: boolean;
   /** When true (used by MCP search), strictly places archived items after all non-archived matches. */
   archivedLast?: boolean;
@@ -86,6 +86,17 @@ interface PageRow {
   updated_at: string;
 }
 
+interface HabitSearchRow {
+  id: string;
+  space_id: string | null;
+  space_archived_at: string | null;
+  title: string;
+  description: string;
+  unit: string;
+  archived_at: string | null;
+  updated_at: string;
+}
+
 const ITEM_COLUMNS = `i.id, i.space_id, i.parent_id, ${ITEM_PARENT_TITLE_SQL}, i.title, i.completed_at, i.archived_at,
   s.archived_at AS space_archived_at,
   st."group" AS status_group, i.priority, i.waiting_on, i.scheduled_for, i.due_at, i.updated_at`;
@@ -96,7 +107,7 @@ const ITEM_RANK = `bm25(items_fts, 10, 1) *
   CASE WHEN i.archived_at IS NOT NULL OR s.archived_at IS NOT NULL THEN 0.25 WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0.5 END`;
 
 /**
- * Finds items and pages by the words in them, and items by the words in their comments. Without
+ * Finds items, comments, pages, habits, and habit daily notes by the words in them. Without
  * words it lists what the options ask for, the last changed first. An ID finds what it belongs to.
  */
 export function search(
@@ -125,22 +136,31 @@ export function searchWithTotal(
 
   const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const itemFilter = options.entityType === "page" ? null : whereItems(ctx, options);
-  const pageFilter = asksForItems(options) ? null : wherePages(ctx, options);
+  const itemFilter =
+    options.entityType === "page" || options.entityType === "habit"
+      ? null
+      : whereItems(ctx, options);
+  const pageFilter =
+    asksForItems(options) || options.entityType === "habit" ? null : wherePages(ctx, options);
+  const habitFilter =
+    asksForItems(options) || options.entityType === "page" ? null : whereHabits(ctx, options);
   const words = searchWords(typed);
   const toResult = resultReader(ctx, words, options.agentSpaceScope);
 
   if (!query) {
     const itemTotal = itemFilter ? countItemsMatching(ctx, itemFilter) : 0;
     const pageTotal = pageFilter ? countPagesMatching(ctx, pageFilter) : 0;
-    const total = itemTotal + pageTotal;
+    const habitTotal = habitFilter ? countHabitsMatching(ctx, habitFilter) : 0;
+    const total = itemTotal + pageTotal + habitTotal;
     if (total === 0 || offset >= total) return { results: [], total, hasMore: false };
     const fetchWindow = Math.min(total, Math.max(offset + limit, 50));
     const items = itemFilter ? listItems(ctx, itemFilter, fetchWindow) : [];
     const pages = pageFilter ? listPages(ctx, pageFilter, fetchWindow) : [];
+    const habits = habitFilter ? listHabitsForSearch(ctx, habitFilter, fetchWindow) : [];
     const combined = [
       ...items.map((row) => toResult.item(row)),
       ...pages.map((row) => toResult.page(row)),
+      ...habits.map((row) => toResult.habit(row)),
     ].sort(
       (a, b) =>
         (options.archivedLast
@@ -156,9 +176,15 @@ export function searchWithTotal(
 
   const idStart = typed.trim().toLowerCase();
   const idRange = /^[0-9a-f]{6,8}(?:-[0-9a-f-]{0,27})?$/.test(idStart) ? toIdRange(idStart) : null;
+  const byId = findByIdStart(ctx, typed, itemFilter, pageFilter, habitFilter, toResult);
+  const habits = habitFilter ? findHabits(ctx, habitFilter, words, 2000, toResult) : [];
+  const habitMatchIds = new Set([
+    ...habits.map((habit) => habit.id),
+    ...byId.filter((entry) => entry.entityType === "habit").map((entry) => entry.id),
+  ]);
   const itemTotal = itemFilter ? countFtsItems(ctx, itemFilter, query, idRange) : 0;
   const pageTotal = pageFilter ? countFtsPages(ctx, pageFilter, query, idRange) : 0;
-  const total = itemTotal + pageTotal;
+  const total = itemTotal + pageTotal + habitMatchIds.size;
   if (total === 0 || offset >= total) return { results: [], total, hasMore: false };
 
   // Fetch a stable window covering up to 500 matches (or offset + limit when deeper) so ranking
@@ -172,16 +198,16 @@ export function searchWithTotal(
     ...items.map((row) => toResult.item(row)),
     ...comments.filter((row) => !itemIds.has(row.id)).map((row) => toResult.item(row, "comment")),
     ...pages.map((row) => toResult.page(row)),
+    ...habits,
   ];
   const byWords = rank(found, typed, Boolean(options.archivedLast));
-  const byId = findByIdStart(ctx, typed, itemFilter, pageFilter, toResult);
   const byIdSet = new Set(byId.map((entry) => entry.id));
   const ordered = [...byId, ...byWords.filter(({ id }) => !byIdSet.has(id))];
   const sliced = ordered.slice(offset, offset + limit);
   return { results: sliced, total, hasMore: offset + sliced.length < total };
 }
 
-/** These items and pages, in this order. Leaves out what can't be opened any more. */
+/** These items, pages, and habits, in this order. Leaves out what can't be opened any more. */
 export function listSearchResults(ctx: CoreContext, ids: readonly string[]): SearchResult[] {
   const wanted: Condition = {
     sql: "id IN (SELECT value FROM json_each(?))",
@@ -189,6 +215,7 @@ export function listSearchResults(ctx: CoreContext, ids: readonly string[]): Sea
   };
   const itemFilter = whereItems(ctx, { includeArchived: true });
   const pageFilter = wherePages(ctx, {});
+  const habitFilter = whereHabits(ctx, { includeArchived: true });
   const toResult = resultReader(ctx, []);
   const items = itemFilter
     ? listItems(ctx, all([itemFilter, { ...wanted, sql: `i.${wanted.sql}` }]), ids.length)
@@ -196,10 +223,19 @@ export function listSearchResults(ctx: CoreContext, ids: readonly string[]): Sea
   const pages = pageFilter
     ? listPages(ctx, all([pageFilter, { ...wanted, sql: `p.${wanted.sql}` }]), ids.length)
     : [];
+  const habits = habitFilter
+    ? listHabitsForSearch(
+        ctx,
+        all([habitFilter, { ...wanted, sql: `h.${wanted.sql}` }]),
+        ids.length,
+      )
+    : [];
   const byId = new Map(
-    [...items.map((row) => toResult.item(row)), ...pages.map((row) => toResult.page(row))].map(
-      (result) => [result.id, result],
-    ),
+    [
+      ...items.map((row) => toResult.item(row)),
+      ...pages.map((row) => toResult.page(row)),
+      ...habits.map((row) => toResult.habit(row)),
+    ].map((result) => [result.id, result]),
   );
   return ids.flatMap((id) => byId.get(id) ?? []);
 }
@@ -220,13 +256,15 @@ export function countTrashSearchMatches(
   if (!query && !idRange && words.length === 0) return 0;
 
   let total = 0;
-  if (options.entityType !== "page") {
+  if (options.entityType !== "page" && options.entityType !== "habit") {
     const itemFilter = whereItems(ctx, options, "trashed");
     if (itemFilter) total += countTrashedItems(ctx, itemFilter, query, idRange);
   }
   if (!asksForItems(options)) {
-    const pageFilter = wherePages(ctx, options, "trashed");
-    if (pageFilter) total += countTrashedPages(ctx, pageFilter, query, idRange);
+    if (options.entityType !== "habit") {
+      const pageFilter = wherePages(ctx, options, "trashed");
+      if (pageFilter) total += countTrashedPages(ctx, pageFilter, query, idRange);
+    }
     if (options.includeHabits && options.entityType !== "page") {
       total += countTrashedHabits(ctx, options, typed, words);
     }
@@ -234,9 +272,9 @@ export function countTrashSearchMatches(
   return total;
 }
 
-/** Pages have no status, priority, label, and nobody they wait for. */
+/** Pages and habits have no status, priority, label, and nobody they wait for. */
 function asksForItems(options: SearchOptions): boolean {
-  if (options.entityType === "page") return false;
+  if (options.entityType === "page" || options.entityType === "habit") return false;
   return (
     options.entityType === "item" ||
     (options.status ?? "all") !== "all" ||
@@ -246,7 +284,7 @@ function asksForItems(options: SearchOptions): boolean {
   );
 }
 
-/** The best first. Items and pages that fit equally well take turns. */
+/** The best first. Items, pages, and habits that fit equally well take turns. */
 function rank(
   results: readonly SearchResult[],
   typed: string,
@@ -255,7 +293,7 @@ function rank(
   const turns = new Map<string, number>();
   return results
     .map((result) => {
-      // What is done comes after what is open, and archived items/Spaces after that
+      // What is done comes after what is open, and archived items/habits/Spaces after that
       const isArchived = Boolean(result.archived || result.spaceArchived);
       const archivedBucket = archivedLast && isArchived ? 1 : 0;
       const order = fitOf(result.title, typed) * 3 + (isArchived ? 2 : result.completed ? 1 : 0);
@@ -309,6 +347,42 @@ function resultReader(
       pageKind: row.kind,
       updatedAt: row.updated_at,
     }),
+    habit: (
+      row: HabitSearchRow,
+      noteMatch?: { dateKey: string; note: string; updatedAt: string },
+    ): SearchResult => {
+      if (noteMatch) {
+        const snippet = excerptAroundWords(noteMatch.note, words) || noteMatch.note.trim();
+        return {
+          entityType: "habit",
+          id: row.id,
+          title: row.title,
+          snippet,
+          spaceId: row.space_id,
+          matchSource: "habit_note",
+          dateKey: noteMatch.dateKey,
+          ...(row.archived_at ? { archived: true } : {}),
+          ...(row.space_archived_at ? { spaceArchived: true } : {}),
+          updatedAt: noteMatch.updatedAt > row.updated_at ? noteMatch.updatedAt : row.updated_at,
+        };
+      }
+      const metaText =
+        row.description && hasWords(row.description, words)
+          ? row.description
+          : row.unit && hasWords(row.unit, words)
+            ? row.unit
+            : row.description;
+      return {
+        entityType: "habit",
+        id: row.id,
+        title: row.title,
+        snippet: excerpt(row.title, metaText),
+        spaceId: row.space_id,
+        ...(row.archived_at ? { archived: true } : {}),
+        ...(row.space_archived_at ? { spaceArchived: true } : {}),
+        updatedAt: row.updated_at,
+      };
+    },
   };
 }
 
@@ -331,6 +405,18 @@ function countPagesMatching(ctx: CoreContext, filter: Condition): number {
     .prepare(
       `SELECT COUNT(*) AS cnt
        FROM pages p
+       WHERE ${filter.sql}`,
+    )
+    .get(...filter.values) as { cnt: number };
+  return row.cnt;
+}
+
+function countHabitsMatching(ctx: CoreContext, filter: Condition): number {
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM habits h
+       LEFT JOIN spaces s ON s.id = h.space_id
        WHERE ${filter.sql}`,
     )
     .get(...filter.values) as { cnt: number };
@@ -486,12 +572,106 @@ function findPages(ctx: CoreContext, filter: Condition, query: string, limit: nu
     .all(query, ...filter.values, limit) as unknown as PageRow[];
 }
 
+function listHabitsForSearch(ctx: CoreContext, filter: Condition, limit: number): HabitSearchRow[] {
+  return ctx.conn.db
+    .prepare(
+      `SELECT h.id, h.space_id, s.archived_at AS space_archived_at, h.title, h.description, h.unit, h.archived_at, h.updated_at
+       FROM habits h
+       LEFT JOIN spaces s ON s.id = h.space_id
+       WHERE ${filter.sql}
+       ORDER BY (h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, h.updated_at DESC
+       LIMIT ?`,
+    )
+    .all(...filter.values, limit) as unknown as HabitSearchRow[];
+}
+
+/** Finds habits matching by name, description, unit, or any daily note (newest matching note first). */
+function findHabits(
+  ctx: CoreContext,
+  filter: Condition,
+  words: readonly string[],
+  limit: number,
+  toResult: ReturnType<typeof resultReader>,
+): SearchResult[] {
+  if (words.length === 0) return [];
+  const habits = ctx.conn.db
+    .prepare(
+      `SELECT h.id, h.space_id, s.archived_at AS space_archived_at, h.title, h.description, h.unit, h.archived_at, h.updated_at
+       FROM habits h
+       LEFT JOIN spaces s ON s.id = h.space_id
+       WHERE ${filter.sql}
+       ORDER BY (h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, h.updated_at DESC`,
+    )
+    .all(...filter.values) as unknown as HabitSearchRow[];
+  if (habits.length === 0) return [];
+
+  const noteRows = ctx.conn.db
+    .prepare(
+      `SELECT habit_id, date_key, note, updated_at
+       FROM habit_entries
+       WHERE habit_id IN (SELECT value FROM json_each(?))
+         AND note != ''
+       ORDER BY date_key DESC`,
+    )
+    .all(JSON.stringify(habits.map((h) => h.id))) as Array<{
+    habit_id: string;
+    date_key: string;
+    note: string;
+    updated_at: string;
+  }>;
+
+  const notesByHabit = new Map<string, typeof noteRows>();
+  for (const row of noteRows) {
+    const list = notesByHabit.get(row.habit_id);
+    if (list) list.push(row);
+    else notesByHabit.set(row.habit_id, [row]);
+  }
+
+  const results: SearchResult[] = [];
+  for (const habit of habits) {
+    const titleMatches = hasWords(habit.title, words);
+    const metaMatches =
+      titleMatches || hasWords(`${habit.title} ${habit.description} ${habit.unit}`, words);
+
+    // Find best matching daily note (exact all-words-in-note first, else combined title+note match).
+    const habitNotes = notesByHabit.get(habit.id) ?? [];
+    let bestNote: { dateKey: string; note: string; updatedAt: string } | undefined;
+    if (!titleMatches) {
+      let splitMatch: { dateKey: string; note: string; updatedAt: string } | undefined;
+      for (const entry of habitNotes) {
+        if (hasWords(entry.note, words)) {
+          bestNote = { dateKey: entry.date_key, note: entry.note, updatedAt: entry.updated_at };
+          break;
+        }
+        if (
+          !splitMatch &&
+          hasWords(`${habit.title} ${entry.note}`, words) &&
+          words.some((w) => hasWords(entry.note, [w]))
+        ) {
+          splitMatch = { dateKey: entry.date_key, note: entry.note, updatedAt: entry.updated_at };
+        }
+      }
+      bestNote ??= splitMatch;
+    }
+
+    if (bestNote) {
+      results.push(toResult.habit(habit, bestNote));
+    } else if (metaMatches) {
+      results.push(toResult.habit(habit));
+    }
+    if (results.length >= limit) break;
+  }
+
+  return results;
+}
+
 /** Agents and the terminal name things by the first letters of their ID. */
 function findByIdStart(
   ctx: CoreContext,
   typed: string,
   itemFilter: Condition | null,
   pageFilter: Condition | null,
+  habitFilter: Condition | null,
   toResult: ReturnType<typeof resultReader>,
 ): SearchResult[] {
   const start = typed.trim().toLowerCase();
@@ -503,9 +683,18 @@ function findByIdStart(
   const pages = pageFilter
     ? listPages(ctx, all([pageFilter, { sql: "p.id >= ? AND p.id < ?", values: range }]), 10)
     : [];
-  return [...items.map((row) => toResult.item(row)), ...pages.map((row) => toResult.page(row))].map(
-    (result) => ({ ...result, snippet: "" }),
-  );
+  const habits = habitFilter
+    ? listHabitsForSearch(
+        ctx,
+        all([habitFilter, { sql: "h.id >= ? AND h.id < ?", values: range }]),
+        10,
+      )
+    : [];
+  return [
+    ...items.map((row) => toResult.item(row)),
+    ...pages.map((row) => toResult.page(row)),
+    ...habits.map((row) => toResult.habit(row)),
+  ].map((result) => ({ ...result, snippet: "" }));
 }
 
 function countTrashedItems(
@@ -589,31 +778,46 @@ function countTrashedHabits(
   typed: string,
   words: readonly string[],
 ): number {
-  const scope = scopeOf(ctx, "habits");
-  const { spaceId, agentSpaceScope } = options;
-  if (spaceId === undefined ? scope.isEmpty : !scope.includes(spaceId)) return 0;
-  const conditions: Condition[] = [
-    { sql: "h.deleted_at IS NOT NULL", values: [] },
-    scope.where("h.space_id"),
-  ];
-  if (agentSpaceScope !== undefined) {
-    const scoped = agentScopeCondition("h.space_id", agentSpaceScope);
-    if (!scoped) return 0;
-    conditions.push(scoped);
-  }
-  if (spaceId === null) conditions.push({ sql: "h.space_id IS NULL", values: [] });
-  else if (spaceId !== undefined) conditions.push({ sql: "h.space_id = ?", values: [spaceId] });
-  const filter = all(conditions);
+  const filter = whereHabits(ctx, { ...options, includeArchived: true }, "trashed");
+  if (!filter) return 0;
   const rows = ctx.conn.db
-    .prepare(`SELECT h.id, h.title, h.description FROM habits h WHERE ${filter.sql}`)
-    .all(...filter.values) as Array<{ id: string; title: string; description: string }>;
+    .prepare(
+      `SELECT h.id, h.title, h.description, h.unit
+       FROM habits h
+       LEFT JOIN spaces s ON s.id = h.space_id
+       WHERE ${filter.sql}`,
+    )
+    .all(...filter.values) as Array<{
+    id: string;
+    title: string;
+    description: string;
+    unit: string;
+  }>;
+  if (rows.length === 0) return 0;
+  const notesByHabit = new Map<string, string[]>();
+  const noteRows = ctx.conn.db
+    .prepare(
+      `SELECT habit_id, note FROM habit_entries
+       WHERE habit_id IN (SELECT value FROM json_each(?)) AND note != ''`,
+    )
+    .all(JSON.stringify(rows.map((r) => r.id))) as Array<{ habit_id: string; note: string }>;
+  for (const nr of noteRows) {
+    const list = notesByHabit.get(nr.habit_id);
+    if (list) list.push(nr.note);
+    else notesByHabit.set(nr.habit_id, [nr.note]);
+  }
+
   const idStart = typed.trim().toLowerCase();
   const matchesId = (id: string) => id === typed || (idStart.length >= 6 && id.startsWith(idStart));
   let count = 0;
   for (const row of rows) {
     if (
       matchesId(row.id) ||
-      (words.length > 0 && hasWords(`${row.title} ${row.description}`, words))
+      (words.length > 0 &&
+        (hasWords(`${row.title} ${row.description} ${row.unit}`, words) ||
+          (notesByHabit.get(row.id) ?? []).some(
+            (n) => hasWords(n, words) || hasWords(`${row.title} ${n}`, words),
+          )))
     ) {
       count += 1;
     }
@@ -727,6 +931,37 @@ function wherePages(
   }
   if (spaceId === null) conditions.push({ sql: "p.space_id IS NULL", values: [] });
   else if (spaceId !== undefined) conditions.push({ sql: "p.space_id = ?", values: [spaceId] });
+  return all(conditions);
+}
+
+/** Null when no habit can be shown. */
+function whereHabits(
+  ctx: CoreContext,
+  { spaceId, agentSpaceScope, includeArchived }: SearchOptions,
+  deleted: "active" | "trashed" = "active",
+): Condition | null {
+  const scope = scopeOf(ctx, "habits");
+  if (spaceId === undefined ? scope.isEmpty : !scope.includes(spaceId)) return null;
+  const conditions: Condition[] = [
+    {
+      sql:
+        deleted === "trashed"
+          ? "h.deleted_at IS NOT NULL AND (h.space_id IS NULL OR s.deleted_at IS NULL)"
+          : "h.deleted_at IS NULL AND (h.space_id IS NULL OR s.deleted_at IS NULL)",
+      values: [],
+    },
+    scope.where("h.space_id"),
+  ];
+  if (!includeArchived && deleted === "active") {
+    conditions.push({ sql: "h.archived_at IS NULL", values: [] });
+  }
+  if (agentSpaceScope !== undefined) {
+    const scoped = agentScopeCondition("h.space_id", agentSpaceScope);
+    if (!scoped) return null;
+    conditions.push(scoped);
+  }
+  if (spaceId === null) conditions.push({ sql: "h.space_id IS NULL", values: [] });
+  else if (spaceId !== undefined) conditions.push({ sql: "h.space_id = ?", values: [spaceId] });
   return all(conditions);
 }
 

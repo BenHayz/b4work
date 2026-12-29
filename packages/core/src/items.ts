@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   ACTIVE_CYCLE_FILTER,
+  type ArchiveDoneItemsInput,
+  type ArchiveDoneItemsPreview,
+  type ArchiveDoneItemsResult,
   agentIdFromClient,
   type BulkDeleteItemsInput,
   type BulkDeleteItemsResult,
@@ -10,7 +13,6 @@ import {
   type CreateItemsPlanInput,
   CreateItemsPlanInputSchema,
   type CreateItemsPlanResult,
-  DateKeySchema,
   type DuplicateItemInput,
   type DuplicateItemResult,
   type FieldDefinition,
@@ -38,18 +40,22 @@ import {
   nextRequestDates,
   normalizeDueAtToDayIso,
   normalizeItemLinkKey,
+  normalizeStartTime,
+  parseScheduledForInput,
   type ReorderItemsInput,
   type RepeatRule,
   type RequestFields,
   readAgentSilentSince,
   readAgentStartedAt,
   readItemLinks,
+  readItemStartTime,
   readRequestFields,
   reconcileScheduleAndWaiting,
   type Status,
   type StatusGroup,
   type SubtaskCount,
   shiftDateKey,
+  shiftDateKeyMonths,
   type UpdateItemInput,
   uncheckChecklistBoxes,
   validateItemLinkUrl,
@@ -62,6 +68,7 @@ import {
   recordAgentSign,
 } from "./agentActivity.ts";
 import { recordAgentItemRead } from "./agentReads.ts";
+import { readAppState } from "./appState.ts";
 import type {
   CoreContext,
   ItemUpdateEffects,
@@ -157,6 +164,20 @@ function normalizeItemMeta(
       throw new B4WorkError("VALIDATION", "That internal detail can't be changed directly.");
     }
     next[k] = v;
+  }
+  if (Object.hasOwn(next, "startTime")) {
+    const rawStartTime = next.startTime;
+    if (rawStartTime === null || rawStartTime === undefined || rawStartTime === "") {
+      delete next.startTime;
+    } else if (typeof rawStartTime === "string") {
+      const normalized = normalizeStartTime(rawStartTime);
+      if (!normalized) {
+        throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+      }
+      next.startTime = normalized;
+    } else {
+      throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+    }
   }
   if (Object.hasOwn(next, "links")) {
     const rawLinks = next.links;
@@ -467,6 +488,10 @@ function buildItemFilterClauses(
     clauses.push("i.completed_at < ?");
     params.push(startOfDay(shiftDateKey(filter.completedTo, 1)));
   }
+  if (filter.recentCompletedFrom) {
+    clauses.push("(i.completed_at IS NULL OR i.completed_at >= ?)");
+    params.push(startOfDay(filter.recentCompletedFrom));
+  }
   if (filter.unscheduled === true) {
     clauses.push("i.scheduled_for IS NULL");
   } else if (filter.unscheduled === false) {
@@ -500,6 +525,13 @@ function buildItemFilterClauses(
   return { where: `WHERE ${clauses.join(" AND ")}`, params };
 }
 
+export interface ItemStateTotals {
+  total: number;
+  openCount: number;
+  doneCount: number;
+  canceledCount: number;
+}
+
 export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): number {
   const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
   const row = ctx.conn.db
@@ -515,11 +547,81 @@ export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): numb
   return row.cnt;
 }
 
+export function countItemTotals(
+  ctx: CoreContext,
+  filter: ListItemsFilter = {},
+  options: { dateKey?: string } = {},
+): ItemStateTotals {
+  const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(filter, todayKey);
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total,
+         COALESCE(SUM(CASE WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS openCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 1 ELSE 0 END), 0) AS doneCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NULL AND st."group" = 'canceled' THEN 1 ELSE 0 END), 0) AS canceledCount
+       FROM items i
+       LEFT JOIN spaces s ON s.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       ${where}`,
+    )
+    .get(...params) as {
+    total: number;
+    openCount: number;
+    doneCount: number;
+    canceledCount: number;
+  };
+  return {
+    total: row.total,
+    openCount: row.openCount,
+    doneCount: row.doneCount,
+    canceledCount: row.canceledCount,
+  };
+}
+
+/** Counts completed items omitted by `filter.recentCompletedFrom`, grouped by status ID. */
+export function countHiddenCompleted(
+  ctx: CoreContext,
+  filter: ListItemsFilter = {},
+  options: { dateKey?: string } = {},
+): { count: number; byStatus: Record<string, number> } {
+  if (!filter.recentCompletedFrom || filter.includeCompleted === false) {
+    return { count: 0, byStatus: {} };
+  }
+  const { recentCompletedFrom: cutoff, ...baseFilter } = filter;
+  const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(baseFilter, todayKey);
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT COALESCE(i.status_id, 'no-status') AS statusKey, COUNT(*) AS cnt
+       FROM items i
+       LEFT JOIN spaces s ON s.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       ${where}
+         AND i.completed_at IS NOT NULL
+         AND i.completed_at < ?
+       GROUP BY 1`,
+    )
+    .all(...params, startOfDay(cutoff)) as Array<{ statusKey: string; cnt: number }>;
+
+  let count = 0;
+  const byStatus: Record<string, number> = {};
+  for (const row of rows) {
+    if (row.cnt <= 0) continue;
+    count += row.cnt;
+    byStatus[row.statusKey] = row.cnt;
+  }
+  return { count, byStatus };
+}
+
 export function countItemGroups(
   ctx: CoreContext,
   filter: ListItemsFilter = {},
   options: { dateKey?: string } = {},
-): { total: number; groupCounts: ItemGroupCounts } {
+): ItemStateTotals & { groupCounts: ItemGroupCounts } {
   const todayKey = options.dateKey ?? ctx.todayDateKey();
   const { where, params } = buildItemFilterClauses(filter, todayKey);
   const tomorrowKey = shiftDateKey(todayKey, 1);
@@ -551,6 +653,11 @@ export function countItemGroups(
            WHEN cyc.id IS NOT NULL THEN cyc.id
            ELSE 'none'
          END AS cycleKey,
+         CASE
+           WHEN ${IS_OPEN_SQL} THEN 'open'
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           ELSE 'canceled'
+         END AS stateKey,
          COUNT(*) AS cnt
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
@@ -558,7 +665,7 @@ export function countItemGroups(
        LEFT JOIN items parent ON parent.id = i.parent_id
        LEFT JOIN cycles cyc ON cyc.id = i.cycle_id AND cyc.deleted_at IS NULL
        ${where}
-       GROUP BY 1, 2, 3, 4, 5`,
+       GROUP BY 1, 2, 3, 4, 5, 6`,
     )
     .all(todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
     statusKey: string;
@@ -566,6 +673,7 @@ export function countItemGroups(
     waitingOnKey: string;
     scheduleKey: string;
     cycleKey: string;
+    stateKey: "open" | "done" | "canceled";
     cnt: number;
   }>;
 
@@ -578,8 +686,14 @@ export function countItemGroups(
     cycle: cycleCounts,
   };
   let total = 0;
+  let openCount = 0;
+  let doneCount = 0;
+  let canceledCount = 0;
   for (const row of rows) {
     total += row.cnt;
+    if (row.stateKey === "open") openCount += row.cnt;
+    else if (row.stateKey === "done") doneCount += row.cnt;
+    else canceledCount += row.cnt;
     groupCounts.status[row.statusKey] = (groupCounts.status[row.statusKey] ?? 0) + row.cnt;
     groupCounts.priority[row.priorityKey] = (groupCounts.priority[row.priorityKey] ?? 0) + row.cnt;
     groupCounts.waitingOn[row.waitingOnKey] =
@@ -587,7 +701,7 @@ export function countItemGroups(
     groupCounts.schedule[row.scheduleKey] = (groupCounts.schedule[row.scheduleKey] ?? 0) + row.cnt;
     cycleCounts[row.cycleKey] = (cycleCounts[row.cycleKey] ?? 0) + row.cnt;
   }
-  return { total, groupCounts };
+  return { total, openCount, doneCount, canceledCount, groupCounts };
 }
 
 function itemOrderBy(filter: ListItemsFilter): string {
@@ -925,19 +1039,38 @@ function createItemInternal(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
 
+    let parsedScheduledFor: string | null = null;
+    let parsedInlineStartTime: string | null = null;
     if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
-      if (!dkCheck.success) {
+      const parsed = parseScheduledForInput(input.scheduledFor);
+      if (!parsed) {
         throw new B4WorkError(
           "VALIDATION",
-          `"${input.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+          `"${input.scheduledFor}" isn't a valid date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM, such as 2026-12-30 or 2026-12-30T14:30.`,
         );
       }
+      parsedScheduledFor = parsed.dateKey;
+      parsedInlineStartTime = parsed.startTime;
+    }
+
+    let explicitStartTime: string | null | undefined;
+    if (input.startTime !== undefined) {
+      if (input.startTime === null) {
+        explicitStartTime = null;
+      } else {
+        const normalized = normalizeStartTime(input.startTime);
+        if (!normalized) {
+          throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+        }
+        explicitStartTime = normalized;
+      }
+    } else if (parsedInlineStartTime !== null) {
+      explicitStartTime = parsedInlineStartTime;
     }
 
     const { scheduledFor, waitingOn } = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
-      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+      { scheduledFor: parsedScheduledFor, waitingOn: input.waitingOn ?? null },
     );
 
     // Clean rule: Intake means an un-triaged inbox item (no Space, no scheduled day, not put off to Later).
@@ -1004,10 +1137,18 @@ function createItemInternal(
     }
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
-    if (waitingOn !== null && rawMeta.waitingSince === undefined) {
-      meta = { ...rawMeta, waitingSince: now };
-    } else if (waitingOn === null && "waitingSince" in rawMeta) {
-      const { waitingSince: _omitWaitingSince, ...restMeta } = rawMeta;
+    if (explicitStartTime !== undefined) {
+      if (explicitStartTime === null) {
+        const { startTime: _omitStartTime, ...restMeta } = meta;
+        meta = restMeta;
+      } else {
+        meta = { ...meta, startTime: explicitStartTime };
+      }
+    }
+    if (waitingOn !== null && meta.waitingSince === undefined) {
+      meta = { ...meta, waitingSince: now };
+    } else if (waitingOn === null && "waitingSince" in meta) {
+      const { waitingSince: _omitWaitingSince, ...restMeta } = meta;
       meta = restMeta;
     }
 
@@ -1601,14 +1742,37 @@ function updateItemInternal(
             ? null
             : existing.archivedAt;
 
-    if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
-      if (!dkCheck.success) {
-        throw new B4WorkError(
-          "VALIDATION",
-          `"${patch.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
-        );
+    let parsedPatchScheduledFor: string | null | undefined;
+    let parsedPatchInlineStartTime: string | null = null;
+    if (patch.scheduledFor !== undefined) {
+      if (patch.scheduledFor === null) {
+        parsedPatchScheduledFor = null;
+      } else {
+        const parsed = parseScheduledForInput(patch.scheduledFor);
+        if (!parsed) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `"${patch.scheduledFor}" isn't a valid date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM, such as 2026-12-30 or 2026-12-30T14:30.`,
+          );
+        }
+        parsedPatchScheduledFor = parsed.dateKey;
+        parsedPatchInlineStartTime = parsed.startTime;
       }
+    }
+
+    let explicitPatchStartTime: string | null | undefined;
+    if (patch.startTime !== undefined) {
+      if (patch.startTime === null) {
+        explicitPatchStartTime = null;
+      } else {
+        const normalized = normalizeStartTime(patch.startTime);
+        if (!normalized) {
+          throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+        }
+        explicitPatchStartTime = normalized;
+      }
+    } else if (parsedPatchInlineStartTime !== null) {
+      explicitPatchStartTime = parsedPatchInlineStartTime;
     }
 
     // Clear waitingOn & waitingNote automatically when completing, archiving, or canceling an item
@@ -1653,7 +1817,9 @@ function updateItemInternal(
       reconcileScheduleAndWaiting(
         { scheduledFor: existing.scheduledFor, waitingOn: existing.waitingOn },
         {
-          ...(patch.scheduledFor !== undefined ? { scheduledFor: patch.scheduledFor } : {}),
+          ...(parsedPatchScheduledFor !== undefined
+            ? { scheduledFor: parsedPatchScheduledFor }
+            : {}),
           ...(patch.waitingOn !== undefined
             ? { waitingOn: patch.waitingOn }
             : autoClearWaiting
@@ -1800,6 +1966,14 @@ function updateItemInternal(
       patch,
       { allowAppSchemes },
     );
+    if (explicitPatchStartTime !== undefined) {
+      if (explicitPatchStartTime === null) {
+        const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+        nextMeta = restMeta;
+      } else {
+        nextMeta = { ...nextMeta, startTime: explicitPatchStartTime };
+      }
+    }
     const hasExplicitWaitingSince =
       patch.meta !== undefined &&
       Object.hasOwn(patch.meta, "waitingSince") &&
@@ -1973,7 +2147,12 @@ function updateItemInternal(
       dueAt: nextDueAt,
       estimatedMinutes:
         patch.estimatedMinutes !== undefined ? patch.estimatedMinutes : existing.estimatedMinutes,
-      daySlot: patch.daySlot !== undefined ? patch.daySlot : existing.daySlot,
+      daySlot:
+        patch.daySlot !== undefined
+          ? patch.daySlot
+          : explicitPatchStartTime !== undefined && explicitPatchStartTime !== null
+            ? null
+            : existing.daySlot,
       parentId: nextParentId,
       position: nextPosition,
       siblingPosition: nextSiblingPositionValue,
@@ -2171,7 +2350,11 @@ function updateItemInternal(
     }
 
     if (willCascadeSubtasks) {
-      const { itemEffects: _omitEffects, ...childOpts } = effectiveOptions;
+      const {
+        itemEffects: _omitEffects,
+        eventSummary: _omitSummary,
+        ...childOpts
+      } = effectiveOptions;
       const changedSubtaskIds = new Set<string>();
 
       if (moveSubtasks.length > 0) {
@@ -2424,11 +2607,16 @@ function getNextOccurrence(ctx: CoreContext, itemId: string): Item | null {
  * round. Everything else (links, answers, waitingSince, putOffOn, leftAsItIsOn, T3/GitHub sync
  * markers, agent questions, etc.) belongs to one round only and stays with the completed item.
  */
-const CARRIED_RECURRENCE_META_KEYS = ["templateId", "templateName"] as const;
+const CARRIED_RECURRENCE_META_KEYS = ["templateId", "templateName", "startTime"] as const;
 
 function pickCarriedRecurrenceMeta(meta: Record<string, unknown>): Record<string, unknown> {
   const carried: Record<string, unknown> = {};
   for (const key of CARRIED_RECURRENCE_META_KEYS) {
+    if (key === "startTime") {
+      const startTime = readItemStartTime(meta);
+      if (startTime) carried.startTime = startTime;
+      continue;
+    }
     const val = meta[key];
     if (typeof val === "string" && val.length > 0) {
       carried[key] = val;
@@ -3010,6 +3198,7 @@ function spawnNextRecurringOccurrence(
         ? internalOldBlockers.map((bid) => oldToNewId.get(bid) as string)
         : [];
 
+      const subStartTime = readItemStartTime(sub.meta);
       const createdSub = createItem(
         ctx,
         {
@@ -3023,6 +3212,7 @@ function spawnNextRecurringOccurrence(
           labelIds: filterValidLabelsForSpaceMove(ctx, sub.labelIds, completedItem.spaceId),
           blockedByIds: inlineBlockedByIds,
           scheduledFor: nextSubScheduledFor,
+          ...(subStartTime ? { startTime: subStartTime } : {}),
           dueAt: nextSubDueAt,
           estimatedMinutes: sub.estimatedMinutes,
           daySlot: sub.daySlot,
@@ -3507,6 +3697,162 @@ export function bulkUpdateItems(
   });
 }
 
+function assertDoneStatusInSpace(ctx: CoreContext, spaceId: string, statusId: string): Status {
+  const space = ctx.getSpace(spaceId);
+  if (!space) {
+    throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+  }
+  const row = ctx.conn.db
+    .prepare("SELECT * FROM statuses WHERE id = ? AND space_id = ?")
+    .get(statusId, spaceId) as unknown as StatusRow | undefined;
+  if (!row) {
+    throw new B4WorkError("NOT_FOUND", `Status not found in this Space: ${statusId}`);
+  }
+  const status = mapStatusRow(row);
+  if (status.group !== "done") {
+    throw new B4WorkError("VALIDATION", `“${status.name}” isn't a finished status.`);
+  }
+  return status;
+}
+
+function archiveDoneCutoffs(dateKey: string) {
+  return {
+    week: shiftDateKey(dateKey, -7),
+    month: shiftDateKeyMonths(dateKey, -1),
+    three_months: shiftDateKeyMonths(dateKey, -3),
+  };
+}
+
+export function previewArchiveDoneItems(
+  ctx: CoreContext,
+  input: { spaceId: string; statusId: string; dateKey?: string },
+): ArchiveDoneItemsPreview {
+  const status = assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+  const dateKey = input.dateKey ?? ctx.todayDateKey();
+  const cutoffs = archiveDoneCutoffs(dateKey);
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT
+         COUNT(*) AS allCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS weekCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS monthCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS threeMonthsCount
+       FROM items i
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       WHERE i.deleted_at IS NULL
+         AND i.archived_at IS NULL
+         AND i.space_id = ?
+         AND i.status_id = ?
+         AND ${IS_TOP_LEVEL_SQL}`,
+    )
+    .get(
+      startOfDay(cutoffs.week),
+      startOfDay(cutoffs.month),
+      startOfDay(cutoffs.three_months),
+      input.spaceId,
+      input.statusId,
+    ) as {
+    allCount: number;
+    weekCount: number;
+    monthCount: number;
+    threeMonthsCount: number;
+  };
+  const mirrorDir = readAppState<unknown>(ctx, "vault_mirror_dir");
+  return {
+    spaceId: input.spaceId,
+    statusId: status.id,
+    statusName: status.name,
+    dateKey,
+    counts: {
+      week: row.weekCount,
+      month: row.monthCount,
+      three_months: row.threeMonthsCount,
+      all: row.allCount,
+    },
+    cutoffs,
+    hasMarkdownFolder: typeof mirrorDir === "string" && mirrorDir.trim().length > 0,
+  };
+}
+
+export function archiveDoneItems(
+  ctx: CoreContext,
+  input: ArchiveDoneItemsInput,
+  options: MutationOptions = {},
+): ArchiveDoneItemsResult {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can archive finished items in bulk.");
+  }
+  return ctx.conn.transaction(() => {
+    assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+    const dateKey = input.dateKey ?? ctx.todayDateKey();
+    const cutoffs = archiveDoneCutoffs(dateKey);
+    const cutoffDateKey = input.olderThan === "all" ? null : cutoffs[input.olderThan];
+    const cutoffIso = cutoffDateKey ? startOfDay(cutoffDateKey) : null;
+
+    const rows = ctx.conn.db
+      .prepare(
+        `SELECT i.id, i.title, i.version
+         FROM items i
+         LEFT JOIN items parent ON parent.id = i.parent_id
+         WHERE i.deleted_at IS NULL
+           AND i.archived_at IS NULL
+           AND i.space_id = ?
+           AND i.status_id = ?
+           AND ${IS_TOP_LEVEL_SQL}
+           ${cutoffIso ? "AND i.completed_at IS NOT NULL AND i.completed_at < ?" : ""}
+         ORDER BY i.completed_at ASC, i.id ASC`,
+      )
+      .all(
+        ...(cutoffIso
+          ? [input.spaceId, input.statusId, cutoffIso]
+          : [input.spaceId, input.statusId]),
+      ) as Array<{ id: string; title: string; version: number }>;
+
+    if (rows.length === 0) {
+      return { batchId: "", archivedCount: 0 };
+    }
+
+    const batchId = options.batchId ?? randomUUID();
+    const archivedAt = ctx.nowIso();
+    const targetIdSet = new Set(rows.map((r) => r.id));
+    const cascadedIds = new Set<string>();
+    let archivedCount = 0;
+
+    for (const row of rows) {
+      const perItemEffects: ItemUpdateEffects = {
+        affectedSubtasks: 0,
+        archivedBecauseNoCanceledStatus: false,
+        openSubtaskIds: [],
+        cascadedIds,
+      };
+      const updated = updateItemInternal(
+        ctx,
+        row.id,
+        { archivedAt, waitingOn: null },
+        {
+          ...options,
+          batchId,
+          eventSummary: `Archived "${row.title}"`,
+          itemEffects: perItemEffects,
+        },
+      );
+      if (updated.version !== row.version) {
+        archivedCount += 1;
+      }
+    }
+
+    const extraCascadedSubtasks = Array.from(cascadedIds).filter(
+      (sid) => !targetIdSet.has(sid),
+    ).length;
+
+    return {
+      batchId: archivedCount > 0 || extraCascadedSubtasks > 0 ? batchId : "",
+      archivedCount,
+      ...(extraCascadedSubtasks > 0 ? { affectedSubtasks: extraCascadedSubtasks } : {}),
+    };
+  });
+}
+
 export function bulkDeleteItems(
   ctx: CoreContext,
   input: BulkDeleteItemsInput,
@@ -3848,6 +4194,7 @@ export function duplicateItem(
     // guardrails (`tainted=true`) are never bypassed by duplicating a synced external item!
     const parentSource = source.source === "sense" ? "sense" : defaultSource;
 
+    const sourceStartTime = readItemStartTime(source.meta);
     // 1. Create parent FIRST
     const duplicatedParent = createItemInternal(
       ctx,
@@ -3873,6 +4220,7 @@ export function duplicateItem(
         fields: targetFields,
         meta: {
           duplicatedFromItemId: source.id,
+          ...(sourceStartTime ? { startTime: sourceStartTime } : {}),
           ...(readItemLinks(source.meta).length > 0 ? { links: readItemLinks(source.meta) } : {}),
         },
         source: parentSource,
@@ -4009,9 +4357,17 @@ export function upsertExternalItem(
 
     const hasEstimatedMinutes =
       Object.hasOwn(input, "estimatedMinutes") && input.estimatedMinutes !== undefined;
+    const parsedIncomingSchedule =
+      input.scheduledFor !== undefined && input.scheduledFor !== null
+        ? parseScheduledForInput(input.scheduledFor)
+        : null;
+    const incomingScheduledFor =
+      input.scheduledFor === undefined || input.scheduledFor === null
+        ? null
+        : (parsedIncomingSchedule?.dateKey ?? input.scheduledFor);
     const reconciledIncoming = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
-      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+      { scheduledFor: incomingScheduledFor, waitingOn: input.waitingOn ?? null },
     );
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
@@ -4100,7 +4456,7 @@ export function upsertExternalItem(
       input.scheduledFor !== undefined &&
       shouldSyncField("scheduledFor", existing.scheduledFor)
     ) {
-      patch.scheduledFor = input.scheduledFor;
+      patch.scheduledFor = incomingScheduledFor;
       changed = true;
     }
     if (input.waitingOn !== undefined && shouldSyncField("waitingOn", existing.waitingOn)) {
@@ -4132,7 +4488,18 @@ export function upsertExternalItem(
         if (v !== undefined) incomingMetaClean[k] = v;
       }
     }
-    const nextMeta = { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot };
+    if (input.startTime !== undefined) {
+      incomingMetaClean.startTime = input.startTime;
+    } else if (parsedIncomingSchedule?.startTime) {
+      incomingMetaClean.startTime = parsedIncomingSchedule.startTime;
+    }
+    const nextMeta = normalizeItemMeta(
+      { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot },
+      {
+        allowAppSchemes: (options.actor?.type ?? "user") === "user",
+        existingLinks: readItemLinks(existing.meta),
+      },
+    );
     if (!deepEqual(nextMeta, existing.meta)) {
       patch.meta = nextMeta;
       changed = true;
@@ -4711,6 +5078,7 @@ export function createItemsPlan(
     blockedByIds?: string[];
     blockedByKeys: string[];
     scheduledFor?: string | null;
+    startTime?: string | null;
     dueAt?: string | null;
     estimatedMinutes?: number | null;
     daySlot?: CreateItemInput["daySlot"];
@@ -4758,6 +5126,7 @@ export function createItemsPlan(
         blockedByIds: rawItem.blockedByIds,
         blockedByKeys: rawItem.blockedByKeys ?? [],
         scheduledFor: rawItem.scheduledFor,
+        startTime: rawItem.startTime,
         dueAt: rawItem.dueAt,
         estimatedMinutes: rawItem.estimatedMinutes,
         daySlot: rawItem.daySlot,
@@ -4791,6 +5160,7 @@ export function createItemsPlan(
           blockedByIds: rawSub.blockedByIds,
           blockedByKeys: rawSub.blockedByKeys ?? [],
           scheduledFor: rawSub.scheduledFor,
+          startTime: rawSub.startTime,
           dueAt: rawSub.dueAt,
           estimatedMinutes: rawSub.estimatedMinutes,
           daySlot: rawSub.daySlot,
@@ -4990,6 +5360,7 @@ export function createItemsPlan(
           labelIds: node.labelIds,
           blockedByIds: resolvedBlockedByIds.length > 0 ? resolvedBlockedByIds : undefined,
           scheduledFor: node.scheduledFor,
+          startTime: node.startTime,
           dueAt: node.dueAt,
           estimatedMinutes: node.estimatedMinutes,
           daySlot: node.daySlot,

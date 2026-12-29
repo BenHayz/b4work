@@ -1,9 +1,10 @@
 import type { Status, UpdateStatusInput } from "@b4work/contracts";
 import { isOpenGroup, statusKind } from "@b4work/contracts/statuses";
-import { CirclePlay, Plus } from "lucide-react";
+import { Archive, CirclePlay, Plus } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { ArchiveDoneDialog } from "../modules/board/ArchiveDoneDialog.tsx";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { DeleteStatusDialog } from "./DeleteStatusDialog.tsx";
@@ -24,7 +25,10 @@ function describeStatus({ name, group, isDefault }: Status): string {
 export function StatusesSection({ entry }: SectionProps) {
   const { space, statuses } = entry;
   const change = useUndoableChange();
-  const [open, setOpen] = useState<{ dialog: "edit" | "delete"; status?: Status } | null>(null);
+  const [open, setOpen] = useState<{
+    dialog: "edit" | "delete" | "archive";
+    status?: Status;
+  } | null>(null);
   const close = () => setOpen(null);
 
   const update = (status: Status, patch: UpdateStatusInput, message: string) =>
@@ -67,7 +71,15 @@ export function StatusesSection({ entry }: SectionProps) {
                       update(status, { isDefault: true }, `New items start with “${status.name}”`),
                   },
                 ]
-              : [],
+              : status.group === "done"
+                ? [
+                    {
+                      label: "Archive what is done…",
+                      icon: Archive,
+                      onSelect: () => setOpen({ dialog: "archive", status }),
+                    },
+                  ]
+                : [],
           onEdit: () => setOpen({ dialog: "edit", status }),
           onMove: (position) => update(status, { position }, `Moved “${status.name}”`),
           onDelete: () => setOpen({ dialog: "delete", status }),
@@ -79,6 +91,9 @@ export function StatusesSection({ entry }: SectionProps) {
       )}
       {open?.dialog === "delete" && open.status && (
         <DeleteStatusDialog entry={entry} status={open.status} onClose={close} />
+      )}
+      {open?.dialog === "archive" && open.status && (
+        <ArchiveDoneDialog entry={entry} status={open.status} onClose={close} />
       )}
     </SettingsCard>
   );

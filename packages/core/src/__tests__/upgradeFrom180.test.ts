@@ -76,7 +76,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(36);
+      expect(liveMigs).toBe(37);
 
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-28" });
       expect(bootstrap.spaces.map((s) => s.space.name)).toEqual(
@@ -113,9 +113,20 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
       expect(must(subCounts, "paintCounter subtask counts").completed).toBe(2);
       expect(must(subCounts, "paintCounter subtask counts").total).toBe(4);
 
-      // Habit weekly target history (core:22) preserves past weeks' streaks after raising target
+      // Habit weekly target history (core:22) and core:27 columns (position, breaks, dailyTarget, unit)
+      const upgradedHabits = core.listHabits({ dateKey: "2026-12-28" });
+      expect(new Set(upgradedHabits.map((h) => h.habit.position)).size).toBe(upgradedHabits.length);
+      expect(
+        upgradedHabits.every(
+          (h) =>
+            h.habit.position.length > 0 &&
+            h.habit.breaks.length === 0 &&
+            h.habit.dailyTarget === null &&
+            h.habit.unit === "",
+        ),
+      ).toBe(true);
       const walkHabit = must(
-        core.listHabits({ dateKey: "2026-12-28" }).find((h) => h.habit.title === "Morning walk"),
+        upgradedHabits.find((h) => h.habit.title === "Morning walk"),
         "Morning walk habit",
       );
       expect(walkHabit.habit.targetPerWeek).toBe(5);
@@ -215,7 +226,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     const dir = makeTempDir();
     const dbPath = load180FixtureDb(dir);
 
-    // v1.8.0 baseline (30 migrations) now has pending upgrades (core:23, today:2, agents:2, core:24, core:25, core:26)
+    // v1.8.0 baseline (30 migrations) now has pending upgrades (core:23, today:2, agents:2, core:24, core:25, core:26, core:27)
     const hashBefore = sha256(dbPath);
     expect(() => new B4WorkCore(dbPath)).toThrow(OLDER_SCHEMA_ERROR_MESSAGE);
     expect(sha256(dbPath)).toBe(hashBefore);
@@ -238,7 +249,10 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(36);
+      expect(liveMigs).toBe(37);
+      const habits = core.listHabits({ dateKey: "2026-12-28", includeArchived: true });
+      expect(habits.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(habits.map((h) => h.habit.position)).size).toBe(habits.length);
     } finally {
       core.close();
     }

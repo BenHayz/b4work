@@ -347,6 +347,37 @@ describe("Today", () => {
       expect(byTime()[0]).toEqual(["Read the mail", "10:30 Dentist"]);
     });
 
+    it("sorts timed items chronologically in Time of day view while preserving order in List view (#122)", async () => {
+      const mixed = [
+        planned("Late sync", { meta: { connector: "ics", startTime: "15:00" } }),
+        planned("Dentist", { meta: { startTime: "14:30" } }),
+        planned("09:05 Standup", { meta: { connector: "ics", startTime: "09:05" } }),
+        planned("Train to Lyon", { meta: { startTime: "08:05" } }),
+        planned("Read the mail", { daySlot: "morning" }),
+      ];
+      showToday({ scheduledItems: mixed });
+      await screen.findByText("Dentist");
+
+      // List ("in my order") keeps the exact order and shows clock-time badges
+      expect(itemsIn("Plan for today")).toEqual([
+        "Late sync",
+        "Dentist",
+        "09:05 Standup",
+        "Train to Lyon",
+        "Read the mail",
+      ]);
+      expect(badgesOf("Dentist")).toBe("14:30");
+      expect(badgesOf("09:05 Standup")).toBe("");
+
+      // Time of day places timed items in their matching slot sorted chronologically alongside calendar events
+      showByTime();
+      expect(itemsIn("Morning")).toEqual(["Read the mail", "Train to Lyon", "09:05 Standup"]);
+      expect(itemsIn("Afternoon")).toEqual(["Dentist", "Late sync"]);
+      expect(itemsIn("Evening")).toEqual([]);
+      expect(itemsIn("Any time")).toEqual([]);
+      expect(badgesOf("Dentist")).toBe("14:30");
+    });
+
     it("where every item can get another time", async () => {
       showToday({ scheduledItems: items });
       await screen.findByText("Sweep");
@@ -402,6 +433,18 @@ describe("Today", () => {
       // What goes to another day says so
       add("Buy flour tomorrow");
       await screen.findByText('Added "Buy flour" for tomorrow');
+      // Clock times parse cleanly and forward startTime
+      add("Dentist tomorrow 14:30");
+      await waitFor(() =>
+        expect(create).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            title: "Dentist",
+            scheduledFor: TOMORROW,
+            startTime: "14:30",
+          }),
+          BATCH,
+        ),
+      );
     });
 
     it("that the keyboard can go through", async () => {
@@ -736,6 +779,66 @@ describe("Today", () => {
       expect(screen.queryByText(/No habits yet/)).toBeNull();
       fireEvent.click(button("Try again"));
       await screen.findByText(/No habits yet/);
+    });
+
+    it("hides paused habits and logs numeric amounts with + and text input (#97, #126)", async () => {
+      const pushups = {
+        habit: {
+          id: "pushups",
+          title: "Push-ups",
+          color: "#10b981",
+          targetPerWeek: 5,
+          dailyTarget: 30,
+          unit: "push-ups",
+          breaks: [],
+        },
+        completedToday: false,
+        valueToday: 10,
+        completedThisWeek: 1,
+        targetThisWeek: 4,
+        daysToSpare: 2,
+        weeksInARow: 0,
+        onBreak: false,
+      };
+      const paused = {
+        habit: {
+          id: "meditate",
+          title: "Meditate",
+          color: "#6366f1",
+          targetPerWeek: 7,
+          dailyTarget: null,
+          unit: "",
+          breaks: [{ from: TODAY, to: null }],
+        },
+        completedToday: false,
+        completedThisWeek: 0,
+        targetThisWeek: 0,
+        daysToSpare: null,
+        weeksInARow: 4,
+        onBreak: true,
+        activeBreak: { from: TODAY, to: null },
+      };
+      vi.mocked(api.listHabits).mockResolvedValue({ habits: [pushups, paused] } as never);
+      const log = vi.spyOn(api, "logHabit").mockResolvedValue({ entry: {} } as never);
+      showToday();
+
+      // Paused habit is hidden on Today; numeric habit shows "10 of 30 push-ups"
+      await screen.findByText("10 of 30 push-ups");
+      expect(screen.queryByText("Meditate")).toBeNull();
+
+      // Typing 20 into the input and clicking "+" logs 30 (completing the goal!)
+      const input = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Add amount for Push-ups",
+      });
+      fireEvent.change(input, { target: { value: "20" } });
+      fireEvent.click(button("Add to Push-ups"));
+      await waitFor(() =>
+        expect(log).toHaveBeenCalledWith({
+          habitId: "pushups",
+          dateKey: TODAY,
+          value: 30,
+        }),
+      );
     });
   });
 

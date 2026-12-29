@@ -250,6 +250,14 @@ const ACTIONS: Record<string, Action> = {
       space: name().optional(),
       description: text(400).optional(),
       daysPerWeek: daysPerWeek().optional(),
+      dailyTarget: z
+        .number()
+        .positive()
+        .max(1_000_000)
+        .nullable()
+        .optional()
+        .describe("optional daily goal amount, such as 30"),
+      unit: line(32).optional().describe("word for the daily amount, such as push-ups or pages"),
     },
     async ({ space, daysPerWeek: targetPerWeek, ...values }, names) => ({
       commandId: "habits.create",
@@ -268,6 +276,8 @@ const ACTIONS: Record<string, Action> = {
       title: line(120).optional(),
       description: text(400).optional(),
       daysPerWeek: daysPerWeek().optional(),
+      dailyTarget: z.number().positive().max(1_000_000).nullable().optional(),
+      unit: line(32).optional(),
     },
     async ({ habitId, space, daysPerWeek: targetPerWeek, ...values }, names, api) => ({
       commandId: "habits.update",

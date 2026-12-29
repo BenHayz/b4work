@@ -21,8 +21,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 
 - **Per-agent permissions:** per-agent keys and permission levels (building on per-Space *Change things* / *Look, and ask before changing* / *Nothing* tiers)
 - **Agents without T3 Code:** starting a local CLI agent (`claude`, `codex`, and others) directly from an item ([how it works with T3 Code](ARCHITECTURE.md#agents-in-t3-code-optional)). B4Work gets no chat of its own
-- **Projects and planning (`#137`, `#145`):** shifting a late plan forward together with its subtasks and deadlines, and taming old completed items in long-lived Spaces *(archiving and reordering Spaces shipped in `#59`; optional target dates on projects, the all-projects overview in Views, and quiet projects in Weekly review shipped in `#120`)*
-- **Time and habits (`#97`, `#122`, `#126`):** clock times on items (`Dentist tomorrow 14:30`); and habit breaks/holidays, custom ordering and numeric targets
+- **Projects and planning (`#137`):** shifting a late plan forward together with its subtasks and deadlines *(archiving and reordering Spaces shipped in `#59`, optional target dates / all-projects overview / quiet projects in Weekly review shipped in `#120`, and taming old completed items shipped in `#145`)*
 - **Live calendar sync (opt-in):** automatic read-only `.ics` URL, CalDAV or Apple Calendar subscriptions so meetings stay current on Today and Calendar without manual file imports
 - **First-class custom fields, filters and Metrics (`#46`, `#57`, `#98`, `#99`):** filter, sort, group and bulk-edit by custom fields; richer everyday filters (in progress, unscheduled, added this week, quick tasks); and custom date ranges and yearly views in Metrics
 - **Mac menu bar and quick capture (`#108`, `#119`):** a richer menu bar showing waiting items by name, today's next items and live focus timer controls, plus native `b4work://` links and quick browser capture

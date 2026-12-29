@@ -510,6 +510,24 @@ function describeHabit(entry: HabitWithProgress, names: Names, includeRange = fa
     title: cleanLine(habit.title),
     space: spaceName ? cleanLine(spaceName) : undefined,
     daysPerWeek: habit.targetPerWeek,
+    ...(entry.targetThisWeek !== undefined && entry.targetThisWeek !== habit.targetPerWeek
+      ? { daysThisWeekGoal: entry.targetThisWeek }
+      : {}),
+    ...(habit.dailyTarget !== null
+      ? {
+          dailyTarget: habit.dailyTarget,
+          ...(habit.unit ? { unit: cleanLine(habit.unit) } : {}),
+          amountToday: entry.valueToday ?? 0,
+          amountThisWeek: entry.totalThisWeek ?? 0,
+          amountLastWeek: entry.totalLastWeek ?? 0,
+        }
+      : {}),
+    ...(entry.onBreak
+      ? {
+          onBreak: true,
+          ...(entry.activeBreak?.to ? { breakUntil: entry.activeBreak.to } : {}),
+        }
+      : {}),
     doneToday: entry.completedToday,
     doneThisWeek: entry.completedThisWeek,
     weeksInARow: entry.weeksInARow || undefined,
@@ -519,6 +537,7 @@ function describeHabit(entry: HabitWithProgress, names: Names, includeRange = fa
           days: rangeDays.map((day) => ({
             date: day.dateKey,
             ...(day.completed ? {} : { done: false }),
+            ...(day.value != null ? { amount: day.value } : {}),
             ...(day.note ? { note: cleanText(day.note) } : {}),
           })),
         }
@@ -617,17 +636,29 @@ export const logHabitInput = {
   dates: listOf(day(), 31)
     .optional()
     .describe("Several days to log at once (up to 31), instead of a single date"),
-  done: z.boolean(),
+  done: z
+    .boolean()
+    .optional()
+    .describe("Whether the day is done (automatic when amount is set on a numeric habit)"),
+  amount: z
+    .number()
+    .nonnegative()
+    .max(1_000_000)
+    .optional()
+    .describe("Daily amount for numeric habits, such as 25 for 25 push-ups"),
   note: text(300).optional(),
 };
 
 export async function toLogHabitCommand(
-  { habitId, space, date, dates, done, note }: Input<typeof logHabitInput>,
+  { habitId, space, date, dates, done, amount, note }: Input<typeof logHabitInput>,
   names: Names,
   api: AgentApi,
 ): Promise<Command> {
   if (date !== undefined && dates !== undefined) {
     throw new Error('Give either "date" or "dates", not both.');
+  }
+  if (done === undefined && amount === undefined && note === undefined) {
+    throw new Error('Give "done", "amount", or "note" when logging a habit.');
   }
   const resolvedHabitId = await findHabitId(api, names, habitId, space);
   const uniqueDates = dates ? [...new Set(dates)].sort() : undefined;
@@ -638,7 +669,8 @@ export async function toLogHabitCommand(
       habitId: resolvedHabitId,
       dateKey,
       ...(uniqueDates && uniqueDates.length > 1 ? { dateKeys: uniqueDates } : {}),
-      completed: done,
+      ...(done !== undefined ? { completed: done } : {}),
+      ...(amount !== undefined ? { value: amount } : {}),
       note,
     },
   };
@@ -648,7 +680,7 @@ export const logHabit = defineTool({
   name: "b4work_log_habit",
   title: "Tick a habit",
   about:
-    "Checks off or unchecks a habit for one day (today by default) or several days at once, with an optional note.",
+    "Checks off, unchecks, or logs a daily amount for a habit on one day (today by default) or several days at once, with an optional note.",
   effect: "changes",
   input: logHabitInput,
   async run(input, { api, changes }) {
@@ -669,6 +701,7 @@ export const logHabit = defineTool({
         ? { dates: payload.dateKeys }
         : { date: payload.dateKey }),
       done: change.result.completed,
+      ...(change.result.value !== null ? { amount: change.result.value } : {}),
       note: change.result.note || undefined,
       batchId: change.batchId,
     };

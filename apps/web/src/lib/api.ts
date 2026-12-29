@@ -9,6 +9,9 @@ import type {
   ApproveProposalInput,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  ArchiveDoneItemsInput,
+  ArchiveDoneItemsPreview,
+  ArchiveDoneItemsResult,
   BackupEncryptionMigrationResult,
   BackupExistingCopiesAction,
   BackupInfo,
@@ -109,6 +112,7 @@ import type {
   RedactEventResult,
   ReminderSettings,
   RemoveSampleResult,
+  ReorderHabitsInput,
   ReorderItemsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
@@ -122,6 +126,7 @@ import type {
   SearchResult,
   SearchStatusFilter,
   SearchWaitingFilter,
+  SetHabitsBreakInput,
   SetModuleConfigInput,
   SmartView,
   SortDir,
@@ -207,6 +212,7 @@ export interface ListItemsParams {
   dueBefore?: string;
   dueAfter?: string;
   updatedBefore?: string;
+  recentCompletedFrom?: string;
   waitingOn?: WaitingOn | "any" | "none" | readonly WaitingOnFilter[];
   unscheduled?: boolean;
   repeating?: boolean;
@@ -807,6 +813,11 @@ export const api = {
     return apiFetch<{
       items: Item[];
       total: number;
+      openCount?: number;
+      doneCount?: number;
+      canceledCount?: number;
+      hiddenCompletedCount?: number;
+      hiddenCompletedByStatus?: Record<string, number>;
       hasMore: boolean;
       groupCounts?: ItemGroupCounts;
       subtaskCounts: Record<string, SubtaskCount>;
@@ -975,6 +986,25 @@ export const api = {
     apiFetch<BulkDeleteItemsResult>("/api/items/bulk", {
       method: "POST",
       body: JSON.stringify({ action: "delete", ...input }),
+    }),
+
+  previewArchiveDoneItems: (spaceId: string, statusId: string, dateKey?: string) => {
+    const qs = new URLSearchParams({ statusId });
+    if (dateKey) qs.set("date", dateKey);
+    return apiFetch<ArchiveDoneItemsPreview>(
+      `/api/spaces/${encodeURIComponent(spaceId)}/archive-done/preview?${qs.toString()}`,
+    );
+  },
+
+  archiveDoneItems: (
+    spaceId: string,
+    input: Omit<ArchiveDoneItemsInput, "spaceId">,
+    options?: { batchId?: string },
+  ) =>
+    apiFetch<ArchiveDoneItemsResult>(`/api/spaces/${encodeURIComponent(spaceId)}/archive-done`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
     }),
 
   deleteItem: (id: string, options?: { batchId?: string }) =>
@@ -1163,14 +1193,30 @@ export const api = {
       headers: batchHeaders(options),
     }),
 
-  logHabit: (input: LogHabitInput) =>
+  logHabit: (input: LogHabitInput, options?: { batchId?: string }) =>
     apiFetch<{ entry: HabitEntry }>(`/api/habits/${input.habitId}/log`, {
       method: "POST",
+      headers: batchHeaders(options),
       body: JSON.stringify({
         dateKey: input.dateKey,
-        completed: input.completed,
-        note: input.note,
+        ...(input.completed !== undefined ? { completed: input.completed } : {}),
+        ...(input.value !== undefined ? { value: input.value } : {}),
+        ...(input.note !== undefined ? { note: input.note } : {}),
       }),
+    }),
+
+  reorderHabits: (input: ReorderHabitsInput, options?: { batchId?: string }) =>
+    apiFetch<{ habits: Habit[] }>("/api/habits/reorder", {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
+    }),
+
+  setHabitsBreak: (input: SetHabitsBreakInput, options?: { batchId?: string }) =>
+    apiFetch<{ habits: Habit[]; batchId: string }>("/api/habits/break", {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
     }),
 
   /** Each of the days up to and including `dateKey`. */
@@ -1178,6 +1224,10 @@ export const api = {
     apiFetch<{ days: HabitDayCell[] }>(
       `/api/habits/${encodeURIComponent(habitId)}/history?days=${params.days}&date=${params.dateKey}`,
     ),
+
+  /** Every note written on a habit, newest first, back to the first one. */
+  listHabitNotes: (habitId: string) =>
+    apiFetch<{ notes: HabitDayCell[] }>(`/api/habits/${encodeURIComponent(habitId)}/notes`),
 
   // Pages & Daily Logs
   listPages: (params?: {

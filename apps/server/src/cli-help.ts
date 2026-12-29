@@ -72,11 +72,11 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       options: { "--later": "What you put off until later", ...JSON_OUTPUT },
     },
     search: {
-      summary: "Find items, comments and pages",
+      summary: "Find items, comments, pages and habits",
       usage: ['["<text>"]'],
       options: {
         "--space <name|none>": 'Only this Space, or "none" for items in No Space',
-        "--type item|page": "Only items or only pages",
+        "--type item|page|habit": "Only items, pages or habits",
         "--open, --done": "Only what is open, or only what is done",
         "--priority <level>": "urgent, high, medium, low or none",
         "--waiting <who>": "me (Needs me), agent, other, date (Later), any or none",
@@ -103,6 +103,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       summary: "Your habits this week, and checking them off",
       usage: ["", "log <name or ID>"],
       options: {
+        "--amount <number>": "Log a daily amount (for habits with a daily goal)",
         "--uncheck": "Take a check back",
         '--note "<text>"': "Say something about it",
         ...DATE,

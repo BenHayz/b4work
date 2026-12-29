@@ -9,7 +9,7 @@ import {
   recentDateKeys,
   shiftDateKey,
 } from "@b4work/contracts";
-import { habitTargetForWeek } from "@b4work/contracts/habits";
+import { effectiveHabitBreaks, habitTargetForWeek, isDateOnBreak } from "@b4work/contracts/habits";
 import { type AgentSpaceScope, type CoreContext, SAMPLE_ACTOR } from "./context.ts";
 import { listHabits, readHabitDays } from "./habits.ts";
 import { ITEM_PARENT_TITLE_SQL } from "./itemSql.ts";
@@ -168,16 +168,22 @@ function countHabitDays(ctx: CoreContext, dateKeys: string[], agentSpaceScope?: 
       const added = getLocalDateKey(new Date(createdAt));
       const firstDone = firstDays.find((first) => first.id === id)?.dateKey ?? added;
       const began = firstDone < added ? firstDone : added;
-      const plannedSum = dateKeys
-        .filter((dateKey) => dateKey >= began)
-        .reduce((sum, dateKey) => sum + habitTargetForWeek(habit, dateKey), 0);
+      const archiveDay = habit.archivedAt ? getLocalDateKey(new Date(habit.archivedAt)) : null;
+      const breaks = effectiveHabitBreaks(habit, archiveDay);
+      const activeDates = dateKeys.filter(
+        (dateKey) => dateKey >= began && !isDateOnBreak(breaks, dateKey),
+      );
+      const plannedSum = activeDates.reduce(
+        (sum, dateKey) => sum + habitTargetForWeek(habit, dateKey),
+        0,
+      );
       return {
         id,
         title,
         color,
         spaceId,
         daysDone: done.filter((day) => day.id === id).length,
-        daysPlanned: Math.max(1, Math.round(plannedSum / 7)),
+        daysPlanned: activeDates.length === 0 ? 0 : Math.max(1, Math.round(plannedSum / 7)),
       };
     }),
   };
