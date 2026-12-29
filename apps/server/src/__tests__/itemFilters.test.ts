@@ -129,7 +129,7 @@ describe("GET /api/items", () => {
     expect(body.total).toBe(3);
     expect(body.hasMore).toBe(true);
     expect(body.groupCounts?.status).toEqual({ [backlog]: 1, [todo]: 1, [done]: 1 });
-    expect(body.groupCounts?.priority).toEqual({ urgent: 1, high: 1, low: 1 });
+    expect(body.groupCounts?.priority).toEqual({ high: 1, low: 1, done: 1 });
   });
 
   it("uses the caller's date query parameter to bucket schedule group counts", async () => {

@@ -1,4 +1,4 @@
-import type { Alert, SlimEventNotification } from "@b4work/contracts";
+import type { Alert, BootstrapPayload, SlimEventNotification } from "@b4work/contracts";
 import { type Query, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getApiBaseUrl, markDaemonOffline, markDaemonReachable, renewSession } from "./api.ts";
@@ -150,6 +150,10 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
     const pendingEvents: BufferedChange[] = [];
     let collectingSince = 0;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    // Track the server's latest event seq reported by the initial `connected` SSE message so any
+    // change committed after initial HTTP queries loaded (or started) and before EventSource
+    // finished subscribing triggers a one-shot catch-up refresh (issue #21).
+    let pendingInitialConnectSeq: number | null = null;
 
     /** Loads again what is on the screen, and leaves the rest until it is. "none" leaves all of it. */
     const reload = (queryKey: QueryKey, refetchType?: "none") => {
@@ -368,8 +372,44 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       }
     };
 
+    const triggerFullCatchup = (action: "reconnect" | "catchup") => {
+      countChange();
+      pendingEvents.push({ entityType: "*", action, entityId: "*" });
+      if (flushTimer) clearTimeout(flushTimer);
+      flushInvalidations();
+    };
+
+    /** Returns true when a cached bootstrap payload is older than `serverLatestSeq`. */
+    const checkBootstrapBehind = (serverLatestSeq: number): "behind" | "current" | "unloaded" => {
+      const entries = queryClient.getQueriesData<BootstrapPayload>({
+        queryKey: queryKeys.bootstrapPrefix,
+      });
+      let sawBootstrap = false;
+      for (const [, data] of entries) {
+        if (!data || !Array.isArray(data.recentEvents)) continue;
+        sawBootstrap = true;
+        const seenSeq = data.recentEvents[0]?.seq ?? 0;
+        if (serverLatestSeq > seenSeq) return "behind";
+      }
+      return sawBootstrap ? "current" : "unloaded";
+    };
+
+    const unsubscribeBootstrapWatch = queryClient.getQueryCache().subscribe((event) => {
+      if (pendingInitialConnectSeq === null) return;
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      if (event.query.queryKey[0] !== queryKeys.bootstrapPrefix[0]) return;
+      const targetSeq = pendingInitialConnectSeq;
+      const state = checkBootstrapBehind(targetSeq);
+      if (state === "unloaded") return;
+      pendingInitialConnectSeq = null;
+      if (state === "behind") {
+        triggerFullCatchup("catchup");
+      }
+    });
+
     const onConnected = (event: MessageEvent<string>) => {
-      const { restoredAt, version, timeZone } = JSON.parse(event.data) as {
+      const { latestSeq, restoredAt, version, timeZone } = JSON.parse(event.data) as {
+        latestSeq?: number;
         restoredAt: string | null;
         version?: string;
         timeZone?: string;
@@ -403,12 +443,21 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       markDaemonReachable();
       setStatus("connected");
       if (isReconnect) {
-        countChange();
-        pendingEvents.push({ entityType: "*", action: "reconnect", entityId: "*" });
-        if (flushTimer) clearTimeout(flushTimer);
-        flushInvalidations();
-      } else if (serverTimeZoneChanged) {
-        invalidateDayQueries();
+        pendingInitialConnectSeq = null;
+        triggerFullCatchup("reconnect");
+      } else {
+        if (typeof latestSeq === "number" && latestSeq > 0) {
+          const state = checkBootstrapBehind(latestSeq);
+          if (state === "behind") {
+            pendingInitialConnectSeq = null;
+            triggerFullCatchup("catchup");
+          } else if (state === "unloaded") {
+            pendingInitialConnectSeq = latestSeq;
+          }
+        }
+        if (serverTimeZoneChanged) {
+          invalidateDayQueries();
+        }
       }
     };
 
@@ -537,6 +586,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
 
     return () => {
       stopped = true;
+      unsubscribeBootstrapWatch();
       reconnectListeners.delete(reconnectNow);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       stopTurns();

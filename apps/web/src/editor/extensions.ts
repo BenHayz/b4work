@@ -16,6 +16,7 @@ import { PageLink, WebLink } from "./links.ts";
 import { Bullets, Checklist, ChecklistLine, Numbers } from "./lists.ts";
 import { MissingPages } from "./missingPages.ts";
 import { Picture } from "./pictures.ts";
+import { EditorSearch } from "./searchReplace.ts";
 import { SourceBlock, SourceInline, SummaryMark } from "./source.ts";
 import { Suggest } from "./suggest.ts";
 import { TABLES } from "./tables.ts";
@@ -87,6 +88,7 @@ export function pageExtensions(): AnyExtension[] {
     SummaryMark,
     MissingPages,
     FindHighlight,
+    EditorSearch,
     AutoDirection,
     Files,
     Clipboard,

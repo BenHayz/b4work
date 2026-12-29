@@ -9,8 +9,22 @@ import { B4WorkError } from "./errors.ts";
  * unless actually needed.
  */
 
-export const BACKUP_FILE_RE =
+export const PLAIN_BACKUP_FILE_RE =
   /^b4work-(?:pre-restore-(?:corrupt-)?|before-upgrade-)?\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.sqlite$/;
+
+export const ENCRYPTED_BACKUP_FILE_RE =
+  /^b4work-(?:pre-restore-(?:corrupt-)?|before-upgrade-)?\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.sqlite\.enc$/;
+
+export const BACKUP_FILE_RE =
+  /^b4work-(?:pre-restore-(?:corrupt-)?|before-upgrade-)?\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.sqlite(?:\.enc)?$/;
+
+export function isEncryptedBackupFilename(filename: string): boolean {
+  return ENCRYPTED_BACKUP_FILE_RE.test(filename);
+}
+
+export function stripEncryptedBackupSuffix(filename: string): string {
+  return filename.endsWith(".enc") ? filename.slice(0, -4) : filename;
+}
 
 export const STORED_FILE_NAME_RE = /^[0-9a-f]{32}(?:\.[a-z0-9]{1,10})?$/;
 
@@ -36,6 +50,7 @@ export interface OffsiteBackupEntry {
   filename: string;
   sizeBytes: number;
   createdAt: string;
+  encrypted?: boolean;
   invalidReason?: OffsiteBackupInvalidReason;
   computerName?: string | null;
   source?: OffsiteBackupSource;
@@ -66,14 +81,14 @@ export function locationKeyForBackup(
 
 /** When a backup was made, from its name: copying or syncing a file changes its own date. */
 export function backupTime(filename: string): Date | null {
-  const m = /(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+)?\.sqlite$/.exec(filename);
+  const m = /(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+)?\.sqlite(?:\.enc)?$/.exec(filename);
   if (!m) return null;
   const time = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}`); // Without a zone, so local time
   return Number.isNaN(time.getTime()) ? null : time;
 }
 
 export function backupChronologyKey(filename: string): { stamp: string; suffix: number } {
-  const m = /(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.sqlite$/.exec(filename);
+  const m = /(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.sqlite(?:\.enc)?$/.exec(filename);
   return {
     stamp: m?.[1] ?? "",
     suffix: m?.[2] ? Number(m[2]) : 0,
@@ -130,14 +145,15 @@ export function inspectBackupFileValidity(
 export function offsiteCollisionCandidates(filename: string, maxAttempts = 100): string[] {
   const candidates = [filename];
   const m =
-    /^(b4work-(?:pre-restore-(?:corrupt-)?|before-upgrade-)?\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.sqlite$/.exec(
+    /^(b4work-(?:pre-restore-(?:corrupt-)?|before-upgrade-)?\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?(\.sqlite(?:\.enc)?)$/.exec(
       filename,
     );
-  if (!m?.[1]) return candidates;
+  if (!m?.[1] || !m[3]) return candidates;
   const stem = m[1];
   const start = m[2] ? Number(m[2]) + 1 : 1;
+  const ext = m[3];
   for (let i = start; i < start + maxAttempts; i += 1) {
-    candidates.push(`${stem}-${i}.sqlite`);
+    candidates.push(`${stem}-${i}${ext}`);
   }
   return candidates;
 }

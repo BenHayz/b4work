@@ -162,6 +162,7 @@ interface RootSearch {
   heading?: string;
   view?: string;
   cycle?: string;
+  savedView?: string;
   date?: string;
   section?: string;
   thread?: string;
@@ -575,6 +576,19 @@ function SpaceRoutePage() {
   const leaveSpace = useLeaveSpace();
   const entry = bootstrap.spaces.find((s) => s.space.slug === slug);
   useFirstStepOpened(bootstrap, "open_space", entry !== undefined);
+  const handleSavedViewApplied = useCallback(
+    (switchToViewId?: string) => {
+      void navigate({
+        to: ".",
+        replace: true,
+        search: (prev: Record<string, unknown>) => {
+          const { savedView: _removedSavedView, ...rest } = prev;
+          return switchToViewId ? { ...rest, view: switchToViewId } : rest;
+        },
+      });
+    },
+    [navigate],
+  );
 
   if (!entry) return <SpaceNotFound />;
 
@@ -582,7 +596,7 @@ function SpaceRoutePage() {
     void navigate({
       to: ".",
       search: (prev: Record<string, unknown>) => {
-        const { cycle, date: _removedDate, ...rest } = prev;
+        const { cycle, date: _removedDate, savedView: _removedSavedView, ...rest } = prev;
         return { ...rest, ...(viewId === "cycles" ? { cycle } : {}), view: viewId };
       },
       ...options,
@@ -604,6 +618,8 @@ function SpaceRoutePage() {
           dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
           initialView={search.view}
           initialCycleId={search.cycle}
+          initialSavedViewId={search.savedView}
+          onSavedViewApplied={handleSavedViewApplied}
           onChangeView={handleChangeView}
           onSpaceDeleted={() => leaveSpace(entry.space.id)}
           onOpenItem={openItem}
@@ -785,6 +801,10 @@ const rootRoute = createRootRoute({
       typeof search.heading === "string" && search.heading.length > 0 ? search.heading : undefined,
     view: typeof search.view === "string" && search.view.length > 0 ? search.view : undefined,
     cycle: typeof search.cycle === "string" && search.cycle.length > 0 ? search.cycle : undefined,
+    savedView:
+      typeof search.savedView === "string" && search.savedView.length > 0
+        ? search.savedView
+        : undefined,
     date:
       typeof search.date === "string" && isValidCalendarDateKey(search.date)
         ? search.date

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { asAgent } from "./support/agents.mjs";
 import { startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows, waitUntil } from "./support/lists.mjs";
 
 /** A project of its own, with ways to add items to it, also some that nobody has touched since. */
 async function addSpace({ api, dataDir }) {
@@ -70,7 +70,7 @@ test("the weekly review has every decision in one place, and keeps notes about t
   await page.getByRole("heading", { name: "Metrics", exact: true }).waitFor();
   await page.goBack();
   await part("Done this week").waitFor();
-  assert.equal(await notes.inputValue(), "The logo took long.");
+  await shows(() => notes.inputValue(), "The logo took long.");
   await page.getByRole("button", { name: "Save and open the page" }).click();
   await page.waitForURL("**/pages?page=*");
   const text = page.locator(".ProseMirror");

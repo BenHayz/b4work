@@ -123,11 +123,32 @@ export function Calendar(props: {
     [spaces],
   );
   const filters = filtering?.filters;
+  const activeCycleIds = useMemo(
+    () =>
+      filtering
+        ? new Set(
+            filtering.cycles
+              .filter(({ cycle }) => cycle.status === "active")
+              .map(({ cycle }) => cycle.id),
+          )
+        : undefined,
+    [filtering],
+  );
+  const validCycleIds = useMemo(
+    () => (filtering ? new Set(filtering.cycles.map(({ cycle }) => cycle.id)) : undefined),
+    [filtering],
+  );
   const isShown = (item: Item, activeBlockerCounts: Record<string, number>) =>
     item.archivedAt === null &&
     shows(item.spaceId) &&
     (filters
-      ? matchesFilters(item, filters, { todayKey, closedStatusIds, activeBlockerCounts })
+      ? matchesFilters(item, filters, {
+          todayKey,
+          closedStatusIds,
+          activeBlockerCounts,
+          activeCycleIds,
+          validCycleIds,
+        })
       : !hidesDone || !isClosed(item));
 
   const found = useCalendarItems(shownSpaceId, period);

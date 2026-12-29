@@ -18,6 +18,7 @@ export function CycleDialog(props: {
   id?: string;
   /** It is finished, and goes on when it gets a later end. */
   reopens?: boolean;
+  paceHint?: string | null;
   start: CycleDraft;
   onSaved: (id: string) => void;
   onClose: () => void;
@@ -74,6 +75,7 @@ export function CycleDialog(props: {
         }}
       >
         <CycleFields draft={draft} onChange={setDraft} />
+        {!id && props.paceHint && <p className="text-xs text-ink-secondary">{props.paceHint}</p>}
         <label className="block space-y-1 text-xs">
           What is it for? (optional)
           <textarea

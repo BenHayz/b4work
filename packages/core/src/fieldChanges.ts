@@ -9,7 +9,7 @@ import {
   type StatusGroup,
 } from "@b4work/contracts";
 import { COLORS } from "@b4work/contracts/labels";
-import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { formatRepeatRuleDescription } from "@b4work/contracts/recurrence";
 import { STATUS_KINDS, subtaskStatusName } from "@b4work/contracts/statuses";
 import {
   computeLineDiff,
@@ -84,6 +84,13 @@ export const FIELD_LABELS: Record<string, string> = {
   key: "Key",
   label: "Name",
   options: "Options",
+  template: "Template",
+  statuses: "Statuses",
+  labels: "Labels",
+  templates: "Templates",
+  instructions: "Instructions for agents",
+  subtasks: "Subtasks",
+  isDefault: "New items start with",
   plannedMinutes: "Planned length",
   actualMinutes: "Focus time",
   pausedAt: "Paused",
@@ -170,6 +177,12 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
       if (trimmed === "afternoon") return "Afternoon";
       if (trimmed === "evening") return "Evening";
     }
+    if (key === "template") {
+      if (trimmed === "project") return "Project";
+      if (trimmed === "life_area") return "Life area";
+      if (trimmed === "habits") return "Routines and habits";
+      if (trimmed === "blank") return "Blank";
+    }
     if (key === "spaceId") return nameOf("space", trimmed);
     if (key === "statusId" || key === "defaultStatusId") return nameOf("status", trimmed);
     if (key === "group") return STATUS_KINDS.find((kind) => kind.group === trimmed)?.name ?? null;
@@ -219,8 +232,7 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
     const rec = val as Record<string, unknown>;
     if (key === "repeatRule") {
       const rule = val as RepeatRule;
-      const label = formatRepeatRuleLabel({ ...rule, interval: rule.interval ?? 1 });
-      return rule.from === "completion" ? `${label}, counted from the day it is done` : label;
+      return formatRepeatRuleDescription({ ...rule, interval: rule.interval ?? 1 });
     }
     if (key === "requests") return "Chosen";
     if (key === "meta" && Array.isArray(rec.links)) {
@@ -552,6 +564,7 @@ export const NOT_IN_HISTORY = new Set([
   "kind",
   "externalRef",
   "targetHistory",
+  "finishedSummary",
   "pausedAt",
   "checkedInAt",
 ]);

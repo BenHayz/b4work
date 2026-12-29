@@ -70,6 +70,7 @@ export class Names {
   readonly spaces: readonly SpaceWithMeta[];
   readonly labels: readonly Label[];
   readonly cycles: readonly BootstrapActiveCycle[];
+  readonly partial: boolean;
   readonly #api?: AgentApi;
 
   constructor(
@@ -77,22 +78,24 @@ export class Names {
     labels: readonly Label[],
     cycles: readonly BootstrapActiveCycle[],
     api?: AgentApi,
+    partial = false,
   ) {
     this.spaces = spaces;
     this.labels = labels;
     this.cycles = cycles;
     this.#api = api;
+    this.partial = partial;
   }
 
   static async load(api: AgentApi): Promise<Names> {
-    const [{ spaces }, { labels }, { cycles }] = await Promise.all([
-      api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces"),
+    const [{ spaces, partial }, { labels }, { cycles }] = await Promise.all([
+      api.get<{ spaces: SpaceWithMeta[]; partial?: boolean }>("/api/spaces"),
       api.get<{ labels: Label[] }>("/api/labels"),
       api
         .get<{ cycles: BootstrapActiveCycle[] }>("/api/cycles", { includeCompleted: true })
         .catch(orIfOff({ cycles: [] }, "cycles")),
     ]);
-    return new Names(spaces, labels, cycles, api);
+    return new Names(spaces, labels, cycles, api, Boolean(partial));
   }
 
   space(id: string | null): SpaceWithMeta | undefined {
@@ -134,6 +137,7 @@ export class Names {
       "Space",
       given,
       this.spaces.map(({ space }) => this.spaceName(space.id) ?? space.slug),
+      this.partial ? " that agents can use" : "",
     );
   }
 

@@ -7,8 +7,19 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type ProxyOptions } from "vite";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const devTokenPath = resolve(here, "../../.b4work/daemon.token");
-const daemonPort = Number(process.env.B4WORK_PORT ?? DEFAULT_DAEMON_PORT);
+const devDbPath = process.env.B4WORK_DB_PATH?.trim()
+  ? resolve(process.env.B4WORK_DB_PATH.trim())
+  : resolve(here, "../../.b4work/dev.sqlite");
+const devTokenPath = resolve(dirname(devDbPath), "daemon.token");
+
+function parsePort(raw: string | undefined, fallback: number): number {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
+  const port = Number(trimmed);
+  return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : fallback;
+}
+
+const daemonPort = parsePort(process.env.B4WORK_PORT, DEFAULT_DAEMON_PORT);
 
 function readDevToken(): string | null {
   if (process.env.B4WORK_TOKEN?.trim()) {
@@ -21,7 +32,7 @@ function readDevToken(): string | null {
   return null;
 }
 
-const devPort = 5173;
+const devPort = parsePort(process.env.B4WORK_WEB_PORT, 5173);
 const allowedDevOrigins = new Set([
   `http://localhost:${devPort}`,
   `http://127.0.0.1:${devPort}`,
@@ -78,6 +89,7 @@ export default defineConfig({
   },
   server: {
     port: devPort,
+    strictPort: true,
     proxy: { "/api": daemon, "/files": daemon },
   },
 });
