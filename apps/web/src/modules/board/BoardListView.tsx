@@ -1,6 +1,6 @@
 import type { ItemGroupCounts, ItemPriority, Status, WaitingOnFilter } from "@b4work/contracts";
 import { Archive, ChevronRight, Plus } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import type { ItemSection } from "../../lib/itemSections.ts";
@@ -91,46 +91,63 @@ export default function BoardListView(props: SpaceViewProps) {
     readCollapsed,
   );
   const isFiltering = props.filtering?.isFiltering ?? false;
-  const isCollapsed = (section: ItemSection) =>
-    collapsed[section.key] ?? (Boolean(section.startsCollapsed) && !isFiltering);
+  const isCollapsed = useCallback(
+    (section: ItemSection) =>
+      collapsed[section.key] ?? (Boolean(section.startsCollapsed) && !isFiltering),
+    [collapsed, isFiltering],
+  );
 
   const statusById = useMemo(() => new Map(statuses.map((st) => [st.id, st])), [statuses]);
   const hiddenCount = props.hiddenCompletedCount ?? 0;
-  const hiddenForSection = (section: ItemSection): number => {
-    if (grouping === "status") return props.hiddenCompletedByStatus?.[section.key] ?? 0;
-    if (
-      section.key === "schedule:done" ||
-      section.key === "priority:done" ||
-      section.key === "waiting:done" ||
-      section.key === "cycle:done"
-    ) {
-      return hiddenCount;
-    }
-    return 0;
-  };
 
   const allSections = useMemo(
     () => groupItems(props.items, grouping, statuses, todayKey, props.cycles ?? []),
     [props.items, grouping, statuses, todayKey, props.cycles],
   );
-  const sections = allSections
-    .map((section) => ({
-      section,
-      total: sectionTotal(section, grouping, props.groupCounts),
-      hidden: hiddenForSection(section),
-    }))
-    .filter(
-      ({ section, total, hidden }) => total + hidden > 0 || (section.showsEmpty && !isFiltering),
-    );
-  const visibleItems = sections.flatMap(({ section }) =>
-    isCollapsed(section) ? [] : section.items,
+  const sections = useMemo(() => {
+    const hiddenForSection = (section: ItemSection): number => {
+      if (grouping === "status") return props.hiddenCompletedByStatus?.[section.key] ?? 0;
+      if (
+        section.key === "schedule:done" ||
+        section.key === "priority:done" ||
+        section.key === "waiting:done" ||
+        section.key === "cycle:done"
+      ) {
+        return hiddenCount;
+      }
+      return 0;
+    };
+    return allSections
+      .map((section) => ({
+        section,
+        total: sectionTotal(section, grouping, props.groupCounts),
+        hidden: hiddenForSection(section),
+      }))
+      .filter(
+        ({ section, total, hidden }) => total + hidden > 0 || (section.showsEmpty && !isFiltering),
+      );
+  }, [
+    allSections,
+    grouping,
+    props.groupCounts,
+    props.hiddenCompletedByStatus,
+    hiddenCount,
+    isFiltering,
+  ]);
+  const visibleItems = useMemo(
+    () => sections.flatMap(({ section }) => (isCollapsed(section) ? [] : section.items)),
+    [sections, isCollapsed],
   );
 
   const list = useSpaceList(props, visibleItems);
   const { selection } = list;
 
-  const groupingOptions = Object.entries(LIST_GROUPINGS).filter(
-    ([value]) => value !== "cycle" || Boolean(props.cyclesEnabled),
+  const groupingOptions = useMemo(
+    () =>
+      Object.entries(LIST_GROUPINGS).filter(
+        ([value]) => value !== "cycle" || Boolean(props.cyclesEnabled),
+      ),
+    [props.cyclesEnabled],
   );
 
   return (
@@ -350,8 +367,12 @@ function Section(props: {
             <SpaceItemRow
               key={item.id}
               view={view}
-              list={props.list}
+              shared={props.list.shared}
               item={item}
+              rowIndex={props.list.places.get(item.id)}
+              isFocused={props.list.focusedId === item.id}
+              isSelected={props.list.selection.isSelected(item.id)}
+              isSelecting={props.list.selection.isSelecting}
               showsStatus={props.showsStatus}
               showsCycle={props.showsCycle}
             />
@@ -392,17 +413,24 @@ function InlineAdd(props: {
   const { section } = props;
   const addItem = useAddItem(props.view.space, { filtering: props.view.filtering });
   const [title, setTitle] = useState("");
+  const submittingRef = useRef(false);
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         const typed = title.trim();
-        if (!typed || addItem.isPending) return;
+        if (!typed || submittingRef.current || addItem.isPending) return;
+        submittingRef.current = true;
         setTitle("");
         props.onAdded();
         addItem.mutate(
           { title: typed, ...section.newItem },
-          { onError: () => setTitle((now) => now || typed) },
+          {
+            onError: () => setTitle((now) => now || typed),
+            onSettled: () => {
+              submittingRef.current = false;
+            },
+          },
         );
       }}
       className="flex gap-2 border-t border-border-subtle px-3 py-2"

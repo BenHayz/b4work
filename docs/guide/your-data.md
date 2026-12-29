@@ -32,7 +32,7 @@ B4Work is built for one computer at a time: sharing a backup folder does not liv
 
 ## Reaching B4Work from a second computer
 
-- **From another computer on your network:** Run `b4work serve --host <address>` on the computer that holds your data. A browser on the other computer shows the **Open B4Work** screen and asks once for the token from `~/.b4work/daemon.token` (or `B4WORK_TOKEN`). Terminal commands from another computer use `--host <address>` (or `B4WORK_URL`) together with `B4WORK_TOKEN`.
+- **From another computer on your network:** Run `B4WORK_TOKEN=<16+ chars> b4work serve --host <lan-address>` on the computer that holds your data. Binding any non-loopback `--host` requires an explicit `B4WORK_TOKEN` of at least 16 characters. A browser on the other computer shows the **Open B4Work** screen and asks once for that `B4WORK_TOKEN` (not `~/.b4work/daemon.token`). If you bind `0.0.0.0` (or `::`), also set `B4WORK_ALLOWED_HOSTS` to the LAN address or hostname browsers will connect to. Terminal commands from another computer use `--host <lan-address>` (or `B4WORK_URL`) together with that same `B4WORK_TOKEN`.
 - **On a shared computer:** Anyone with an account on the same computer can reach local ports. Turn on **Ask for the key in a new browser** under *Settings → Connections* so every new browser must enter your token once (while the Mac app and `b4work open` still sign you in automatically).
 
 ## Exports and imports
@@ -43,10 +43,10 @@ Open *Settings → Import & export* (or use `b4work export`, `b4work import`, an
 | --- | --- | --- |
 | **JSON export** | Current Spaces, statuses, labels, custom fields, cycles, items, subtasks, comments, pages, templates, habits, and focus sessions (can be re-imported cleanly). | History, older page versions, attached files (`files/`), passwords/tokens, and computer-specific settings (Email, T3 Code, folder paths). |
 | **Markdown export** | One readable Markdown file of your workspace. | Cannot be re-imported; leaves out History, older page versions, attached files, and settings. |
-| **Markdown folder** | Two-way folder of Markdown files for tools like Obsidian, including a `Files/` folder for attachments. | History, older page versions, passwords/tokens, and settings. |
+| **Markdown folder** | Two-way folder of plain Markdown files for tools like Obsidian (pages, daily logs, and non-archived items), including a `Files/` folder for attachments. | Comments, habits, focus sessions, cycles, custom fields, templates, saved views, archived items, History, older page versions, passwords/tokens, and settings. Exported Markdown files are always unencrypted, even when off-site backup encryption (*Encrypt the copies*) is turned on. |
 | **SQLite backup** | Everything in `state.sqlite`, including full History and older page versions. | Private token/password files; local backups rely on `files/` beside the database, while *Copies in another folder* copies `files/` too. |
 
-You can also bring existing tasks in from **Todoist** (CSV), **Trello** (JSON), **Linear** (CSV), **Plane** (CSV), any **CSV** file, **`.ics` calendar files**, or a **B4Work JSON export** — always previewing what will be added first, with one-click Undo.
+You can also bring existing tasks in from **Todoist** (CSV), **Trello** (JSON), **Linear** (CSV), **Plane** (CSV), any **CSV** file, or a **B4Work JSON export** under *Settings → Import & export* or via `b4work import <file>` — always previewing what will be added first (use `--dry-run` in the terminal), with one-click Undo. To import **`.ics` calendar files**, use *Settings → Import & export* in the app (`b4work import <file>` supports CSV, Trello JSON, and B4Work JSON, not `.ics`).
 
 ## Deleting vs. deleting for good
 
