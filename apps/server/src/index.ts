@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { B4WORK_VERSION, DEFAULT_DAEMON_PORT } from "@b4work/contracts";
 import {
@@ -14,9 +14,11 @@ import { serve } from "@hono/node-server";
 import { agentConnections, agentServerFor } from "./agentConnections.ts";
 import { createApp } from "./app.ts";
 import { assertNotInstalledFromCheckout } from "./checkoutGuard.ts";
+import { formatHttpHost, parseDaemonPort } from "./daemonDiscovery.ts";
+import { createDaemonShutdownController } from "./daemonShutdown.ts";
 import { createEmailWatcher } from "./emailWatcher.ts";
 import { usualDbPath, WEB_DIR } from "./paths.ts";
-import { startRoutineScheduler } from "./scheduler.ts";
+import { type RoutineSchedulerHandle, startRoutineScheduler } from "./scheduler.ts";
 import {
   assertDistinctTokens,
   assertSafeBind,
@@ -24,6 +26,8 @@ import {
   loadOrCreateAgentToken,
   loadOrCreateCalendarToken,
   loadOrCreateDaemonToken,
+  readPrivateFile,
+  writePrivateFile,
 } from "./security.ts";
 import { createT3Work } from "./t3Work.ts";
 import { getDefaultTimezoneSync } from "./timezone.ts";
@@ -32,8 +36,15 @@ import { createUpdateChecker } from "./updates.ts";
 // Everything this writes is personal, so nobody else who uses this computer can read it
 process.umask(0o077);
 
-const port = Number(process.env.B4WORK_PORT ?? DEFAULT_DAEMON_PORT);
-const host = process.env.B4WORK_HOST ?? "127.0.0.1";
+let port: number;
+try {
+  port = parseDaemonPort(process.env.B4WORK_PORT, "B4WORK_PORT") ?? DEFAULT_DAEMON_PORT;
+} catch (err) {
+  console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
+const host = process.env.B4WORK_HOST?.trim() || "127.0.0.1";
+const bindHostname = host.replace(/^\[|\]$/g, "");
 const explicitToken = process.env.B4WORK_TOKEN;
 const explicitCalendarToken = process.env.B4WORK_CALENDAR_TOKEN;
 
@@ -90,8 +101,7 @@ const allowedHosts = (process.env.B4WORK_ALLOWED_HOSTS ?? "")
   .map((h) => h.trim().toLowerCase())
   .filter((h) => h.length > 0 && h !== "*");
 if (!isLoopbackHost(host) && host !== "0.0.0.0" && host !== "::" && host !== "[::]") {
-  const normalizedHost =
-    host.includes(":") && !host.startsWith("[") ? `[${host.toLowerCase()}]` : host.toLowerCase();
+  const normalizedHost = formatHttpHost(host.toLowerCase());
   if (!allowedHosts.includes(normalizedHost)) {
     allowedHosts.push(normalizedHost);
   }
@@ -103,9 +113,6 @@ const shutdownController = new AbortController();
 let core!: B4WorkCore;
 try {
   core = new B4WorkCore(dbPath, { allowMigrate: true });
-  // Verify the database and its folder are writable right at startup (without changing a byte)
-  // so read-only files or a full disk fail immediately with a plain-language message.
-  core.conn.db.exec("BEGIN IMMEDIATE; DELETE FROM app_state WHERE 0; ROLLBACK;");
 } catch (err) {
   try {
     core?.close();
@@ -120,22 +127,15 @@ if (core.conn.preUpgradeBackupPath) {
   );
 }
 
-// Automatic daily hot SQLite backup (VACUUM INTO, rolling 14-day retention)
-try {
-  const backup = ensureDailyBackup(core);
-  if (backup) {
-    console.log(`[b4work-daemon] daily backup ready: ${backup.filename}`);
-  }
-} catch (err) {
-  console.warn(
-    "[b4work-daemon] daily backup skipped:",
-    err instanceof Error ? err.message : String(err),
-  );
-}
-
 async function copyBackups(): Promise<void> {
   if (shutdownController.signal.aborted) return;
-  const { dir, autoCopy } = core.getBackupOffsiteConfig();
+  let dir: string | null = null;
+  let autoCopy = false;
+  try {
+    ({ dir, autoCopy } = core.getBackupOffsiteConfig());
+  } catch {
+    return;
+  }
   if (!dir || !autoCopy) return;
   try {
     const { copied, copiedFiles } = await syncBackupsToOffsiteDir(core, {
@@ -188,31 +188,16 @@ const app = createApp(core, {
 });
 
 const pidFilePath = `${dbPath}.pid`;
+let routineScheduler: RoutineSchedulerHandle | null = null;
+let copyBackupsPromise: Promise<void> | null = null;
 
-const server = serve({ fetch: app.fetch, port, hostname: host }, () => {
-  // Record PID & address beside the database, so the CLI and MCP server can find this daemon and
-  // restore refuses to swap an active DB. Only once listening: a daemon that failed to start must
-  // not overwrite the file of the one already running.
+const server = serve({ fetch: app.fetch, port, hostname: bindHostname }, (info) => {
+  if (shutdownController.signal.aborted) return;
+
+  // Verify the database and its folder are writable only once this daemon owns the port, so a
+  // second daemon that hits EADDRINUSE never takes a SQLite write lock or runs VACUUM INTO.
   try {
-    writeFileSync(
-      pidFilePath,
-      JSON.stringify({ pid: process.pid, host, port, startedAt: new Date().toISOString() }),
-      { mode: 0o600 },
-    );
-  } catch {
-    // Non-fatal if filesystem is read-only
-  }
-  const url = `http://${host}:${port}`;
-  if (process.stdout.isTTY) {
-    console.log(`B4Work is running at ${url}\nPress Ctrl-C to stop it.`);
-  } else {
-    console.log(`${new Date().toISOString()} B4Work ${B4WORK_VERSION} is running at ${url}`);
-  }
-  // Not before: a daemon that finds its port in use must leave these to the other one
-  try {
-    emailWatcher.start();
-    t3Work.start();
-    updateChecker.start();
+    core.conn.db.exec("BEGIN IMMEDIATE; DELETE FROM app_state WHERE 0; ROLLBACK;");
   } catch (err) {
     try {
       server.close();
@@ -222,9 +207,72 @@ const server = serve({ fetch: app.fetch, port, hostname: host }, () => {
     }
     failStartup(err);
   }
+
+  // Automatic daily hot SQLite backup (VACUUM INTO, rolling 14-day retention)
+  try {
+    const backup = ensureDailyBackup(core);
+    if (backup) {
+      console.log(`[b4work-daemon] daily backup ready: ${backup.filename}`);
+    }
+  } catch (err) {
+    console.warn(
+      "[b4work-daemon] daily backup skipped:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
+  const boundPort = info.port;
+  // Record PID & actual bound address atomically beside the database, without following symlinks,
+  // so the CLI and MCP server can find this daemon and restore refuses to swap an active DB.
+  try {
+    writePrivateFile(
+      pidFilePath,
+      JSON.stringify({
+        pid: process.pid,
+        host,
+        port: boundPort,
+        startedAt: new Date().toISOString(),
+      }),
+    );
+  } catch (err) {
+    console.warn(
+      "[b4work-daemon] could not write PID file:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  const url = `http://${formatHttpHost(host)}:${boundPort}`;
+  if (process.stdout.isTTY) {
+    console.log(`B4Work is running at ${url}\nPress Ctrl-C to stop it.`);
+  } else {
+    console.log(`${new Date().toISOString()} B4Work ${B4WORK_VERSION} is running at ${url}`);
+  }
+  // Not before: a daemon that finds its port in use must leave these to the other one
+  try {
+    routineScheduler = startRoutineScheduler(core, {
+      shutdownSignal: shutdownController.signal,
+      timezoneSync,
+      onlyEmitMorningReminderWhenListening: true,
+    });
+    emailWatcher.start();
+    t3Work.start();
+    updateChecker.start();
+  } catch (err) {
+    try {
+      routineScheduler?.stop();
+      server.close();
+      core.close();
+    } catch {
+      // Ignore cleanup errors during startup failure
+    }
+    failStartup(err);
+  }
   // Nobody has to wait for this, which can take a while with many files or slow cloud drives
   setImmediate(() => {
-    if (!shutdownController.signal.aborted) void copyBackups();
+    if (!shutdownController.signal.aborted) {
+      copyBackupsPromise = copyBackups().finally(() => {
+        copyBackupsPromise = null;
+      });
+    }
   });
 });
 
@@ -232,7 +280,7 @@ server.on("error", (err: NodeJS.ErrnoException) => {
   console.error(
     err.code === "EADDRINUSE"
       ? `[b4work-daemon] port ${port} is already in use. Is B4Work already running?`
-      : `[b4work-daemon] could not listen on http://${host}:${port}: ${err.message}`,
+      : `[b4work-daemon] could not listen on http://${formatHttpHost(host)}:${port}: ${err.message}`,
   );
   core.close();
   process.exit(1);
@@ -240,8 +288,9 @@ server.on("error", (err: NodeJS.ErrnoException) => {
 
 function removeOwnPidFile(): void {
   try {
-    if (!existsSync(pidFilePath)) return;
-    const raw = JSON.parse(readFileSync(pidFilePath, "utf8")) as { pid?: number };
+    const rawText = readPrivateFile(pidFilePath);
+    if (!rawText) return;
+    const raw = JSON.parse(rawText) as { pid?: number };
     if (raw.pid === process.pid) {
       unlinkSync(pidFilePath);
     }
@@ -249,12 +298,6 @@ function removeOwnPidFile(): void {
     // ignore cleanup errors
   }
 }
-
-const routineScheduler = startRoutineScheduler(core, {
-  shutdownSignal: shutdownController.signal,
-  timezoneSync,
-  onlyEmitMorningReminderWhenListening: true,
-});
 
 const BLOCKING_LIBUV_RESOURCES = new Set([
   "FSReqCallback",
@@ -290,7 +333,6 @@ const rawShutdownGraceMs = Number(process.env.B4WORK_SHUTDOWN_GRACE_MS);
 const shutdownGraceMs =
   Number.isFinite(rawShutdownGraceMs) && rawShutdownGraceMs > 0 ? rawShutdownGraceMs : 2_000;
 
-let shuttingDown = false;
 let finishingShutdown = false;
 
 function finishShutdown(): void {
@@ -325,35 +367,39 @@ function finishShutdown(): void {
   hardExit.unref();
 }
 
-function shutdown(): void {
-  if (shuttingDown) {
+const shutdown = createDaemonShutdownController({
+  stopBackground: () => {
+    // Immediately end active SSE streams, background loops, and any off-site worker processes.
+    routineScheduler?.stop();
+    emailWatcher.stop();
+    t3Work.stop();
+    shutdownController.abort();
+    shutdownOffsiteWorkers();
+  },
+  closeServer: () => {
+    if ("closeAllConnections" in server && typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
+    if (!server.listening) return Promise.resolve();
+    return new Promise<void>((resolveClose) => {
+      server.close(() => resolveClose());
+    });
+  },
+  getDrainPromises: () => [
+    routineScheduler ? routineScheduler.drain() : Promise.resolve(),
+    emailWatcher.drain(),
+    t3Work.drain(),
+    copyBackupsPromise ?? Promise.resolve(),
+  ],
+  finishShutdown,
+  forceShutdownNow: () => {
     shutdownOffsiteWorkers();
     closeCoreOnce();
     removeOwnPidFile();
     process.kill(process.pid, "SIGKILL");
-    return;
-  }
-  shuttingDown = true;
-
-  // Immediately end active SSE streams, background scheduler, and any off-site worker processes.
-  routineScheduler.stop();
-  shutdownController.abort();
-  shutdownOffsiteWorkers();
-
-  const forceTimer = setTimeout(() => {
-    finishShutdown();
-  }, 3000);
-  forceTimer.unref();
-
-  if ("closeAllConnections" in server && typeof server.closeAllConnections === "function") {
-    server.closeAllConnections();
-  }
-
-  server.close(() => {
-    clearTimeout(forceTimer);
-    finishShutdown();
-  });
-}
+  },
+  drainTimeoutMs: 3_000,
+});
 
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
