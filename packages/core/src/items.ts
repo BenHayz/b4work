@@ -81,6 +81,7 @@ import type {
   ListItemsFilter,
   MutationOptions,
 } from "./context.ts";
+import { validateCustomFieldValues } from "./customFields.ts";
 import { isPutOff, putsDeadlineOff } from "./deadlines.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
@@ -1384,7 +1385,7 @@ function createItemInternal(
   ctx: CoreContext,
   input: CreateItemInput,
   options: MutationOptions = {},
-  internal: { preserveExistingRepeatRule?: boolean } = {},
+  internal: { preserveExistingRepeatRule?: boolean; preserveExistingFields?: boolean } = {},
 ): Item {
   return ctx.conn.transaction(() => {
     assertAgentItemCreateFields(input, options);
@@ -1594,6 +1595,13 @@ function createItemInternal(
       meta = restMeta;
     }
 
+    const fields =
+      input.fields === undefined
+        ? {}
+        : internal.preserveExistingFields
+          ? { ...input.fields }
+          : validateCustomFieldValues(ctx, spaceId, input.fields, { omitNulls: true });
+
     const item: Item = {
       id,
       spaceId,
@@ -1617,7 +1625,7 @@ function createItemInternal(
       parentId,
       position,
       siblingPosition,
-      fields: input.fields ?? {},
+      fields,
       meta,
       source,
       externalRef,
@@ -2165,8 +2173,9 @@ function updateItemInternal(
       ? remapItemFieldsForSpaceMove(ctx, existing.fields, existing.spaceId, nextSpaceId)
       : existing.fields;
     if (patch.fields !== undefined) {
+      const validatedPatchFields = validateCustomFieldValues(ctx, nextSpaceId, patch.fields);
       nextFields = { ...nextFields };
-      for (const [k, v] of Object.entries(patch.fields)) {
+      for (const [k, v] of Object.entries(validatedPatchFields)) {
         if (v === null) {
           delete nextFields[k];
         } else {
@@ -2566,15 +2575,26 @@ function updateItemInternal(
       nextMeta = restMeta;
     }
 
-    // Changing Repeat always forgets any remembered monthly anchor day; moving a date keeps it
-    // only while the item still sits on the last day of a shorter month (e.g. Feb 28 for the 31st).
+    // Only discard a remembered monthly/Feb-29 anchor day when the rule's anchor semantics
+    // actually change (clearing Repeat, switching frequency/from, or switching to weekday/last-day),
+    // or when the planned date moves off the clamped month-end. Editing interval, breaks, until,
+    // or count preserves the remembered anchor day.
     const repeatRuleChanged = !deepEqual(existing.repeatRule, nextRepeatRule);
+    const anchorSemanticsChanged =
+      nextRepeatRule === null ||
+      existing.repeatRule === null ||
+      existing.repeatRule.frequency !== nextRepeatRule.frequency ||
+      existing.repeatRule.from !== nextRepeatRule.from ||
+      nextRepeatRule.from !== "scheduled" ||
+      !deepEqual(existing.repeatRule.monthWeekday, nextRepeatRule.monthWeekday) ||
+      Boolean(existing.repeatRule.monthLastDay) !== Boolean(nextRepeatRule.monthLastDay) ||
+      !deepEqual(existing.repeatRule.weekdays, nextRepeatRule.weekdays);
     const scheduleDateChanged =
       nextScheduledFor !== existing.scheduledFor || nextDueAt !== existing.dueAt;
     if ("recurrenceAnchorDay" in nextMeta && (repeatRuleChanged || scheduleDateChanged)) {
       const nextPlannedDay = nextScheduledFor ?? nextDueAt?.slice(0, 10) ?? null;
       const keepAnchor =
-        !repeatRuleChanged && nextRepeatRule && nextPlannedDay
+        !anchorSemanticsChanged && nextRepeatRule && nextPlannedDay
           ? rememberedMonthlyAnchorDay(
               nextRepeatRule,
               nextPlannedDay,
@@ -2610,10 +2630,16 @@ function updateItemInternal(
       existing.parentId !== null &&
       patch.parentId === undefined
     ) {
-      const parent = getItem(ctx, existing.parentId);
-      if (parent && parent.spaceId !== nextSpaceId) {
+      const parent = getItemRaw(ctx, existing.parentId);
+      if (!parent || parent.deletedAt !== null || parent.spaceId !== nextSpaceId) {
         nextParentId = null;
-        detachedFromParentTitle = parent.title;
+        if (
+          parent &&
+          parent.deletedAt === null &&
+          (parent.spaceId === null || Boolean(ctx.getSpace(parent.spaceId)))
+        ) {
+          detachedFromParentTitle = parent.title;
+        }
       }
     }
 
@@ -3542,22 +3568,18 @@ export function assertNoRecurringOccurrenceConflict(
     conflict = pickIntroducedConflict(rows);
   }
 
-  if (
-    !conflict &&
-    seriesId &&
-    spawnedFromItemId &&
-    item.completedAt === null &&
-    item.repeatRule !== null
-  ) {
+  if (!conflict && seriesId && spawnedFromItemId && hasLiveRepeat(ctx, item)) {
     const rows = ctx.conn.db
       .prepare(
         `SELECT i.id, i.space_id, i.scheduled_for, i.due_at
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
+         LEFT JOIN statuses st ON st.id = i.status_id
          WHERE i.deleted_at IS NULL
            AND i.archived_at IS NULL
            AND i.completed_at IS NULL
            AND i.repeat_rule_json IS NOT NULL
+           AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
            AND i.id != ?
            AND json_extract(i.meta_json, '$.recurrenceSeriesId') = ?`,
@@ -3767,6 +3789,7 @@ function spawnNextRecurringOccurrence(
 
   const nextParent = createItemInternal(ctx, nextInput, spawnOpts, {
     preserveExistingRepeatRule: true,
+    preserveExistingFields: true,
   });
 
   // Clone the entire eligible subtask tree (including nested sub-subtasks and done+archived subtasks)
@@ -3835,7 +3858,7 @@ function spawnNextRecurringOccurrence(
         : [];
 
       const subStartTime = readItemStartTime(sub.meta);
-      const createdSub = createItem(
+      const createdSub = createItemInternal(
         ctx,
         {
           spaceId: completedItem.spaceId,
@@ -3859,6 +3882,7 @@ function spawnNextRecurringOccurrence(
           source: sub.source === "sense" || completedItem.source === "sense" ? "sense" : sub.source,
         },
         spawnOpts,
+        { preserveExistingFields: true },
       );
 
       oldToNewId.set(sub.id, createdSub.id);
@@ -4923,7 +4947,7 @@ export function duplicateItem(
         source: parentSource,
       },
       batchOpts,
-      { preserveExistingRepeatRule: true },
+      { preserveExistingRepeatRule: true, preserveExistingFields: true },
     );
 
     // 2. Create up to MAX_DUPLICATE_SUBTASKS (25) active non-archived direct subtasks SECOND
@@ -4964,7 +4988,7 @@ export function duplicateItem(
         const subLabels = filterValidLabelsForSpaceMove(ctx, subSrc.labelIds, source.spaceId);
         const subSource =
           subSrc.source === "sense" || source.source === "sense" ? "sense" : defaultSource;
-        const copiedSub = createItem(
+        const copiedSub = createItemInternal(
           ctx,
           {
             spaceId: source.spaceId,
@@ -4995,6 +5019,7 @@ export function duplicateItem(
             source: subSource,
           },
           batchOpts,
+          { preserveExistingFields: true },
         );
         subtasks.push(copiedSub);
       }

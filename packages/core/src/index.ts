@@ -144,6 +144,10 @@ export {
   syncIcsToCore,
 } from "./connectors.ts";
 export type { ItemUpdateEffects } from "./context.ts";
+export {
+  validateCustomFieldValue,
+  validateCustomFieldValuesForDefinitions,
+} from "./customFields.ts";
 export type { SqliteConnectionOptions } from "./db.ts";
 export {
   OLDER_SCHEMA_ERROR_MESSAGE,

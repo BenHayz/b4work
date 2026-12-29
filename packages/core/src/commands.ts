@@ -74,6 +74,7 @@ import {
 import { isOpenGroup } from "@b4work/contracts/statuses";
 import { z } from "zod";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
+import { validateCustomFieldValuesForDefinitions } from "./customFields.ts";
 import { B4WorkError } from "./errors.ts";
 import { crossSpaceSubtaskError } from "./items.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
@@ -229,6 +230,7 @@ function validateItemsPlanCommand(input: CreateItemsPlanInput, core: B4WorkCore)
       labelIds?: string[];
       blockedByIds?: string[];
       blockedByKeys?: string[];
+      fields?: Record<string, unknown>;
     },
     spaceId: string | null,
     parentKey: string | null,
@@ -240,6 +242,13 @@ function validateItemsPlanCommand(input: CreateItemsPlanInput, core: B4WorkCore)
 
     if (spaceId !== null && !core.getSpace(spaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+    }
+    if (entry.fields !== undefined) {
+      validateCustomFieldValuesForDefinitions(
+        spaceId !== null ? core.listFieldDefinitions(spaceId) : [],
+        entry.fields,
+        { omitNulls: true },
+      );
     }
     if (entry.projectId) {
       const proj = core.getProject(entry.projectId);
@@ -513,11 +522,30 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
             ? (core.getProject(input.projectId)?.spaceId ?? null)
             : null,
     validate: (input, core) => {
-      if (input.parentId && input.spaceId !== undefined) {
+      let parentSpaceId: string | null | undefined;
+      if (input.parentId) {
         const parent = core.getItem(input.parentId);
-        if (parent && input.spaceId !== parent.spaceId) {
-          throw crossSpaceSubtaskError(core, parent.spaceId);
+        if (parent) {
+          parentSpaceId = parent.spaceId;
+          if (input.spaceId !== undefined && input.spaceId !== parent.spaceId) {
+            throw crossSpaceSubtaskError(core, parent.spaceId);
+          }
         }
+      }
+      if (input.fields !== undefined) {
+        const destSpaceId =
+          input.spaceId !== undefined
+            ? input.spaceId
+            : parentSpaceId !== undefined
+              ? parentSpaceId
+              : input.projectId
+                ? (core.getProject(input.projectId)?.spaceId ?? null)
+                : null;
+        validateCustomFieldValuesForDefinitions(
+          destSpaceId !== null ? core.listFieldDefinitions(destSpaceId) : [],
+          input.fields,
+          { omitNulls: true },
+        );
       }
     },
     execute: (core, input, options) => core.createItem(input, options),
@@ -590,6 +618,12 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
             );
           }
         }
+      }
+      if (input.fields !== undefined) {
+        validateCustomFieldValuesForDefinitions(
+          destSpaceId !== null ? core.listFieldDefinitions(destSpaceId) : [],
+          input.fields,
+        );
       }
     },
     execute: (core, { id, ...patch }, options) => core.updateItem(id, patch, options),
@@ -1267,6 +1301,15 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
       expectedVersion: z.number().int().positive().optional(),
     }),
     resolveSpaceId: (input, core) => core.getItem(input.id)?.spaceId ?? null,
+    validate: (input, core) => {
+      const existing = core.getItem(input.id);
+      if (existing) {
+        validateCustomFieldValuesForDefinitions(
+          existing.spaceId !== null ? core.listFieldDefinitions(existing.spaceId) : [],
+          input.fields,
+        );
+      }
+    },
     execute: (core, { id, fields, expectedVersion }, options) =>
       core.updateItem(id, { fields, expectedVersion }, options),
   }),
