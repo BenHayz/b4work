@@ -1,8 +1,10 @@
 import type { BootstrapPayload } from "@b4work/contracts";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
 import { RefreshCw } from "lucide-react";
-import { isModuleOnAnywhere } from "../../lib/modules.ts";
+import { isModuleOn, isModuleOnAnywhere } from "../../lib/modules.ts";
 import { listPlaces, type Place } from "../../lib/places.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
+import { readSavedViewsFromSettings } from "../../modules/board/spaceFilters.ts";
 import { spaceTabs } from "../../modules/registry.ts";
 import { PlaceIcon } from "../../ui/PlaceIcon.tsx";
 import { viewIcon } from "../../ui/ThingIcon.tsx";
@@ -35,7 +37,20 @@ function listInnerPlaces(bootstrap: BootstrapPayload): Place[] {
       icon: RefreshCw,
       words: "sprint",
     })),
-    ...spaces.flatMap((entry) =>
+    ...activeSpaces(spaces).flatMap((entry) =>
+      isModuleOn(entry, "board")
+        ? readSavedViewsFromSettings(entry.space.settings).map((view) => ({
+            id: `space-view:${entry.space.id}:${view.id}`,
+            name: view.name,
+            partOf: `View in ${entry.space.name}`,
+            path: `/s/${entry.space.slug}`,
+            search: { savedView: view.id },
+            icon: viewIcon(undefined),
+            words: `saved view ${entry.space.name}`,
+          }))
+        : [],
+    ),
+    ...activeSpaces(spaces).flatMap((entry) =>
       spaceTabs(entry).map(({ id, label, icon }) => ({
         id: `tab:${entry.space.id}:${id}`,
         name: label,

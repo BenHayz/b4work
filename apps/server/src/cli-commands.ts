@@ -509,7 +509,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
   const todayKey = args.todayKeyOverride ?? getLocalDateKey(new Date());
 
   const runWithSpaces = async (
-    spaces: Array<{ id: string; slug: string; name: string }>,
+    spaces: Array<{ id: string; slug: string; name: string; archivedAt: string | null }>,
     labels: Array<{ id: string; name: string; spaceId: string | null }>,
     allowAgent: boolean,
     createFn: (payload: {
@@ -528,6 +528,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       meta?: Record<string, unknown>;
     }) => Promise<Item>,
   ): Promise<number> => {
+    const activeSpaces = spaces.filter((s) => s.archivedAt === null);
     let explicitSpace: { id: string; slug: string; name: string } | null = null;
     let explicitNoSpace = false;
     if (args.spaceFlag !== undefined) {
@@ -540,11 +541,15 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
           s.id === trimmedFlag,
       );
       if (matched) {
+        if (matched.archivedAt !== null) {
+          io.stderr(`The Space "${matched.name}" is archived. Unarchive it first.\n`);
+          return 1;
+        }
         explicitSpace = matched;
       } else if (needle === "none") {
         explicitNoSpace = true;
       } else {
-        io.stderr(`${formatSpaceNotFound(args.spaceFlag, spaces, { allowNone: true })}\n`);
+        io.stderr(`${formatSpaceNotFound(args.spaceFlag, activeSpaces, { allowNone: true })}\n`);
         return 1;
       }
     }
@@ -555,7 +560,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
         ? labels.filter((l) => l.spaceId === null || l.spaceId === explicitSpace.id)
         : labels;
 
-    const parsed = parseQuickCapture(rawText, todayKey, spaces, scopedLabels, {
+    const parsed = parseQuickCapture(rawText, todayKey, activeSpaces, scopedLabels, {
       allowAgent,
       defaultSpaceId: explicitSpace?.id ?? null,
     });
@@ -682,6 +687,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
         id: s.space.id,
         slug: s.space.slug,
         name: s.space.name,
+        archivedAt: s.space.archivedAt,
       }));
       const allowAgent = conn.nonDisabledModules
         ? conn.nonDisabledModules.includes("agents")
@@ -702,7 +708,9 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
   const core = openCoreForCli(conn.dbPath, io);
   if (!core) return 1;
   try {
-    const spaces = core.listSpaces().map((s) => ({ id: s.id, slug: s.slug, name: s.name }));
+    const spaces = core
+      .listSpaces()
+      .map((s) => ({ id: s.id, slug: s.slug, name: s.name, archivedAt: s.archivedAt }));
     const labels = core.listLabels().map((l) => ({ id: l.id, name: l.name, spaceId: l.spaceId }));
     const allowAgent = core.isModuleEnabled("agents");
     return await runWithSpaces(spaces, labels, allowAgent, async (payload) =>
@@ -1187,8 +1195,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         ? `"${textQuery}"`
         : `[${activeFilterTags.join(" · ")}]`;
 
-  const fmtSpace = (spaceId: string | null) =>
-    spaceId ? ` (${spaceNameById.get(spaceId) ?? spaceId.slice(0, 8)})` : "";
+  const fmtSpace = (spaceId: string | null, spaceArchived?: boolean) => {
+    if (!spaceId) return "";
+    const name = spaceNameById.get(spaceId) ?? spaceId.slice(0, 8);
+    return spaceArchived ? ` (${name}, archived)` : ` (${name})`;
+  };
   const lines: string[] = [];
   lines.push(`B4Work Search — ${headerScope} (${countOf(results.length, "result")})`);
   if (results.length === 0) {
@@ -1201,10 +1212,12 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         const waitTag = r.waitingOn ? ` [${formatWaitingLabel(r.waitingOn)}]` : "";
         const titleWithParent = r.parentTitle ? `${r.title} · ${r.parentTitle}` : r.title;
         lines.push(
-          `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${titleWithParent}${fmtSpace(r.spaceId)}${waitTag}`,
+          `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${titleWithParent}${fmtSpace(r.spaceId, r.spaceArchived)}${waitTag}`,
         );
       } else {
-        lines.push(`  - [${r.id.slice(0, 6)}] [page] ${r.title}${fmtSpace(r.spaceId)}`);
+        lines.push(
+          `  - [${r.id.slice(0, 6)}] [page] ${r.title}${fmtSpace(r.spaceId, r.spaceArchived)}`,
+        );
       }
       if (r.snippet) {
         lines.push(`      ${r.matchSource === "comment" ? "In a comment: " : ""}${r.snippet}`);
@@ -1404,6 +1417,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
   let updatedItem: Item;
   let changed = true;
   let nextOccurrence: { id: string; scheduledFor: string | null; dueAt: string | null } | undefined;
+  let lastOccurrence = false;
 
   if (conn.mode === "http") {
     try {
@@ -1442,6 +1456,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         const res = await httpJson<{
           item: Item;
           nextOccurrence?: { id: string; scheduledFor: string | null; dueAt: string | null };
+          lastOccurrence?: boolean;
         }>(conn, `/api/items/${encodeURIComponent(target.id)}`, {
           method: "PATCH",
           body: JSON.stringify({
@@ -1452,6 +1467,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         });
         updatedItem = res.item;
         nextOccurrence = res.nextOccurrence;
+        lastOccurrence = Boolean(res.lastOccurrence);
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1501,6 +1517,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
           { actor: { type: "user", id: "cli" }, itemEffects },
         );
         nextOccurrence = itemEffects.nextOccurrence;
+        lastOccurrence = Boolean(itemEffects.lastOccurrence);
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1517,6 +1534,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
       source: conn.mode,
       item: updatedItem,
       ...(nextOccurrence ? { nextOccurrence } : {}),
+      ...(lastOccurrence ? { lastOccurrence: true } : {}),
     });
     return 0;
   }
@@ -1532,6 +1550,12 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
     const when = nextDay ? `for ${formatHumanDateKey(nextDay)}` : "ready";
     io.stdout(
       `Completed [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}". Next one is ${when} [${nextOccurrence.id.slice(0, 6)}].\n`,
+    );
+    return 0;
+  }
+  if (!reopen && lastOccurrence) {
+    io.stdout(
+      `Completed [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}". That was the last time.\n`,
     );
     return 0;
   }
@@ -3063,7 +3087,8 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     const isBulkCommand =
       res.proposal.commandId === "items.bulk_update" ||
       res.proposal.commandId === "today.welcome_back_clear" ||
-      res.proposal.commandId === "board.reorder_items";
+      res.proposal.commandId === "board.reorder_items" ||
+      res.proposal.commandId === "items.reorder_subtasks";
     const resultObj =
       res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
     const bulkTotal =

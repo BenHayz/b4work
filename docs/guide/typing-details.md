@@ -8,7 +8,7 @@ When you add an item — using `C`, `⌘K` (`Ctrl+K`), the Mac quick-add window 
 | `#home`, `#design` | The Space it belongs to, or a label | Matches a Space by name or slug, or any label in that Space or in all Spaces. You can add more than one label. |
 | `today`, `@today`, `tomorrow`, `tmrw`, `@tomorrow`, `next mon..sun`, `+3d`, `+2w` | The day you plan to do it | `+1d` to `+365d` for days ahead, `+1w` to `+52w` for weeks ahead, or `next` followed by a weekday (such as `next fri`). |
 | `due:today`, `due:tomorrow`, `due:fri`, `due:+3d`, `due:+2w`, `due:2026-12-30` | The day it has to be done by | Accepts `today`, `tomorrow` (`tmrw`), a weekday, `+1d` to `+365d`, `+1w` to `+52w`, or `YYYY-MM-DD`. |
-| `every day`, `every weekday`, `every week`, `every month`, `every 3 days`, `every 2 weeks` | How often it repeats | Supports `day`, `weekday`, `week`, and `month`, or `every <N>` with `days`, `weekdays`, `weeks`, or `months` (1–365). |
+| `every day`, `every weekday`, `every week`, `every month`, `every year`, `every other week`, `every mon, thu`, `every monday and thursday`, `every tue`, `every first tue`, `every last day`, `daily`, `weekly`, `monthly`, `yearly`, `until jan 10`, `for 10 times`, `not from mar 8 to 14` | How often it repeats | Supports `every <N>` (1–365), `every other …`, weekdays (`every mon, thu`, `every 2 weeks on mon and thu`), monthly rules (`every first tue`, `every last fri`, `every last day`), `daily`/`weekly`/`monthly`/`yearly` at the end, ends (`until jan 10`, `for 10 times`), and breaks (`not from mar 8 to 14`). |
 | `~30m`, `~1h`, `~1.5h`, `~2h30m`, `est:45m` | How long it takes | From 1 minute up to 8 hours (`~480m` or `~8h`). |
 | `p1 / !urgent`, `p2 / !high`, `p3 / !med / !medium`, `p4 / !low` | How important it is | From `p1` / `!urgent` (highest) down to `p4` / `!low`. |
 | `@morning`, `@afternoon`, `@evening` | The part of the day on Today | Places the item in Morning, Afternoon, or Evening when viewing Today by *Time of day*. |
@@ -22,7 +22,9 @@ When you add an item — using `C`, `⌘K` (`Ctrl+K`), the Mac quick-add window 
 
 ```text
 Write the text for the homepage #website #design today @morning ~45m !high
-Pay the electricity bill #home every month due:2026-12-30
+Take out the bins #home every mon and thu
+Book club every first tue not from mar 8 to 14
+Take medicine every day until jan 10
 Ask about the new menus #website waiting for Kim: print quote
 How to oil a teak table https://example.com/garden/teak-table #home
 Read "Waiting for Godot" #personal +3d

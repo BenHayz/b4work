@@ -13,6 +13,7 @@ import { useCallback } from "react";
 import { createClientBatchId } from "./batchId.ts";
 import { useTodayDateKey } from "./date.ts";
 import { type ParsedQuickCapture, type ParsedQuickLink, parseQuickCapture } from "./quickParse.ts";
+import { activeSpaces } from "./spaces.ts";
 
 /**
  * Reads a line like "Order tiles #home !high due:fri", with the Spaces and labels of this person.
@@ -25,11 +26,12 @@ export function useQuickCapture(
   const todayKey = useTodayDateKey();
   return useCallback(
     (text, forSpaceId) => {
+      const openSpaces = activeSpaces(spaces);
       const parse = (allowAgent: boolean) =>
         parseQuickCapture(
           text,
           todayKey,
-          spaces.map((s) => s.space),
+          openSpaces.map((s) => s.space),
           labels,
           { allowAgent, defaultSpaceId: forSpaceId },
         );

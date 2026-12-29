@@ -6,11 +6,14 @@ import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { readSavedViewsFromSettings } from "../modules/board/spaceFilters.ts";
 import { BidiSentence } from "../ui/BidiText.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
 import { LoadError } from "../ui/LoadError.tsx";
+
+const listFormat = new Intl.ListFormat("en");
 
 /** What another status means for an item, if that is more than another name. */
 function whatChanges(from: Status, to: Status): string | null {
@@ -62,11 +65,22 @@ export function DeleteStatusDialog(props: {
 
   const count = data?.total;
   const next = chosen ?? firstOpen;
+  const usingViews = readSavedViewsFromSettings(space.settings).filter((view) =>
+    view.statusIds.includes(status.id),
+  );
+  const viewNames = usingViews.map((view) => `“${view.name}”`);
+  const viewNotice =
+    usingViews.length === 1
+      ? `The saved view ${viewNames[0]} uses this status.`
+      : usingViews.length > 1
+        ? `${countOf(usingViews.length, "saved view")} use this status: ${listFormat.format(viewNames)}.`
+        : null;
   const effects = [
     count && chosen ? whatChanges(status, chosen) : null,
     status.isDefault
       ? `New items start with “${(isOpenGroup(next.group) ? next : firstOpen).name}” then.`
       : null,
+    viewNotice,
   ].filter((effect) => effect !== null);
 
   return (
@@ -79,9 +93,12 @@ export function DeleteStatusDialog(props: {
       onSubmit={() =>
         change.mutate({
           run: async (options) => {
-            await api.deleteStatus(space.id, status.id, next.id, options);
+            const res = await api.deleteStatus(space.id, status.id, next.id, options);
             onClose();
-            return `Deleted the status “${status.name}”`;
+            const viewCount = res.affectedSavedViewCount ?? 0;
+            return viewCount > 0
+              ? `Deleted the status “${status.name}”. ${countOf(viewCount, "saved view")} ${viewCount === 1 ? "uses" : "use"} it.`
+              : `Deleted the status “${status.name}”`;
           },
         })
       }

@@ -37,6 +37,14 @@ export function formatMonthDay(dateKey: string): string {
   });
 }
 
+/** Extracts the local calendar date (YYYY-MM-DD) from an ISO timestamp or plain YYYY-MM-DD key. */
+export function localDateKeyFromTimestamp(iso: string): string | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return null;
+  return getLocalDateKey(moment);
+}
+
 /** "Dec 25" in the same year as today, or "Dec 25, 2025" in another year. */
 export function formatSinceDate(dateKey: string, todayKey: string): string {
   const year = Number(dateKey.slice(0, 4));
@@ -46,6 +54,34 @@ export function formatSinceDate(dateKey: string, todayKey: string): string {
     day: "numeric",
     ...(year && currentYear && year !== currentYear ? { year: "numeric" } : {}),
   });
+}
+
+/** "December 12" in the same year as today, or "December 12, 2025" in another year. */
+export function formatLongMonthDay(dateKey: string, todayKey: string): string {
+  const year = Number(dateKey.slice(0, 4));
+  const currentYear = Number(todayKey.slice(0, 4));
+  return new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, {
+    month: "long",
+    day: "numeric",
+    ...(year && currentYear && year !== currentYear ? { year: "numeric" } : {}),
+  });
+}
+
+/** "Done today", "Done yesterday", "Done Feb 12", or "Done Feb 12, 2025" in another year. */
+export function formatDoneDate(iso: string, todayKey: string): string | null {
+  const dateKey = localDateKeyFromTimestamp(iso);
+  if (!dateKey) return null;
+  if (dateKey === todayKey) return "Done today";
+  if (dateKey === shiftDateKey(todayKey, -1)) return "Done yesterday";
+  return `Done ${formatSinceDate(dateKey, todayKey)}`;
+}
+
+/** Tooltip for a completion timestamp: full local moment if timed, or human date if date-only. */
+export function formatDoneTooltip(iso: string): string | undefined {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatHumanDateKey(iso);
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return undefined;
+  return formatMoment(iso);
 }
 
 /** "T" for a Tuesday. */

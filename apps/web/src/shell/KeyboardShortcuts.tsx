@@ -182,7 +182,13 @@ function shortcutGroups(bootstrap: BootstrapPayload): ShortcutGroup[] {
     {
       title: "On a page",
       shortcuts: [
+        { keys: [shortcutLabel("F")], does: "Find and replace in text", module: "pages" },
         { keys: [shortcutLabel("S")], does: "Save this version", module: "pages" },
+        { keys: [shortcutLabel("B")], does: "Bold", module: "pages" },
+        { keys: [shortcutLabel("I")], does: "Italic", module: "pages" },
+        { keys: [shortcutLabel("K")], does: "Add or edit a link", module: "pages" },
+        { keys: ["[["], does: "Link to a page", module: "pages" },
+        { keys: [shortcutLabel("↵")], does: "Tick a checkbox", module: "pages" },
         { first: "Esc", keys: ["Tab"], does: "Leave the text editor", module: "pages" },
       ],
     },

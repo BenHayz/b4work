@@ -420,7 +420,19 @@ export function OpenItem(props: {
     rawStartedStatus && item.parentId !== null
       ? { ...rawStartedStatus, name: subtaskStatusName("in_progress") }
       : rawStartedStatus;
-  const doneCount = subtasks.filter(({ completedAt }) => completedAt).length;
+  const canceledStatusIds = new Set(
+    entry?.statuses.filter((status) => status.group === "canceled").map((status) => status.id) ??
+      [],
+  );
+  const countedSubtasks = subtasks.filter((sub) => !canceledStatusIds.has(sub.statusId ?? ""));
+  const doneCount = countedSubtasks.filter(({ completedAt }) => completedAt).length;
+  const canceledCount = subtasks.length - countedSubtasks.length;
+  const subtaskSectionCount =
+    countedSubtasks.length > 0
+      ? `${doneCount} of ${countedSubtasks.length} done`
+      : canceledCount > 0
+        ? `${canceledCount} canceled`
+        : undefined;
 
   return (
     <>
@@ -664,12 +676,10 @@ export function OpenItem(props: {
           onToggleItem={actions.toggleDone}
         />
         {parts.has("subtasks") && (
-          <Section
-            title="Subtasks"
-            count={subtasks.length > 0 ? `${doneCount} of ${subtasks.length} done` : undefined}
-          >
+          <Section title="Subtasks" count={subtaskSectionCount}>
             <SubtaskChecklist
               parentItem={item}
+              statuses={entry?.statuses}
               autoFocus={parts.isNew("subtasks")}
               onOpenItem={onOpenItem}
             />

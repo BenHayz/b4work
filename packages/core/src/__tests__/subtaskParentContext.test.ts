@@ -196,7 +196,7 @@ describe("Subtask parent context across core data shapes (#146)", () => {
     });
 
     const history = core.listHistory({ limit: 10 });
-    const helperUpdates = history.filter((e) => e.summary === 'Updated "Book helpers"');
+    const helperUpdates = history.filter((e) => e.summary === 'Changed "Book helpers"');
     expect(helperUpdates.map((e) => e.parentTitle).sort()).toEqual([
       "Museum event",
       "Tennis club event",

@@ -9,6 +9,9 @@ import type {
   ApproveProposalInput,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  ArchiveDoneItemsInput,
+  ArchiveDoneItemsPreview,
+  ArchiveDoneItemsResult,
   BackupEncryptionMigrationResult,
   BackupExistingCopiesAction,
   BackupInfo,
@@ -109,6 +112,7 @@ import type {
   ReminderSettings,
   RemoveSampleResult,
   ReorderItemsInput,
+  ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
   RestoreTrashInput,
@@ -190,7 +194,7 @@ export interface ListItemsParams {
   /** The first characters of an ID, at least six */
   idPrefix?: string;
   spaceId?: string | null;
-  cycleId?: string | null;
+  cycleId?: string | null | readonly string[];
   labelId?: string | readonly string[];
   statusId?: readonly string[];
   statusGroup?: StatusGroup | readonly StatusGroup[];
@@ -205,6 +209,7 @@ export interface ListItemsParams {
   dueBefore?: string;
   dueAfter?: string;
   updatedBefore?: string;
+  recentCompletedFrom?: string;
   waitingOn?: WaitingOn | "any" | "none" | readonly WaitingOnFilter[];
   unscheduled?: boolean;
   repeating?: boolean;
@@ -560,6 +565,13 @@ export const api = {
     );
   },
 
+  reorderSpaces: (input: ReorderSpacesInput, options?: { batchId?: string }) =>
+    apiFetch<{ spaces: Space[] }>("/api/spaces/reorder", {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
+    }),
+
   getSpaceDeleteInfo: (id: string) =>
     apiFetch<SpaceDeleteInfo>(`/api/spaces/${encodeURIComponent(id)}/delete-info`),
 
@@ -643,7 +655,12 @@ export const api = {
     fallbackStatusId: string,
     options?: { batchId?: string },
   ) =>
-    apiFetch<{ deleted: boolean; batchId?: string }>(
+    apiFetch<{
+      deleted: boolean;
+      batchId?: string;
+      affectedSavedViewCount?: number;
+      affectedSavedViewNames?: string[];
+    }>(
       `/api/spaces/${spaceId}/statuses/${id}?fallbackStatusId=${encodeURIComponent(fallbackStatusId)}`,
       { method: "DELETE", headers: batchHeaders(options) },
     ),
@@ -757,13 +774,16 @@ export const api = {
     }),
 
   deleteLabel: (id: string, options?: { batchId?: string }) =>
-    apiFetch<{ deleted: boolean; batchId?: string; affectedItemCount?: number }>(
-      `/api/labels/${encodeURIComponent(id)}`,
-      {
-        method: "DELETE",
-        headers: batchHeaders(options),
-      },
-    ),
+    apiFetch<{
+      deleted: boolean;
+      batchId?: string;
+      affectedItemCount?: number;
+      affectedSavedViewCount?: number;
+      affectedSavedViewNames?: string[];
+    }>(`/api/labels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: batchHeaders(options),
+    }),
 
   mergeLabels: (input: MergeLabelsInput, options?: { batchId?: string }) =>
     apiFetch<MergeLabelsResult>("/api/labels/merge", {
@@ -790,6 +810,11 @@ export const api = {
     return apiFetch<{
       items: Item[];
       total: number;
+      openCount?: number;
+      doneCount?: number;
+      canceledCount?: number;
+      hiddenCompletedCount?: number;
+      hiddenCompletedByStatus?: Record<string, number>;
       hasMore: boolean;
       groupCounts?: ItemGroupCounts;
       subtaskCounts: Record<string, SubtaskCount>;
@@ -803,6 +828,7 @@ export const api = {
     apiFetch<{
       item: Item;
       subtasks: Item[];
+      subtaskCounts?: Record<string, SubtaskCount>;
       parent: Item | null;
       blockedBy?: Item[];
       blocking?: Item[];
@@ -920,6 +946,7 @@ export const api = {
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       openSubtaskIds?: string[];
+      lastOccurrence?: boolean;
     }>(
       `/api/items/${id}`,
       {
@@ -938,6 +965,7 @@ export const api = {
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       openSubtaskIds?: string[];
+      lastOccurrence?: boolean;
     }>("/api/items/reorder", {
       method: "POST",
       headers: batchHeaders(options),
@@ -955,6 +983,25 @@ export const api = {
     apiFetch<BulkDeleteItemsResult>("/api/items/bulk", {
       method: "POST",
       body: JSON.stringify({ action: "delete", ...input }),
+    }),
+
+  previewArchiveDoneItems: (spaceId: string, statusId: string, dateKey?: string) => {
+    const qs = new URLSearchParams({ statusId });
+    if (dateKey) qs.set("date", dateKey);
+    return apiFetch<ArchiveDoneItemsPreview>(
+      `/api/spaces/${encodeURIComponent(spaceId)}/archive-done/preview?${qs.toString()}`,
+    );
+  },
+
+  archiveDoneItems: (
+    spaceId: string,
+    input: Omit<ArchiveDoneItemsInput, "spaceId">,
+    options?: { batchId?: string },
+  ) =>
+    apiFetch<ArchiveDoneItemsResult>(`/api/spaces/${encodeURIComponent(spaceId)}/archive-done`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
     }),
 
   deleteItem: (id: string, options?: { batchId?: string }) =>

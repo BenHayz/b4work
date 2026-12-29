@@ -1,7 +1,10 @@
 import type { ItemPriority } from "@b4work/contracts";
 import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
+import { capitalize } from "@b4work/contracts/words";
+import { dayInWords, formatDoneTooltip, localDateKeyFromTimestamp } from "../lib/date.ts";
 import { isModuleOn } from "../lib/modules.ts";
 import { PRIORITIES } from "../lib/priority.ts";
+import { pickableSpaces } from "../lib/spaces.ts";
 import { FieldValue } from "../modules/custom-fields/FieldValue.tsx";
 import { ActionPicker } from "../ui/ActionPicker.tsx";
 import { QuietSelect } from "../ui/QuietSelect.tsx";
@@ -38,6 +41,8 @@ export function ItemFields(
     isSubtask && customFields
       ? allOwnFields.filter((def) => customFields.has(def.key))
       : allOwnFields;
+  const doneDateKey = item.completedAt ? localDateKeyFromTimestamp(item.completedAt) : null;
+  const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
 
   return (
     <div>
@@ -54,9 +59,9 @@ export function ItemFields(
               value={item.spaceId ?? ""}
               options={[
                 { value: "", label: "No Space" },
-                ...bootstrap.spaces.map(({ space }) => ({
+                ...pickableSpaces(bootstrap.spaces, item.spaceId).map(({ space }) => ({
                   value: space.id,
-                  label: space.name,
+                  label: space.archivedAt ? `${space.name} (archived)` : space.name,
                   color: space.color,
                 })),
               ]}
@@ -86,6 +91,13 @@ export function ItemFields(
               ))}
             </QuietSelect>
           )}
+        </Field>
+      )}
+      {doneDateKey && (
+        <Field label="Done">
+          <span title={doneTooltip} className="px-1.5 py-1 text-xs text-ink-secondary">
+            {capitalize(dayInWords(doneDateKey, actions.todayKey))}
+          </span>
         </Field>
       )}
       <Field label="Priority">

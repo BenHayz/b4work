@@ -1,6 +1,7 @@
 import type { Item } from "@b4work/contracts";
 import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { useState } from "react";
+import { formatDoneDate, formatDoneTooltip } from "../../lib/date.ts";
 import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
@@ -21,6 +22,8 @@ export function SpaceItemRow(props: {
   item: Item;
   /** Leave it out where the place in the list says it already. */
   showsStatus?: boolean;
+  /** Leave it out inside a cycle's own list or when grouped by Cycle. */
+  showsCycle?: boolean;
   /** What only this list can do with an item. */
   extra?: readonly MenuEntry[];
 }) {
@@ -34,6 +37,13 @@ export function SpaceItemRow(props: {
     item.parentId !== null
       ? (currentSubtaskStatusChoice(statuses, item.statusId)?.id ?? "")
       : (item.statusId ?? "");
+  const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, actions.todayKey) : null;
+  const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
+  const hasTrailing = Boolean(doneLabel) || Boolean(props.showsStatus);
+  const cycleName =
+    props.showsCycle !== false && item.cycleId
+      ? view.cycles?.find(({ cycle }) => cycle.id === item.cycleId)?.cycle.name
+      : undefined;
   return (
     <div>
       <ItemRow
@@ -57,6 +67,8 @@ export function SpaceItemRow(props: {
               closed={Boolean(item.completedAt) || isCanceled}
               todayKey={actions.todayKey}
               labelById={list.labelById}
+              cycleName={cycleName}
+              hideCycle={props.showsCycle === false}
               onOpenParent={view.onOpenItem}
               blockerCount={view.activeBlockerCounts?.[item.id]}
               blockingCount={view.activeBlockingCounts?.[item.id]}
@@ -75,26 +87,40 @@ export function SpaceItemRow(props: {
           />
         }
       >
-        {props.showsStatus && (
-          <select
-            aria-label={`Status for "${item.title}"`}
-            value={selectedStatusId}
-            onChange={(e) => {
-              const status = statusChoices.find((st) => st.id === e.target.value);
-              if (status) actions.setStatus(item, status);
-            }}
-            className={`${QUIET_FIELD} hidden w-28 shrink-0 text-ink-secondary sm:block`}
-          >
-            {statusChoices.map((st) => (
-              <option key={st.id} value={st.id}>
-                {st.name}
-              </option>
-            ))}
-          </select>
+        {hasTrailing && (
+          <>
+            {doneLabel && (
+              <span title={doneTooltip} className="shrink-0 text-2xs text-ink-muted">
+                {doneLabel}
+              </span>
+            )}
+            {props.showsStatus && (
+              <select
+                aria-label={`Status for "${item.title}"`}
+                value={selectedStatusId}
+                onChange={(e) => {
+                  const status = statusChoices.find((st) => st.id === e.target.value);
+                  if (status) actions.setStatus(item, status);
+                }}
+                className={`${QUIET_FIELD} hidden w-28 shrink-0 text-ink-secondary sm:block`}
+              >
+                {statusChoices.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </>
         )}
       </ItemRow>
       {showsSubtasks && (
-        <SubtaskChecklist belowRow parentItem={item} onOpenItem={view.onOpenItem} />
+        <SubtaskChecklist
+          belowRow
+          parentItem={item}
+          statuses={statuses}
+          onOpenItem={view.onOpenItem}
+        />
       )}
     </div>
   );

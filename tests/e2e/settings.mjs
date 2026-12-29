@@ -53,7 +53,7 @@ test("the history says what a change did, and undoes it", async (t) => {
   await page.goto(`${baseUrl}/today`);
   await page.getByRole("link", { name: "History" }).click();
   await page.getByText("Priority: low → high").waitFor();
-  await page.getByRole("button", { name: 'Undo: Updated "Water the plants"' }).click();
+  await page.getByRole("button", { name: 'Undo: Changed "Water the plants"' }).click();
   await page
     .getByText(/^Undid: /)
     .first()

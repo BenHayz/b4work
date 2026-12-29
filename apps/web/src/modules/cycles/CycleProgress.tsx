@@ -4,7 +4,17 @@ import { Bidi } from "../../ui/BidiText.tsx";
 
 type Progress = Pick<
   BootstrapActiveCycle,
-  "status" | "startDate" | "endDate" | "totalItems" | "completedItems" | "inProgressItems"
+  | "status"
+  | "startDate"
+  | "endDate"
+  | "totalItems"
+  | "completedItems"
+  | "inProgressItems"
+  | "canceledItems"
+  | "remainingMinutes"
+  | "unestimatedOpenItems"
+  | "addedAfterStart"
+  | "finishedSummary"
 >;
 
 /** When a cycle is, and how far. */

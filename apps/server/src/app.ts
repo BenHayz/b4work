@@ -1457,6 +1457,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const tracksItemEffects =
       commandId === "items.update" ||
       commandId === "board.reorder_items" ||
+      commandId === "items.reorder_subtasks" ||
       commandId === "today.rollover";
     const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
     const tracksPageEffects =
@@ -1472,6 +1473,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ...(itemEffects?.archivedBecauseNoCanceledStatus
           ? { archivedBecauseNoCanceledStatus: true }
           : {}),
+        ...(itemEffects?.lastOccurrence ? { lastOccurrence: true } : {}),
         ...(itemEffects?.textEdit ? { textEdit: itemEffects.textEdit } : {}),
         ...(pageEffects?.textEdit ? { textEdit: pageEffects.textEdit } : {}),
         ...((pageEffects?.refactoredPages ?? 0) > 0
@@ -1660,7 +1662,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // -------------------------------------------------------------------------
 
   app.get("/api/spaces", (c) => {
-    const spaces = core.listSpacesWithMeta();
+    const rawArchived = c.req.query("archived");
+    const listOpts =
+      rawArchived === "true"
+        ? { archivedOnly: true }
+        : rawArchived === "false"
+          ? { includeArchived: false }
+          : {};
+    const spaces = core.listSpacesWithMeta(listOpts);
     if (requestPrincipal.get(c.req.raw) === "agent") {
       const access = core.getAgentAccess();
       const allowed = spaces
@@ -1677,7 +1686,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup),
         );
         if (!openMatch) {
-          const closed = spaces.find(
+          const allSpaces = rawArchived !== undefined ? core.listSpacesWithMeta() : spaces;
+          const closed = allSpaces.find(
             ({ space }) =>
               !access.canAccessSpace(space.id) &&
               (isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup)),
@@ -1699,6 +1709,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       });
     }
     return c.json({ spaces });
+  });
+
+  app.post("/api/spaces/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const result = commands.execute("spaces.reorder", body, resolveMutationOptions(c.req.raw));
+    return c.json(result);
   });
 
   app.get("/api/spaces/:id/repo", async (c) => {
@@ -1851,6 +1867,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json(result);
   });
 
+  app.get("/api/spaces/:spaceId/archive-done/preview", (c) => {
+    const spaceId = c.req.param("spaceId");
+    const statusId = z
+      .string()
+      .min(1)
+      .parse(c.req.query("statusId") ?? "");
+    const rawDate = c.req.query("date");
+    const dateKey = rawDate ? DateKeySchema.parse(rawDate) : undefined;
+    return c.json(core.previewArchiveDoneItems({ spaceId, statusId, dateKey }));
+  });
+
+  app.post("/api/spaces/:spaceId/archive-done", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const result = commands.execute(
+      "items.archive_done",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
   app.get("/api/spaces/:spaceId/fields/deleted", (c) => {
     const spaceId = c.req.param("spaceId");
     core.assertModuleEnabled("custom_fields", spaceId);
@@ -1909,7 +1947,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
     const includeCompleted = c.req.query("includeCompleted") === "true";
-    const cycles = core.listCycles({ spaceId, includeCompleted });
+    const includeArchivedSpaces = c.req.query("includeArchivedSpaces") === "true";
+    const cycles = core.listCycles({ spaceId, includeCompleted, includeArchivedSpaces });
     if (isAgent) {
       const access = core.getAgentAccess();
       return c.json({ cycles: cycles.filter((cycle) => access.canAccessSpace(cycle.spaceId)) });
@@ -2060,6 +2099,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       updatedBefore: c.req.query("updatedBefore") || undefined,
       completedFrom: c.req.query("completedFrom") || undefined,
       completedTo: c.req.query("completedTo") || undefined,
+      recentCompletedFrom: c.req.query("recentCompletedFrom") || undefined,
       waitingOn: c.req.query("waitingOn"),
       unscheduled: c.req.query("unscheduled") || undefined,
       repeating: c.req.query("repeating") || undefined,
@@ -2081,8 +2121,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
-    const cycleId =
-      parsed.cycleId === undefined ? undefined : parsed.cycleId === "null" ? null : parsed.cycleId;
+    const cycleId: string | null | string[] | undefined =
+      parsed.cycleId === undefined
+        ? undefined
+        : parsed.cycleId.length === 1 && parsed.cycleId[0] === "null"
+          ? null
+          : parsed.cycleId.length === 1
+            ? parsed.cycleId[0]
+            : parsed.cycleId;
     const parentId =
       parsed.parentId === undefined
         ? undefined
@@ -2103,9 +2149,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         const parent = core.getItem(parentId);
         if (parent) core.assertAgentsAllowedForAgent(parent.spaceId);
       }
-      if (typeof cycleId === "string") {
-        const cycle = core.getCycle(cycleId);
-        if (cycle) core.assertAgentsAllowedForAgent(cycle.spaceId);
+      if (parsed.cycleId) {
+        for (const cid of parsed.cycleId) {
+          if (cid === "null" || cid === "none" || cid === "active") continue;
+          const cycle = core.getCycle(cid);
+          if (cycle) core.assertAgentsAllowedForAgent(cycle.spaceId);
+        }
       }
       agentSpaceScope = core.getAgentAccess().scope;
     }
@@ -2132,6 +2181,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       updatedBefore: parsed.updatedBefore,
       completedFrom: parsed.completedFrom,
       completedTo: parsed.completedTo,
+      recentCompletedFrom: parsed.recentCompletedFrom,
       waitingOn: parsed.waitingOn,
       unscheduled: parsed.unscheduled === undefined ? undefined : parsed.unscheduled === "true",
       repeating: parsed.repeating === "true",
@@ -2175,9 +2225,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const counted =
       parsed.includeCounts === "true"
         ? core.countItemGroups(filter, { dateKey: parsed.date })
-        : { total: core.countItems(filter), groupCounts: undefined };
+        : { ...core.countItemTotals(filter, { dateKey: parsed.date }), groupCounts: undefined };
     const total = counted.total;
     const hasMore = filter.offset + items.length < total;
+    const hiddenCompleted =
+      filter.recentCompletedFrom && filter.offset === 0
+        ? core.countHiddenCompleted(filter, { dateKey: parsed.date })
+        : undefined;
     const subtaskTotal =
       filter.offset === 0 && !hasMore
         ? items.filter((i) => i.parentId !== null).length
@@ -2197,6 +2251,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       items,
       total,
+      openCount: counted.openCount,
+      doneCount: counted.doneCount,
+      canceledCount: counted.canceledCount,
+      ...(hiddenCompleted !== undefined
+        ? {
+            hiddenCompletedCount: hiddenCompleted.count,
+            hiddenCompletedByStatus: hiddenCompleted.byStatus,
+          }
+        : {}),
       subtaskTotal,
       hasMore,
       ...(counted.groupCounts ? { groupCounts: counted.groupCounts } : {}),
@@ -2220,6 +2283,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const filterItems = <T extends { spaceId: string | null }>(list: T[]) =>
       access ? list.filter((entry) => access.canAccessSpace(entry.spaceId)) : list;
     const subtasks = filterItems(core.listSubtasks(item.id));
+    const subtaskCounts = core.getSubtaskCounts(subtasks.map((s) => s.id));
     const rawParent = item.parentId ? core.getItem(item.parentId) : null;
     const parent =
       rawParent && (!access || access.canAccessSpace(rawParent.spaceId)) ? rawParent : null;
@@ -2255,6 +2319,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       item,
       subtasks,
+      subtaskCounts,
       parent,
       blockedBy,
       ...(hiddenOpenBlockers > 0 ? { hiddenOpenBlockers } : {}),
@@ -2438,10 +2503,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/items/reorder", async (c) => {
     const body = await readJsonBody(c.req.raw);
     const itemEffects = createItemUpdateEffects();
-    const items = commands.execute("board.reorder_items", body, {
-      ...resolveMutationOptions(c.req.raw),
-      itemEffects,
-    });
+    const rawMoves =
+      body && typeof body === "object" && Array.isArray((body as { moves?: unknown }).moves)
+        ? ((body as { moves: unknown[] }).moves as Array<Record<string, unknown>>)
+        : [];
+    const isSubtaskReorder =
+      rawMoves.length > 0 &&
+      rawMoves.every(
+        (move) =>
+          move &&
+          typeof move === "object" &&
+          move.siblingPosition !== undefined &&
+          move.position === undefined &&
+          move.statusId === undefined,
+      );
+    const items = commands.execute(
+      isSubtaskReorder ? "items.reorder_subtasks" : "board.reorder_items",
+      body,
+      {
+        ...resolveMutationOptions(c.req.raw),
+        itemEffects,
+      },
+    );
     return c.json({
       items,
       ...(itemEffects.affectedSubtasks > 0
@@ -2455,6 +2538,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 
@@ -2514,6 +2598,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 
@@ -3105,6 +3190,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       afterSeq: c.req.query("afterSeq") || undefined,
       actorType: c.req.query("actorType") || undefined,
       entityType: c.req.query("entityType") || undefined,
+      threadId: c.req.query("threadId") || undefined,
+      batchId: c.req.query("batchId") || undefined,
       q: c.req.query("q") || undefined,
     });
     const events = core.listEvents({
@@ -3112,6 +3199,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       afterSeq: parsed.afterSeq,
       actorType: parsed.actorType,
       entityType: parsed.entityType,
+      threadId: parsed.threadId,
+      batchId: parsed.batchId,
       q: parsed.q,
     });
     return c.json({ events });

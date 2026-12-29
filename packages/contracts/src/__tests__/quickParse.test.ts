@@ -856,6 +856,34 @@ describe("an item typed in one line", () => {
       title: "Compare and",
       links: [{ url: "https://example.com/a", title: "example.com/a", kind: "url" }],
     });
+
+    // URLs combine cleanly with #100 repeat rules without stripping link labels
+    expect(parse("https://example.com/plants every mon and thu")).toMatchObject({
+      title: "example.com/plants",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["mon", "thu"] },
+      links: [{ url: "https://example.com/plants", title: "example.com/plants", kind: "url" }],
+      warnings: [],
+    });
+    expect(parse("Water plants weekly - https://example.com/care")).toMatchObject({
+      title: "Water plants",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      links: [{ url: "https://example.com/care", title: "example.com/care", kind: "url" }],
+      warnings: [],
+    });
+    expect(parse("[Weekly notes](https://example.com/notes) every fri until jan 10")).toMatchObject(
+      {
+        title: "Weekly notes",
+        repeatRule: {
+          frequency: "weekly",
+          interval: 1,
+          from: "scheduled",
+          weekdays: ["fri"],
+          until: "2027-01-10",
+        },
+        links: [{ url: "https://example.com/notes", title: "Weekly notes", kind: "url" }],
+        warnings: [],
+      },
+    );
   });
 
   it("extracts links from plain agent titles without stripping quick-capture keywords (#108)", () => {
@@ -903,5 +931,165 @@ describe("an item typed in one line", () => {
     expect(stripTrackingParams("https://example.com?utm_source=newsletter&fbclid=1&gclid=2")).toBe(
       "https://example.com",
     );
+  });
+
+  it("understands weekdays, monthly ordinals, yearly, ends, breaks, and trailing single-word repeats (#100)", () => {
+    expect(parse("The bins every mon, thu")).toMatchObject({
+      title: "The bins",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["mon", "thu"] },
+      warnings: [],
+    });
+    expect(parse("The bins every monday and thursday")).toMatchObject({
+      title: "The bins",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["mon", "thu"] },
+      warnings: [],
+    });
+    expect(parse("Choir practice every tue")).toMatchObject({
+      title: "Choir practice",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["tue"] },
+      warnings: [],
+    });
+    expect(parse("Recycling every other week")).toMatchObject({
+      title: "Recycling",
+      repeatRule: { frequency: "weekly", interval: 2, from: "scheduled" },
+      warnings: [],
+    });
+    expect(parse("The bins every 2 weeks on mon and thu")).toMatchObject({
+      title: "The bins",
+      repeatRule: { frequency: "weekly", interval: 2, from: "scheduled", weekdays: ["mon", "thu"] },
+      warnings: [],
+    });
+    expect(parse("Book club every first tue")).toMatchObject({
+      title: "Book club",
+      repeatRule: {
+        frequency: "monthly",
+        interval: 1,
+        from: "scheduled",
+        monthWeekday: { week: 1, weekday: "tue" },
+      },
+      warnings: [],
+    });
+    expect(parse("Book club every first Tuesday of the month")).toMatchObject({
+      title: "Book club",
+      repeatRule: {
+        frequency: "monthly",
+        interval: 1,
+        from: "scheduled",
+        monthWeekday: { week: 1, weekday: "tue" },
+      },
+      warnings: [],
+    });
+    expect(parse("Retro every last fri")).toMatchObject({
+      title: "Retro",
+      repeatRule: {
+        frequency: "monthly",
+        interval: 1,
+        from: "scheduled",
+        monthWeekday: { week: -1, weekday: "fri" },
+      },
+      warnings: [],
+    });
+    expect(parse("Send invoice every last day")).toMatchObject({
+      title: "Send invoice",
+      repeatRule: {
+        frequency: "monthly",
+        interval: 1,
+        from: "scheduled",
+        monthLastDay: true,
+      },
+      warnings: [],
+    });
+    expect(parse("Birthday every year")).toMatchObject({
+      title: "Birthday",
+      repeatRule: { frequency: "yearly", interval: 1, from: "scheduled" },
+      warnings: [],
+    });
+    expect(parse("Check the mail every day until jan 10")).toMatchObject({
+      title: "Check the mail",
+      repeatRule: {
+        frequency: "daily",
+        interval: 1,
+        from: "scheduled",
+        until: "2027-01-10",
+      },
+      warnings: [],
+    });
+    expect(parse("Check the mail every day until june")).toMatchObject({
+      title: "Check the mail",
+      repeatRule: {
+        frequency: "daily",
+        interval: 1,
+        from: "scheduled",
+        until: "2027-06-01",
+      },
+      warnings: [],
+    });
+    expect(parse("Physio every week for 10 times")).toMatchObject({
+      title: "Physio",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", count: 10 },
+      warnings: [],
+    });
+    expect(parse("Choir every tue not from March 8 to 14")).toMatchObject({
+      title: "Choir",
+      repeatRule: {
+        frequency: "weekly",
+        interval: 1,
+        from: "scheduled",
+        weekdays: ["tue"],
+        breaks: [{ from: "2027-03-08", to: "2027-03-14" }],
+      },
+      warnings: [],
+    });
+
+    // Single-word daily/weekly/monthly/yearly count at the end or before metadata/until, NEVER in the middle
+    expect(parse("Water the plants weekly")).toMatchObject({
+      title: "Water the plants",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+    });
+    expect(parse("Take vitamins daily until jan 10 #work @morning")).toMatchObject({
+      title: "Take vitamins",
+      spaceId: "work",
+      daySlot: "morning",
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2027-01-10" },
+    });
+    expect(parse("Pay rent monthly #work")).toMatchObject({
+      title: "Pay rent",
+      spaceId: "work",
+      repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+    });
+    expect(parse("Renew passport yearly")).toMatchObject({
+      title: "Renew passport",
+      repeatRule: { frequency: "yearly", interval: 1, from: "scheduled" },
+    });
+    expect(parse("Take medicine daily until tomorrow")).toMatchObject({
+      title: "Take medicine",
+      scheduledFor: undefined,
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2026-12-23" },
+    });
+
+    // Mid-title words and non-repeating prose stay untouched
+    for (const title of [
+      "Weekly review notes",
+      "Daily standup meeting",
+      "Monthly budget review",
+      "Yearly tax summary",
+      "Wait until jan 10 to order",
+      "Away not from March 8 to 14",
+      'Read the "Weekly" column',
+    ]) {
+      expect(parse(title), title).toMatchObject({
+        title,
+        repeatRule: undefined,
+        warnings: [],
+      });
+    }
+    expect(parse("Take pills 2 times every day")).toMatchObject({
+      title: "Take pills 2 times",
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+    });
+    expect(parse('Water the plants "weekly"')).toMatchObject({
+      title: "Water the plants weekly",
+      repeatRule: undefined,
+    });
   });
 });

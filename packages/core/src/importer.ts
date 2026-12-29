@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   type ActorType,
   type CreateCycleInput,
+  type CycleFinishedSummary,
+  CycleFinishedSummarySchema,
   cleanLine,
   cleanText,
   type DaySlot,
@@ -24,6 +26,7 @@ import {
   type ModuleConfigRecord,
   type ModuleId,
   normalizeDueAtToDayIso,
+  OrderKeySchema,
   PAGE_TEMPLATE_ICON_IDS,
   type PageTemplateIcon,
   REQUEST_FIELD_TYPES,
@@ -305,6 +308,7 @@ interface PlannedCycle {
   startDate: string;
   endDate: string;
   status: CreateCycleInput["status"];
+  finishedSummary?: CycleFinishedSummary | null;
 }
 
 interface PlannedFocusSession {
@@ -339,6 +343,8 @@ interface PlannedSpace {
   icon?: string;
   color: string;
   template: SpaceTemplate;
+  position?: number;
+  archivedAt?: string | null;
   agentInstructions?: string;
   requests?: RequestFields;
   rawItemTemplates?: unknown[];
@@ -372,6 +378,7 @@ interface PlannedItem {
   dueHadTimeOfDay?: boolean;
   estimatedMinutes?: number | null;
   daySlot?: DaySlot | null;
+  siblingPosition?: string | null;
   completedAt: string | null;
   /** True when an imported item is marked done without a completion date (excluded from Metrics). */
   undatedCompletion?: boolean;
@@ -3145,6 +3152,16 @@ function parseB4WorkJson(
         typeof spObj.icon === "string" && spObj.icon.trim()
           ? sanitizeImportedLine(spObj.icon).slice(0, 32)
           : undefined;
+      const position =
+        typeof spObj.position === "number" &&
+        Number.isInteger(spObj.position) &&
+        spObj.position >= 0
+          ? spObj.position
+          : spaces.length;
+      const archivedAt =
+        typeof spObj.archivedAt === "string" && !Number.isNaN(Date.parse(spObj.archivedAt))
+          ? spObj.archivedAt
+          : null;
 
       spaces.push({
         refKey,
@@ -3156,6 +3173,8 @@ function parseB4WorkJson(
         ...(icon ? { icon } : {}),
         color: typeof spObj.color === "string" ? sanitizeLabelColor(spObj.color) : "#6366f1",
         template: tpl,
+        position,
+        ...(archivedAt ? { archivedAt } : {}),
         ...(agentInstructions ? { agentInstructions } : {}),
         ...(requests.success ? { requests: requests.data } : {}),
         rawItemTemplates: Array.isArray(rawSettings?.itemTemplates)
@@ -3180,6 +3199,7 @@ function parseB4WorkJson(
         }
       }
     }
+    spaces.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   }
 
   type SpaceRefResolution =
@@ -3301,6 +3321,7 @@ function parseB4WorkJson(
           ? oldId
           : undefined;
       if (originalId) seenCycleOriginalIds.add(originalId);
+      const parsedSummary = CycleFinishedSummarySchema.safeParse(c.finishedSummary);
       cycles.push({
         refKey,
         ...(originalId ? { originalId } : {}),
@@ -3311,6 +3332,7 @@ function parseB4WorkJson(
         startDate,
         endDate,
         status: SavedCycleStatusSchema.safeParse(c.status).data,
+        ...(parsedSummary.success ? { finishedSummary: parsedSummary.data } : {}),
       });
     }
   }
@@ -3595,6 +3617,10 @@ function parseB4WorkJson(
       ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       estimatedMinutes,
       daySlot,
+      ...(typeof it.siblingPosition === "string" &&
+      OrderKeySchema.safeParse(it.siblingPosition).success
+        ? { siblingPosition: it.siblingPosition }
+        : {}),
       completedAt,
       ...(rawMetaObj?.undatedCompletion === true ? { undatedCompletion: true } : {}),
       archivedAt,
@@ -5877,6 +5903,9 @@ export function commitWorkspaceImport(
               : {}),
           },
         );
+        if (sp.archivedAt) {
+          core.updateSpace(res.space.id, { archivedAt: sp.archivedAt }, batchOpts);
+        }
         spaceRefToId.set(sp.refKey, res.space.id);
         spaceStatusesById.set(res.space.id, res.statuses);
         createdSpaces += 1;
@@ -6247,6 +6276,7 @@ export function commitWorkspaceImport(
               startDate: cyc.startDate,
               endDate: cyc.endDate,
               status: cyc.status,
+              ...(cyc.finishedSummary ? { finishedSummary: cyc.finishedSummary } : {}),
             },
             batchOpts,
           );
@@ -6361,6 +6391,7 @@ export function commitWorkspaceImport(
           dueAt: it.dueAt,
           estimatedMinutes: it.estimatedMinutes ?? null,
           daySlot: it.daySlot ?? null,
+          ...(parentId && it.siblingPosition ? { siblingPosition: it.siblingPosition } : {}),
           // Set repeatRule on create ONLY for open items; for already-completed items we attach it
           // AFTER applying historical completedAt so recurring auto-spawn never fires!
           repeatRule: it.completedAt ? null : it.repeatRule,

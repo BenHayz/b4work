@@ -1,4 +1,5 @@
 import type {
+  CycleWithProgress,
   ItemPriority,
   Label,
   SpaceSavedView,
@@ -15,6 +16,7 @@ import { readStored, writeStored } from "../../lib/useStoredState.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
 import {
   DEFAULT_SORT,
+  findMissingFilterRefs,
   NO_FILTERS,
   type SpaceFilters,
   type SpaceSort,
@@ -81,6 +83,7 @@ function readShown(spaceId: string): ShownState {
       priorities: readStringArray(rawFilters.priorities, VALID_PRIORITIES) as ItemPriority[],
       waitingOn: readStringArray(rawFilters.waitingOn, VALID_WAITING_ON) as WaitingOnFilter[],
       labelIds: readStringArray(rawFilters.labelIds),
+      cycleIds: readStringArray(rawFilters.cycleIds),
       dueWindow: readChoice(DUE_WINDOWS, rawFilters.dueWindow) ?? "any",
       // Older versions could only hide them
       blockedState:
@@ -104,8 +107,16 @@ function toShown({ id, name, sortKey, sortAsc, ...filters }: SpaceSavedView): Sh
   return { filters, sort: { key: sortKey, ascending: sortAsc }, viewId: id };
 }
 
+export type SaveViewNameResult = { ok: true } | { ok: false; error?: string };
+
 /** Which items of a Space show, in which order, and the views that were saved of that. */
-export function useSpaceFilters({ space, statuses }: SpaceWithMeta, labels: readonly Label[]) {
+export function useSpaceFilters(
+  { space, statuses }: SpaceWithMeta,
+  labels: readonly Label[],
+  options: { cycles?: readonly CycleWithProgress[]; cyclesLoaded?: boolean } = {},
+) {
+  const cycles = options.cycles ?? [];
+  const cyclesLoaded = options.cyclesLoaded ?? false;
   const { save, isPending: isSaving } = useSaveSpace(space);
   const [shown, setShown] = useState<ShownState>(() => readShown(space.id));
 
@@ -113,17 +124,17 @@ export function useSpaceFilters({ space, statuses }: SpaceWithMeta, labels: read
     writeStored(storageKey(space.id), shown === EVERYTHING ? null : shown);
   }, [space.id, shown]);
 
-  const { sort } = shown;
-  const filters = useMemo(
-    () => withoutDeleted(shown.filters, statuses, labels),
-    [shown.filters, statuses, labels],
+  const { filters, sort } = shown;
+  const missingRefs = useMemo(
+    () => findMissingFilterRefs(filters, statuses, labels, cycles, cyclesLoaded),
+    [filters, statuses, labels, cycles, cyclesLoaded],
   );
   // The server has checked these
   const savedViews = (space.settings.savedViews ?? []) as SpaceSavedView[];
   const activeView = savedViews.find((view) => view.id === shown.viewId) ?? null;
   const starting = activeView ? toShown(activeView) : EVERYTHING;
   const isChanged =
-    !sameFilters(filters, withoutDeleted(starting.filters, statuses, labels)) ||
+    !sameFilters(filters, starting.filters) ||
     sort.key !== starting.sort.key ||
     sort.ascending !== starting.sort.ascending;
 
@@ -147,10 +158,26 @@ export function useSpaceFilters({ space, statuses }: SpaceWithMeta, labels: read
     sortAsc: sort.ascending,
   });
 
+  function findDuplicateName(name: string, excludeId?: string): SpaceSavedView | undefined {
+    const wanted = name.trim().toLowerCase();
+    return savedViews.find(
+      (other) => other.id !== excludeId && other.name.trim().toLowerCase() === wanted,
+    );
+  }
+
   return {
     filters,
+    missingRefs,
+    cycles,
+    cyclesLoaded,
+    labels,
     setFilters: (change: Partial<SpaceFilters>) =>
       setShown((prev) => ({ ...prev, filters: { ...prev.filters, ...change } })),
+    removeMissingFilters: () =>
+      setShown((prev) => ({
+        ...prev,
+        filters: withoutDeleted(prev.filters, statuses, labels, cycles, cyclesLoaded),
+      })),
     isFiltering: !sameFilters(filters, NO_FILTERS),
     sort,
     setSort: (next: SpaceSort) => setShown((prev) => ({ ...prev, sort: next })),
@@ -164,14 +191,52 @@ export function useSpaceFilters({ space, statuses }: SpaceWithMeta, labels: read
     isChanged,
     showView: (view: SpaceSavedView) => setShown(toShown(view)),
     isSaving,
-    addView: (name: string): Promise<boolean> => {
-      const view = asView(createClientBatchId(), name.trim().slice(0, 60));
-      return saveViews([...savedViews, view], `Saved view "${view.name}"`, toShown(view));
+    addView: async (rawName: string): Promise<SaveViewNameResult> => {
+      const trimmed = rawName.trim().slice(0, 60);
+      if (!trimmed) return { ok: false };
+      const duplicate = findDuplicateName(trimmed);
+      if (duplicate) {
+        return { ok: false, error: `There is already a view “${duplicate.name}”` };
+      }
+      const view = asView(createClientBatchId(), trimmed);
+      const saved = await saveViews(
+        [...savedViews, view],
+        `Saved view "${view.name}"`,
+        toShown(view),
+      );
+      return saved ? { ok: true } : { ok: false };
+    },
+    renameView: async (view: SpaceSavedView, rawName: string): Promise<SaveViewNameResult> => {
+      const trimmed = rawName.trim().slice(0, 60);
+      if (!trimmed) return { ok: false };
+      if (trimmed === view.name) return { ok: true };
+      const duplicate = findDuplicateName(trimmed, view.id);
+      if (duplicate) {
+        return { ok: false, error: `There is already a view “${duplicate.name}”` };
+      }
+      const saved = await saveViews(
+        savedViews.map((other) => (other.id === view.id ? { ...other, name: trimmed } : other)),
+        `Renamed view to "${trimmed}"`,
+        shown,
+      );
+      return saved ? { ok: true } : { ok: false };
+    },
+    moveView: (view: SpaceSavedView, direction: -1 | 1): Promise<boolean> => {
+      const index = savedViews.findIndex((other) => other.id === view.id);
+      const targetIndex = index + direction;
+      if (index < 0 || targetIndex < 0 || targetIndex >= savedViews.length) {
+        return Promise.resolve(false);
+      }
+      const next = [...savedViews];
+      const [moved] = next.splice(index, 1);
+      if (!moved) return Promise.resolve(false);
+      next.splice(targetIndex, 0, moved);
+      return saveViews(next, `Moved view "${view.name}"`, shown);
     },
     updateActiveView: () => {
       if (!activeView) return;
       const view = asView(activeView.id, activeView.name);
-      saveViews(
+      void saveViews(
         savedViews.map((other) => (other.id === view.id ? view : other)),
         `Updated view "${view.name}"`,
         toShown(view),

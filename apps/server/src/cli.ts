@@ -636,7 +636,7 @@ async function main(): Promise<void> {
       args,
       "space",
       new Set(["--db", "--port", "--host"]),
-      new Set(["--json"]),
+      new Set(["--archive", "--unarchive", "--json"]),
     );
     const [space, another] = parsed.positionals;
     if (!space || another) {
@@ -644,6 +644,8 @@ async function main(): Promise<void> {
     }
     const code = await runSpaceCommand({
       space,
+      archive: parsed.bools.has("--archive"),
+      unarchive: parsed.bools.has("--unarchive"),
       json: parsed.bools.has("--json"),
       ...buildCliConnArgs(parsed.flags),
     });

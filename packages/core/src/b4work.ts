@@ -6,6 +6,9 @@ import type {
   AnsweredByUserItem,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  ArchiveDoneItemsInput,
+  ArchiveDoneItemsPreview,
+  ArchiveDoneItemsResult,
   AskHumanInput,
   BackupOffsiteConfig,
   BackupRestoreResult,
@@ -96,6 +99,7 @@ import type {
   ReminderSettings,
   RemoveSampleResult,
   ReorderItemsInput,
+  ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
   RestoreTrashInput,
@@ -301,6 +305,9 @@ export class B4WorkCore {
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
+      isAutoCompletedCycle: (cycleId) => cyclesDomain.isAutoCompletedCycle(this.ctx, cycleId),
+      freezeAutoCompletedCycleIfNeeded: (cycleId, opts) =>
+        cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId, opts),
       updateItem: (id, patch, opts) => itemsDomain.updateItem(this.ctx, id, patch, opts),
     };
   }
@@ -455,6 +462,8 @@ export class B4WorkCore {
       afterSeq?: number;
       actorType?: ActorType;
       entityType?: string;
+      threadId?: string;
+      batchId?: string;
       q?: string;
     } = {},
   ): EventLogEntry[] {
@@ -623,12 +632,12 @@ export class B4WorkCore {
   // Spaces, Statuses & Typed Custom Field Definitions
   // -------------------------------------------------------------------------
 
-  listSpaces(): Space[] {
-    return spacesDomain.listSpaces(this.ctx);
+  listSpaces(options?: spacesDomain.ListSpacesOptions): Space[] {
+    return spacesDomain.listSpaces(this.ctx, options);
   }
 
-  listSpacesWithMeta(): SpaceWithMeta[] {
-    return spacesDomain.listSpacesWithMeta(this.ctx);
+  listSpacesWithMeta(options?: spacesDomain.ListSpacesOptions): SpaceWithMeta[] {
+    return spacesDomain.listSpacesWithMeta(this.ctx, options);
   }
 
   getSpace(id: string): Space | null {
@@ -657,6 +666,10 @@ export class B4WorkCore {
 
   updateSpace(id: string, patch: UpdateSpaceInput, options: MutationOptions = {}): Space {
     return spacesDomain.updateSpace(this.ctx, id, patch, options);
+  }
+
+  reorderSpaces(input: ReorderSpacesInput, options: MutationOptions = {}): Space[] {
+    return spacesDomain.reorderSpaces(this.ctx, input, options);
   }
 
   getSpaceDeleteInfo(id: string): SpaceDeleteInfo {
@@ -720,7 +733,12 @@ export class B4WorkCore {
     id: string,
     fallbackStatusId?: string | null,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return statusesDomain.deleteStatus(this.ctx, id, fallbackStatusId, options);
   }
 
@@ -797,7 +815,13 @@ export class B4WorkCore {
   deleteLabel(
     id: string,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string; affectedItemCount: number } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedItemCount: number;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return labelsDomain.deleteLabel(this.ctx, id, options);
   }
 
@@ -821,11 +845,27 @@ export class B4WorkCore {
     return itemsDomain.countItems(this.ctx, filter);
   }
 
-  countItemGroups(
+  countItemTotals(
+    filter: ListItemsFilter = {},
+    options: { dateKey?: string } = {},
+  ): itemsDomain.ItemStateTotals {
+    return itemsDomain.countItemTotals(this.ctx, filter, options);
+  }
+
+  countHiddenCompleted(
     filter: ListItemsFilter = {},
     options: { dateKey?: string } = {},
   ): {
-    total: number;
+    count: number;
+    byStatus: Record<string, number>;
+  } {
+    return itemsDomain.countHiddenCompleted(this.ctx, filter, options);
+  }
+
+  countItemGroups(
+    filter: ListItemsFilter = {},
+    options: { dateKey?: string } = {},
+  ): itemsDomain.ItemStateTotals & {
     groupCounts: ItemGroupCounts;
   } {
     return itemsDomain.countItemGroups(this.ctx, filter, options);
@@ -905,6 +945,21 @@ export class B4WorkCore {
     options: MutationOptions = {},
   ): BulkDeleteItemsResult {
     return itemsDomain.bulkDeleteItems(this.ctx, input, options);
+  }
+
+  previewArchiveDoneItems(input: {
+    spaceId: string;
+    statusId: string;
+    dateKey?: string;
+  }): ArchiveDoneItemsPreview {
+    return itemsDomain.previewArchiveDoneItems(this.ctx, input);
+  }
+
+  archiveDoneItems(
+    input: ArchiveDoneItemsInput,
+    options: MutationOptions = {},
+  ): ArchiveDoneItemsResult {
+    return itemsDomain.archiveDoneItems(this.ctx, input, options);
   }
 
   duplicateItem(input: DuplicateItemInput, options: MutationOptions = {}): DuplicateItemResult {
@@ -1531,7 +1586,14 @@ export class B4WorkCore {
     return cyclesDomain.listCyclesWithProgress(this.ctx, spaceId);
   }
 
-  listCycles(options: { dateKey?: string; includeCompleted?: boolean; spaceId?: string } = {}) {
+  listCycles(
+    options: {
+      dateKey?: string;
+      includeCompleted?: boolean;
+      spaceId?: string;
+      includeArchivedSpaces?: boolean;
+    } = {},
+  ) {
     return cyclesDomain.listCycles(this.ctx, options);
   }
 
@@ -1586,7 +1648,7 @@ export class B4WorkCore {
   submitProposal(
     input: CreateProposalInput,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-    options: MutationOptions = {},
+    options: proposalsDomain.SubmitProposalOptions = {},
   ): proposalsDomain.SubmitProposalResult {
     return proposalsDomain.submitProposal(this.ctx, input, executor, options);
   }
@@ -1601,6 +1663,7 @@ export class B4WorkCore {
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    lastOccurrence?: boolean;
     changesNote?: string;
     addedCount?: number;
     proposedCount?: number;

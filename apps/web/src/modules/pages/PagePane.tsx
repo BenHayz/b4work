@@ -9,6 +9,13 @@ import type {
 import { actorName } from "@b4work/contracts/agents";
 import { replaceWikiLinkWithItemMention } from "@b4work/contracts/itemMentions";
 import { extractMarkdownHeadings } from "@b4work/contracts/wikiLinks";
+import {
+  countMarkdownWords,
+  formatCount,
+  formatSelectedWordCount,
+  formatWordCount,
+  type TextLengthCount,
+} from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -20,6 +27,7 @@ import {
   Link2,
   ListTree,
   RotateCcw,
+  Search,
   Trash2,
 } from "lucide-react";
 import { type KeyboardEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -34,6 +42,7 @@ import { keepPage, lastEditQuery, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { isFindBarOpen, isModalOrDialogOpen } from "../../lib/shortcutState.ts";
 import { resolveShortcutKey } from "../../lib/shortcuts.ts";
+import { pickableSpaces } from "../../lib/spaces.ts";
 import type { DraftState } from "../../lib/textDraft.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
@@ -246,6 +255,8 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   const editorRef = useRef<PageEditorHandle | null>(null);
   const [dialog, setDialog] = useState<"versions" | "template" | "item" | null>(null);
   const [editorResetCount, setEditorResetCount] = useState(0);
+  const [selectionCount, setSelectionCount] = useState<TextLengthCount | null>(null);
+  const wordCounts = useMemo(() => countMarkdownWords(contentMd), [contentMd]);
 
   // What someone types next is the title of a new page, or its text if it has a title already
   const [start] = useState(() => {
@@ -352,6 +363,26 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     offerUndo("Went back to an earlier version", batchId);
   }
 
+  async function takeBackPart(patch: { title?: string; contentMd?: string }): Promise<string> {
+    await draft.save(); // What is there now stays a version too
+    const batchId = createClientBatchId();
+    if (patch.title !== undefined) draft.writeTitle(patch.title);
+    if (patch.contentMd !== undefined) draft.writeText(patch.contentMd);
+    await draft.save({ batchId });
+    setEditorResetCount((count) => count + 1);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.pageRevisions(page.id) });
+    return batchId;
+  }
+
+  async function undoTakeBack(batchId: string): Promise<void> {
+    await api.undoBatch(batchId);
+    const { page: restored } = await api.getPage(page.id);
+    keepPage(queryClient, restored);
+    draft.receive(restored);
+    setEditorResetCount((count) => count + 1);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.pageRevisions(page.id) });
+  }
+
   async function openVersions() {
     await draft.save().catch(() => {}); // So that the latest one is what the page shows
     setDialog("versions");
@@ -409,6 +440,11 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
               groups={[
                 {
                   entries: [
+                    {
+                      label: "Find and replace…",
+                      icon: Search,
+                      onSelect: () => editorRef.current?.openFind(),
+                    },
                     { label: "Versions", icon: History, onSelect: () => void openVersions() },
                     {
                       label: "Duplicate",
@@ -475,6 +511,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
             status={state.status}
             onClick={() => void openVersions()}
           />
+          <WordCount total={wordCounts} selected={selectionCount} />
           <Outline markdown={contentMd} onChoose={(line) => editorRef.current?.goToLine(line)} />
           {page.linkedItemId && <LinkedItem itemId={page.linkedItemId} onOpen={onOpenItem} />}
         </div>
@@ -523,6 +560,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
             heading={props.heading}
             onHeadingConsumed={props.onHeadingConsumed}
             onSave={save}
+            onSelectionChange={setSelectionCount}
             onOpenPage={openPageByTitle.mutate}
             onOpenItem={onOpenItem}
             onToggleItem={actions.toggleDone}
@@ -552,7 +590,15 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
       )}
 
       {dialog === "versions" && (
-        <PageVersions pageId={page.id} onGoBack={goBackTo} onClose={() => setDialog(null)} />
+        <PageVersions
+          pageId={page.id}
+          currentTitle={title}
+          currentContentMd={contentMd}
+          onGoBack={goBackTo}
+          onTakeBackPart={takeBackPart}
+          onUndoTakeBack={undoTakeBack}
+          onClose={() => setDialog(null)}
+        />
       )}
       {dialog === "template" && (
         <SaveTemplateDialog title={title} contentMd={contentMd} onClose={() => setDialog(null)} />
@@ -621,17 +667,24 @@ function SpaceMenu(props: {
   onChange: (spaceId: string | null) => void;
 }) {
   const { spaceId } = props.page;
-  const choices = props.spaces.filter(
+  const choices = pickableSpaces(props.spaces, spaceId).filter(
     ({ space, modules }) =>
       space.id === spaceId ||
       modules.some(({ manifest, effectiveEnabled }) => manifest.id === "pages" && effectiveEnabled),
   );
   if (choices.length === 0) return null;
+  const currentSpace = choices.find(({ space }) => space.id === spaceId)?.space;
   return (
     <Menu
       tool
       label="Space"
-      value={choices.find(({ space }) => space.id === spaceId)?.space.name ?? "No Space"}
+      value={
+        currentSpace
+          ? currentSpace.archivedAt
+            ? `${currentSpace.name} (archived)`
+            : currentSpace.name
+          : "No Space"
+      }
       groups={[
         {
           entries: [
@@ -640,8 +693,8 @@ function SpaceMenu(props: {
               checked: spaceId === null,
               onSelect: () => props.onChange(null),
             },
-            ...choices.map(({ space: { id, name, color } }) => ({
-              label: name,
+            ...choices.map(({ space: { id, name, color, archivedAt } }) => ({
+              label: archivedAt ? `${name} (archived)` : name,
               color,
               checked: spaceId === id,
               onSelect: () => props.onChange(id),
@@ -673,6 +726,24 @@ function EditedBy(props: {
     <button type="button" title="Show the versions" onClick={props.onClick} className={TOOL_BUTTON}>
       {text}
     </button>
+  );
+}
+
+/** Quietly shows how many words are on the page, or in the current text selection. */
+function WordCount(props: { total: TextLengthCount; selected: TextLengthCount | null }) {
+  const { total, selected } = props;
+  if (total.words === 0 && !selected) return null;
+  const minutes = Math.max(1, Math.ceil(total.words / 200));
+  const label = selected
+    ? formatSelectedWordCount(selected.words, total.words)
+    : formatWordCount(total.words);
+  const title = selected
+    ? `${formatWordCount(selected.words)} selected (${formatCount(selected.characters)} characters) · ${formatWordCount(total.words)} total (${minutes} min read)`
+    : `${formatWordCount(total.words)} · ${minutes} min read · ${formatCount(total.characters)} characters`;
+  return (
+    <span data-word-count title={title} className="px-1.5 py-1 text-xs tabular-nums text-ink-muted">
+      {label}
+    </span>
   );
 }
 

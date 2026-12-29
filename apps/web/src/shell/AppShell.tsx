@@ -3,6 +3,7 @@ import { type DesktopCaptureDraft, isFocusSessionPaused } from "@b4work/contract
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Menu, PanelLeftOpen, Search } from "lucide-react";
 import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { tryOpenActiveEditorFind, tryStepEditorFind } from "../editor/editorFindRegistry.ts";
 import { PanelHeader } from "../item/PanelHeader.tsx";
 import { ApiError, isNoAnswerError } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
@@ -18,6 +19,7 @@ import {
   markInputOpening,
 } from "../lib/shortcutState.ts";
 import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
+import { activeSpaces } from "../lib/spaces.ts";
 import { useDesktopMenuBar } from "../lib/useDesktopMenuBar.ts";
 import { useDocumentTitle } from "../lib/useDocumentTitle.ts";
 import { useFocusTimer } from "../lib/useFocusTimer.ts";
@@ -299,10 +301,14 @@ function Frame(props: ShellProps) {
     // The same as for the keys: nothing happens behind a dialog, or before the first steps
     if (isModalOpen() && command !== openWindow) return;
     if (command === "settings") void navigate({ to: "/settings" });
-    else if (command === "find") findBarRef.current?.open();
-    else if (command === "findNext") findBarRef.current?.step(true);
-    else if (command === "findPrevious") findBarRef.current?.step(false);
-    else commands[command]();
+    else if (command === "find") {
+      if (tryOpenActiveEditorFind()) findBarRef.current?.close();
+      else findBarRef.current?.open();
+    } else if (command === "findNext") {
+      if (!tryStepEditorFind(true)) findBarRef.current?.step(true);
+    } else if (command === "findPrevious") {
+      if (!tryStepEditorFind(false)) findBarRef.current?.step(false);
+    } else commands[command]();
   });
   useDesktopMenuBar(bootstrap);
   useDocumentTitle(pathname, bootstrap);
@@ -600,7 +606,7 @@ function Frame(props: ShellProps) {
           <LazyWelcomeDialog
             bootstrap={bootstrap}
             onDone={(next) => {
-              const firstSpace = next.spaces[0]?.space;
+              const firstSpace = activeSpaces(next.spaces)[0]?.space;
               if (isModuleOn(next, "today")) void navigate({ to: "/today" });
               else if (firstSpace) {
                 void navigate({ to: "/s/$slug", params: { slug: firstSpace.slug } });

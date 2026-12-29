@@ -44,6 +44,7 @@ import {
 } from "./itemOwnership.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
 import { formatModuleDisabledMessage, getAgentAccess } from "./modules.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
 
@@ -199,6 +200,7 @@ export function startAgentWork(
     const actor = options.actor ?? DEFAULT_ACTOR;
     if (actor.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
     } else {
       assertAgentsAllowedForItem(ctx, existing.spaceId);
     }
@@ -343,6 +345,7 @@ export function askHuman(
       const existing = getExistingItem(ctx, input.itemId);
       if (actor.type === "agent" && !options.humanApproved) {
         ctx.assertAgentsAllowedForAgent(existing.spaceId);
+        assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
       }
       assertOpen(ctx, existing);
       if (actor.type === "agent") {
@@ -396,6 +399,7 @@ export function askHuman(
     } else {
       if (actor.type === "agent" && !options.humanApproved) {
         ctx.assertAgentsAllowedForAgent(input.spaceId ?? null);
+        assertSpaceNotArchivedForAgent(ctx, input.spaceId ?? null, options);
       }
       item = createItem(
         ctx,
@@ -514,6 +518,7 @@ export function finishAgentWork(
     const actor = options.actor ?? DEFAULT_ACTOR;
     if (actor.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
     }
     const agentRef = input.agentRef?.trim() || null;
     if (actor.type === "agent") {

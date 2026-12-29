@@ -1523,7 +1523,11 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
           { spaceId: null, spaceName: null, pageCount: 1, itemCount: 1 },
           { spaceId: newFlat.space.id, spaceName: "New flat", pageCount: 1, itemCount: 1 },
         ]);
-        expect(core.getSpaceDeleteInfo(newFlat.space.id)).toEqual({ externalLinkedPages: [] });
+        expect(core.getSpaceDeleteInfo(newFlat.space.id)).toEqual({
+          externalLinkedPages: [],
+          completedItemsCount: 0,
+          focusMinutes: 0,
+        });
       } finally {
         core.close();
       }
