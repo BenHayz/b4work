@@ -48,7 +48,7 @@ const COLUMNS: ReadonlyArray<{ key: TableSortKey; label: string }> = [
  * unit "ch" is the width of a digit, and most letters are narrower.
  */
 function roomFor(texts: readonly string[], control = "3rem"): string {
-  const longest = Math.max(...texts.map((text) => text.length));
+  const longest = Math.max(0, ...texts.map((text) => text.length));
   return `calc(${Math.min(longest, 28) * 0.85}ch + ${control})`;
 }
 
