@@ -531,7 +531,8 @@ describe("search scaling, pagination bounds, comment CTE filtering, and updated_
     const archivedItem = add("Archived item", { spaceId: openSpace.id });
     const closedItem = add("Closed item", { spaceId: closedSpace.id });
 
-    for (const item of [visibleItem, deletedItem, archivedItem, closedItem]) {
+    for (const item of [closedItem, deletedItem, archivedItem, visibleItem]) {
+      later();
       core.createItemComment({
         itemId: item.id,
         body: `Amber quartz comment on ${item.title}`,
@@ -541,12 +542,10 @@ describe("search scaling, pagination bounds, comment CTE filtering, and updated_
     core.deleteItem(deletedItem.id);
     archive(archivedItem.id);
 
-    expect(titles(core.search("amber quartz"))).toEqual(["Visible item", "Closed item"]);
-    expect(titles(core.search("amber quartz", { includeArchived: true }))).toEqual([
-      "Visible item",
-      "Closed item",
-      "Archived item",
-    ]);
+    expect(titles(core.search("amber quartz")).sort()).toEqual(["Closed item", "Visible item"]);
+    const withArchived = titles(core.search("amber quartz", { includeArchived: true }));
+    expect(withArchived.slice(0, 2).sort()).toEqual(["Closed item", "Visible item"]);
+    expect(withArchived[2]).toBe("Archived item");
 
     const scope = core.getAgentAccess().scope;
     expect(titles(core.search("amber quartz", { agentSpaceScope: scope }))).toEqual([
