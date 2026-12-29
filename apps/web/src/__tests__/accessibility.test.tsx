@@ -788,4 +788,74 @@ describe("Keyboard focus management & focus-loss fixes (#14)", () => {
       });
     }
   });
+
+  it("keeps nested modal dialogs (such as PictureViewer) interactive and non-inert inside an overlay ItemPanel", async () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", {
+      value: 390,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    try {
+      const { item } = await api.createItem({
+        title: "Check floor plan",
+        type: "task",
+        description: "![Floor plan](/files/0123456789abcdef0123456789abcdef/Floor-plan.svg)",
+      });
+
+      open(`/intake?item=${item.id}`);
+      const panelDialog = await screen.findByRole("dialog", { name: "Item" });
+      expect(panelDialog.getAttribute("aria-modal")).toBe("true");
+      expect(document.querySelector("main")?.hasAttribute("inert")).toBe(true);
+      expect(panelDialog.closest("[inert]")).toBeNull();
+
+      // Clicking the picture inside the overlay item panel opens PictureViewer titled "Floor plan"
+      const pictureImg = await within(panelDialog).findByRole("img", {
+        name: "Floor plan",
+      });
+      fireEvent.click(pictureImg);
+
+      const pictureDialog = await screen.findByRole("dialog", { name: "Floor plan" });
+      expect(pictureDialog.closest("[inert]")).toBeNull();
+      expect(isModalOrDialogOpen()).toBe(true);
+      const originalLink = within(pictureDialog).getByRole<HTMLAnchorElement>("link", {
+        name: "Open the original",
+      });
+      expect(originalLink.getAttribute("href")).toBe(
+        "/files/0123456789abcdef0123456789abcdef/Floor-plan.svg",
+      );
+      expect(originalLink.getAttribute("target")).toBe("_blank");
+
+      // Closing the nested dialog keeps the overlay ItemPanel open underneath
+      fireEvent.click(within(pictureDialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Floor plan" })).toBeNull());
+      expect(screen.getByRole("dialog", { name: "Item" })).toBeTruthy();
+      expect(isModalOrDialogOpen()).toBe(false);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        value: originalInnerWidth,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

@@ -184,7 +184,7 @@ test("on a phone, files are picked and pictures open with a tap", async (t) => {
   assert.ok((await sizeOf(picture)).width < 390);
   await picture.tap();
   const link = page
-    .getByRole("dialog", { name: "Picture" })
+    .getByRole("dialog", { name: "Floor plan" })
     .getByRole("link", { name: "Open the original" });
   const [tab] = await Promise.all([context.waitForEvent("page"), link.tap()]);
   // By itself, it could do what the app can do, so nothing in it runs
