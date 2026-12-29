@@ -239,6 +239,7 @@ interface SearchHit {
   space?: string;
   done?: boolean;
   archived?: boolean;
+  spaceArchived?: boolean;
   text?: string;
 }
 
@@ -281,6 +282,7 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
           space: spaceName ? cleanLine(spaceName) : undefined,
           done: result.completed || undefined,
           archived: result.archived || undefined,
+          spaceArchived: result.spaceArchived || undefined,
           text: result.snippet ? cleanText(result.snippet) : undefined,
         };
         return { hit, exactId: isId(result.id, query) };
@@ -351,7 +353,7 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
           .map((entry, index) => ({
             ...entry,
             index,
-            archived: entry.hit.archived ? 1 : 0,
+            archived: entry.hit.archived || entry.hit.spaceArchived ? 1 : 0,
             rank: entry.exactId ? -1 : fitOf(entry.hit.title, query),
           }))
           .sort(

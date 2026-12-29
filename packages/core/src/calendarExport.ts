@@ -244,7 +244,11 @@ export function exportCalendarIcs(
   } else {
     allowedSpaceIds = new Set(
       spacesWithMeta
-        .filter((s) => s.modules.some((m) => m.manifest.id === "calendar" && m.effectiveEnabled))
+        .filter(
+          (s) =>
+            s.space.archivedAt === null &&
+            s.modules.some((m) => m.manifest.id === "calendar" && m.effectiveEnabled),
+        )
         .map((s) => s.space.id),
     );
     includePersonal = calendarGlobalMode === "enabled";

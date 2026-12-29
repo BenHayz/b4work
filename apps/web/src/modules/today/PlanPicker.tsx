@@ -6,6 +6,7 @@ import type { ListItemsParams } from "../../lib/api.ts";
 import { dayInWords } from "../../lib/date.ts";
 import { type DayEffort, formatEffortToDo } from "../../lib/dayEffort.ts";
 import { isModuleOn } from "../../lib/modules.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import { TIMES_OF_DAY, type TimeOfDay, timeInWords, toDaySlot } from "../../lib/timeOfDay.ts";
 import type { ItemActions } from "../../lib/useItemActions.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
@@ -46,7 +47,7 @@ function listSources(bootstrap: BootstrapPayload): SourceGroup[] {
     {
       heading: "Spaces",
       sources: [
-        ...bootstrap.spaces.map(({ space: { id, name } }) => ({
+        ...activeSpaces(bootstrap.spaces).map(({ space: { id, name } }) => ({
           id,
           label: name,
           params: { spaceId: id },

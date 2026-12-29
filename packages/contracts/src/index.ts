@@ -588,8 +588,10 @@ export const SpaceSchema = z.object({
   color: z.string(),
   template: SpaceTemplateSchema,
   repoPath: z.string().nullable(),
+  position: z.number().int().min(0),
   settings: z.record(z.string(), z.unknown()),
   version: z.number().int(),
+  archivedAt: z.string().nullable(),
   deletedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -794,10 +796,17 @@ export const UpdateSpaceInputSchema = z.object({
   icon: z.string().max(32).optional(),
   color: z.string().max(32).optional(),
   repoPath: z.string().trim().min(1).nullable().optional(),
+  archivedAt: IsoTimestampSchema.nullable().optional(),
   settings: SpaceSettingsPatchSchema.optional(),
   expectedVersion: z.number().int().positive().optional(),
 });
 export type UpdateSpaceInput = z.infer<typeof UpdateSpaceInputSchema>;
+
+export const ReorderSpacesInputSchema = z.object({
+  spaceIds: z.array(z.string().min(1)).min(1).max(500),
+  movedSpaceId: z.string().min(1).optional(),
+});
+export type ReorderSpacesInput = z.infer<typeof ReorderSpacesInputSchema>;
 
 // ---------------------------------------------------------------------------
 // Typed External Reference Links on Items (`item.meta.links`, Wave 21B)
@@ -2661,6 +2670,7 @@ export const SearchResultSchema = z.object({
   matchSource: z.enum(["item", "comment"]).optional(),
   completed: z.boolean().optional(),
   archived: z.boolean().optional(),
+  spaceArchived: z.boolean().optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   scheduledFor: DateKeySchema.nullable().optional(),
@@ -3058,7 +3068,9 @@ export type MetricsDay = z.infer<typeof MetricsDaySchema>;
 
 export const MetricsSpaceSchema = MetricsTotalsSchema.extend({
   /** Null for everything that is in no Space. */
-  space: SpaceSchema.pick({ id: true, name: true, slug: true, color: true }).nullable(),
+  space: SpaceSchema.pick({ id: true, name: true, slug: true, color: true })
+    .extend({ archivedAt: z.string().nullable().optional() })
+    .nullable(),
 });
 export type MetricsSpace = z.infer<typeof MetricsSpaceSchema>;
 
@@ -3825,6 +3837,8 @@ export type SpaceExternalLinkedPagesGroup = z.infer<typeof SpaceExternalLinkedPa
 
 export const SpaceDeleteInfoSchema = z.object({
   externalLinkedPages: z.array(SpaceExternalLinkedPagesGroupSchema),
+  completedItemsCount: CountSchema.optional(),
+  focusMinutes: CountSchema.optional(),
 });
 export type SpaceDeleteInfo = z.infer<typeof SpaceDeleteInfoSchema>;
 

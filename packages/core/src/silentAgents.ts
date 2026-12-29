@@ -71,7 +71,7 @@ export function returnSilentAgentItems(core: B4WorkCore): Item[] {
          LEFT JOIN statuses st ON st.id = i.status_id
          WHERE i.deleted_at IS NULL
            AND i.archived_at IS NULL
-           AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND (i.space_id IS NULL OR (s.deleted_at IS NULL AND s.archived_at IS NULL))
            AND ${IS_OPEN_SQL}
            AND i.waiting_on = 'agent'
            AND json_type(i.meta_json, '$.agentStartedAt') = 'text'`,

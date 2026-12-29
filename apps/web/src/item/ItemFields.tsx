@@ -2,6 +2,7 @@ import type { ItemPriority } from "@b4work/contracts";
 import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { isModuleOn } from "../lib/modules.ts";
 import { PRIORITIES } from "../lib/priority.ts";
+import { pickableSpaces } from "../lib/spaces.ts";
 import { FieldValue } from "../modules/custom-fields/FieldValue.tsx";
 import { ActionPicker } from "../ui/ActionPicker.tsx";
 import { QuietSelect } from "../ui/QuietSelect.tsx";
@@ -54,9 +55,9 @@ export function ItemFields(
               value={item.spaceId ?? ""}
               options={[
                 { value: "", label: "No Space" },
-                ...bootstrap.spaces.map(({ space }) => ({
+                ...pickableSpaces(bootstrap.spaces, item.spaceId).map(({ space }) => ({
                   value: space.id,
-                  label: space.name,
+                  label: space.archivedAt ? `${space.name} (archived)` : space.name,
                   color: space.color,
                 })),
               ]}

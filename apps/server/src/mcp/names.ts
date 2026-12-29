@@ -92,7 +92,10 @@ export class Names {
       api.get<{ spaces: SpaceWithMeta[]; partial?: boolean }>("/api/spaces"),
       api.get<{ labels: Label[] }>("/api/labels"),
       api
-        .get<{ cycles: BootstrapActiveCycle[] }>("/api/cycles", { includeCompleted: true })
+        .get<{ cycles: BootstrapActiveCycle[] }>("/api/cycles", {
+          includeCompleted: true,
+          includeArchivedSpaces: true,
+        })
         .catch(orIfOff({ cycles: [] }, "cycles")),
     ]);
     return new Names(spaces, labels, cycles, api, Boolean(partial));

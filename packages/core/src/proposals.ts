@@ -2882,6 +2882,14 @@ function computeSingleProposalDiff(
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
     for (const [k, v] of Object.entries(payload)) {
       if (v === undefined || k === "id" || k === "expectedVersion" || k === "patch") continue;
+      if (k === "archivedAt") {
+        const before = existing?.archivedAt ? "Archived" : "Active";
+        const after = v ? "Archived" : "Active";
+        if (before !== after) {
+          fields.push({ field: "archivedAt", label: "State", before, after });
+        }
+        continue;
+      }
       if (k === "settings" && v && typeof v === "object" && !Array.isArray(v)) {
         const rec = v as Record<string, unknown>;
         if (Object.hasOwn(rec, "agentInstructions")) {

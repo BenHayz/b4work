@@ -76,6 +76,7 @@ import { applySmartViewPatchReverse, getSmartView } from "./smartViews.ts";
 import {
   applyFieldDefFieldMap,
   applySpaceFieldMap,
+  applySpacesOrderPatchReverse,
   changedSettings,
   freeFieldKey,
   getFieldDefinitionRaw,
@@ -1028,6 +1029,9 @@ function undoEventRow(
       case "today":
         applyTodayPatchReverse(ctx, row.entity_id, patchBefore, patchAfter);
         break;
+      case "spaces":
+        applySpacesOrderPatchReverse(ctx, patchBefore, patchAfter);
+        break;
       case "pin":
         applyPinPatchReverse(ctx, row.entity_id, patchBefore, patchAfter);
         break;
@@ -1521,6 +1525,9 @@ function resolveNonUndoableMeta(row: { action: string; entity_id: string }): Non
   if (known) return known;
   if (row.action === "today.reordered") {
     return { label: "Today order", linkPath: "/today", linkLabel: "Open Today" };
+  }
+  if (row.action === "spaces.reordered") {
+    return { label: "Space order", linkPath: "/today", linkLabel: "Open Today" };
   }
   return { label: "Change", linkPath: "/activity", linkLabel: "Open History" };
 }
@@ -2397,6 +2404,18 @@ export function resolveEntitySpaceIds(
       ];
       return patchSpaces.length > 0 ? Array.from(new Set(patchSpaces)) : [null];
     }
+    case "spaces": {
+      const ids = new Set<string>();
+      for (const patch of [patches?.patchBefore, patches?.patchAfter]) {
+        const positions = patch?.positions;
+        if (positions && typeof positions === "object" && !Array.isArray(positions)) {
+          for (const key of Object.keys(positions as Record<string, unknown>)) {
+            ids.add(key);
+          }
+        }
+      }
+      return ids.size > 0 ? Array.from(ids) : [null];
+    }
     default:
       return GLOBAL_ONLY_ENTITY_TYPES.has(entityType) ? [null] : [];
   }
@@ -2975,6 +2994,46 @@ function planBatchEvent(
             entityType: "today",
             title: "Today",
             reason: "You have changed the order of Today since, so it stays as it is",
+          },
+        };
+      }
+      if (!anyRevert) return { kind: "already_reverted" };
+    }
+    return { kind: "revert_full" };
+  }
+
+  // 5b. Space reorder
+  if (row.action === "spaces.reordered" && patchBefore && patchAfter) {
+    const beforePos =
+      patchBefore.positions && typeof patchBefore.positions === "object"
+        ? (patchBefore.positions as Record<string, unknown>)
+        : null;
+    const afterPos =
+      patchAfter.positions && typeof patchAfter.positions === "object"
+        ? (patchAfter.positions as Record<string, unknown>)
+        : null;
+    if (beforePos && afterPos) {
+      let anyRevert = false;
+      let anyConflict = false;
+      for (const [id, expectedAfter] of Object.entries(afterPos)) {
+        const current = getSpaceRaw(ctx, id);
+        if (!current || current.deletedAt !== null) {
+          anyConflict = true;
+          break;
+        }
+        const expAfter = typeof expectedAfter === "number" ? expectedAfter : null;
+        const expBefore = typeof beforePos[id] === "number" ? (beforePos[id] as number) : null;
+        if (expAfter !== null && current.position === expAfter) anyRevert = true;
+        else if (expBefore === null || current.position !== expBefore) anyConflict = true;
+      }
+      if (anyConflict) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "spaces",
+            title: "Spaces",
+            reason: "You have changed the order of Spaces since, so it stays as it is",
           },
         };
       }
