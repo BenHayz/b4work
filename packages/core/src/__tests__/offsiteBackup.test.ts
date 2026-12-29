@@ -30,11 +30,17 @@ import {
   syncBackupsToOffsiteDir,
   validateComputerName,
 } from "../backup.ts";
-import { createBackupKeyRecord } from "../backupCrypto.ts";
+import { createBackupKeyRecord, toWorkerEncryptionMaterial } from "../backupCrypto.ts";
 import { B4WorkError } from "../errors.ts";
 import { addFile } from "../files.ts";
 import { resolveSafeBackupCopyDir } from "../mirrorPaths.ts";
-import { isOffsiteFolderHanging, setOffsiteWorkerTestHooks } from "../offsiteWorkerClient.ts";
+import {
+  isOffsiteFolderHanging,
+  runOffsiteApplyEncryptionInWorker,
+  runOffsiteBrowseInWorker,
+  runOffsiteStageBackupInWorker,
+  setOffsiteWorkerTestHooks,
+} from "../offsiteWorkerClient.ts";
 
 async function waitForFolderToClear(dir: string, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -957,6 +963,130 @@ describe("Off-site backup folder safety and failure visibility", () => {
       }
     } finally {
       core.close();
+    }
+  });
+
+  it("keeps healthy apply_encryption and slow-booting sync out of false stall state, blocks probes on stalled sync, and kills hung stage_backup workers", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data");
+    const copiesDir = join(root, "copies");
+    const stageDir = join(root, "stage");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(copiesDir, { recursive: true });
+    mkdirSync(stageDir, { recursive: true });
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    try {
+      const snap = createSqliteBackup(core);
+      core.setBackupOffsiteConfig({ dir: copiesDir, autoCopy: true, computerName: "DeskMac" });
+      await syncBackupsToOffsiteDir(core);
+
+      // 1. Healthy multi-step apply_encryption past overlapStallMs must NOT trigger isOffsiteFolderHanging
+      //    or cause getBackupOffsiteStatusAsync to falsely claim the folder isn't answering!
+      const keyRecord = await createBackupKeyRecord("healthy-apply-password-123");
+      const material = toWorkerEncryptionMaterial(keyRecord, "1.8.0");
+      setOffsiteWorkerTestHooks({
+        overlapStallMs: 60,
+        directives: { applyEncryptionDelayMs: 320 },
+      });
+
+      const applyPromise = runOffsiteApplyEncryptionInWorker({
+        dir: copiesDir,
+        mode: "encrypt",
+        encryption: material,
+        dbPath: core.dbPath,
+      });
+
+      // Wait past overlapStallMs while apply_encryption is actively running
+      await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+      expect(isOffsiteFolderHanging(copiesDir)).toBe(false);
+
+      // Status probe with timeout shorter than remaining encryption time still sees folder as accessible!
+      const statusDuringApply = await getBackupOffsiteStatusAsync(core, { timeoutMs: 80 });
+      expect(statusDuringApply.destinationAccessible).toBe(true);
+      expect(statusDuringApply.statusError).toBeUndefined();
+
+      const applyRes = await applyPromise;
+      expect(applyRes.encryptedBackups).toBe(1);
+      expect(applyRes.failed).toEqual([]);
+      await waitForFolderToClear(copiesDir);
+
+      // 2. Slow worker boot (readyAtMs === null for > overlapStallMs): runOffsiteStatusInWorker must
+      //    defer the overlap stall timer until worker boot finishes instead of falsely failing!
+      setOffsiteWorkerTestHooks({
+        bootDelayMs: 220,
+        overlapStallMs: 60,
+      });
+      const slowBootSync = startOffsiteBackupSync(core);
+      // Immediately query status while sync worker is still booting (`readyAtMs === null`)
+      const statusDuringBoot = await getBackupOffsiteStatusAsync(core, { timeoutMs: 2_000 });
+      expect(statusDuringBoot.destinationAccessible).toBe(true);
+      expect(statusDuringBoot.statusError).toBeUndefined();
+      await slowBootSync.completionPromise;
+      await waitForFolderToClear(copiesDir);
+
+      // 3. Stalled activeSync before accessibleConfirmed blocks overlapping probes (browse & stage_backup)
+      //    without spawning additional workers onto the hung folder!
+      let spawnsDuringHungSync = 0;
+      setOffsiteWorkerTestHooks({
+        overlapStallMs: 50,
+        directives: { hangAccess: true },
+        onSpawn: () => {
+          spawnsDuringHungSync += 1;
+        },
+      });
+      const hungSync = startOffsiteBackupSync(core, { timeoutMs: 3_000 });
+      const stallDeadline = Date.now() + 2_000;
+      while (!isOffsiteFolderHanging(copiesDir) && Date.now() < stallDeadline) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 15));
+      }
+      expect(isOffsiteFolderHanging(copiesDir)).toBe(true);
+      expect(spawnsDuringHungSync).toBe(1);
+
+      await expect(runOffsiteBrowseInWorker({ rawDir: copiesDir })).rejects.toThrow(
+        /isn't answering/i,
+      );
+      await expect(
+        runOffsiteStageBackupInWorker({
+          rawDir: copiesDir,
+          filename: `${snap.filename}.enc`,
+          computerName: "DeskMac",
+          stageDir,
+          dbPath: core.dbPath,
+        }),
+      ).rejects.toThrow(/isn't answering/i);
+      expect(spawnsDuringHungSync).toBe(1);
+
+      // Cancel hung sync cleanly via a separate timeout/close
+      core.close();
+      await hungSync.completionPromise.catch(() => {});
+      await waitForFolderToClear(copiesDir);
+
+      // 4. Direct hung stage_backup worker times out cleanly and is SIGKILLed!
+      let killedStagePid: number | undefined;
+      setOffsiteWorkerTestHooks({
+        directives: { hangAccess: true },
+        onKill: ({ op, pid }) => {
+          if (op === "stage_backup") killedStagePid = pid;
+        },
+      });
+      await expect(
+        runOffsiteStageBackupInWorker({
+          rawDir: copiesDir,
+          filename: `${snap.filename}.enc`,
+          computerName: "DeskMac",
+          stageDir,
+          timeoutMs: 200,
+        }),
+      ).rejects.toThrow(/didn't respond in time/i);
+      expect(killedStagePid).toBeDefined();
+      await waitForFolderToClear(copiesDir);
+    } finally {
+      try {
+        core.close();
+      } catch {
+        // Already closed above
+      }
     }
   });
 });

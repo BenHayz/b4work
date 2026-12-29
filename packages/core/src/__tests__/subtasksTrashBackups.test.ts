@@ -1611,5 +1611,97 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         core.close();
       }
     });
+
+    it("restores co-deleted subtasks when a parent+subtask batch was trashed via Undo, and ignores undone older item.deleted batches", () => {
+      const core = new B4WorkCore(":memory:");
+      try {
+        const { space } = core.createSpace({ name: "Workshop", template: "project" });
+        const source = core.createItem({
+          spaceId: space.id,
+          title: "Build shelves",
+          repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+          scheduledFor: "2026-12-26",
+        });
+        const sourceSub = core.createItem({
+          spaceId: space.id,
+          parentId: source.id,
+          title: "Cut pine boards",
+        });
+
+        // 1. Duplicate creates parent + subtask in one batch -> Undo trashes both via `event.undone`
+        const dup = core.duplicateItem({ id: source.id, includeSubtasks: true });
+        expect(dup.subtasks).toHaveLength(1);
+        const dupSub = dup.subtasks[0];
+        if (!dupSub) throw new Error("Expected duplicated subtask");
+        const dupBatchId = core
+          .listEvents({ limit: 10 })
+          .find((e) => e.entityId === dup.item.id && e.action === "item.created")?.batchId;
+        expect(dupBatchId).toBeTruthy();
+
+        core.undoBatch(dupBatchId ?? "");
+        expect(core.getItem(dup.item.id)).toBeNull();
+        expect(core.getItem(dupSub.id)).toBeNull();
+
+        // Trash restore of the duplicated parent must bring back its co-deleted subtask too!
+        const restoredDup = core.restoreFromTrash({ entityType: "item", id: dup.item.id });
+        expect(restoredDup.restoredSubtaskCount).toBe(1);
+        expect(core.getItem(dup.item.id)?.title).toBe(dup.item.title);
+        expect(core.getItem(dupSub.id)?.parentId).toBe(dup.item.id);
+        expect(core.listTrash({ entityType: "item" })).toEqual([]);
+
+        // 2. Repeating completion spawns next parent + subtask in one batch -> Undo trashes both via `event.undone`
+        const completeBatchId = "repeat-spawn-batch-1";
+        core.updateItem(source.id, { completedAt: core.nowIso() }, { batchId: completeBatchId });
+        const spawnedParent = core
+          .listItems({ spaceId: space.id })
+          .find(
+            (i) =>
+              i.id !== source.id &&
+              i.id !== dup.item.id &&
+              i.parentId === null &&
+              i.title === "Build shelves",
+          );
+        expect(spawnedParent).toBeDefined();
+        const spawnedSub = core
+          .listItems({ spaceId: space.id })
+          .find((i) => i.parentId === spawnedParent?.id);
+        expect(spawnedSub).toBeDefined();
+
+        core.undoBatch(completeBatchId);
+        expect(core.getItem(spawnedParent?.id ?? "")).toBeNull();
+        expect(core.getItem(spawnedSub?.id ?? "")).toBeNull();
+
+        // Complete source again? No: restore spawned parent directly from Trash after detaching recurrence conflict
+        core.updateItem(source.id, { repeatRule: null });
+        const restoredSpawn = core.restoreFromTrash({
+          entityType: "item",
+          id: spawnedParent?.id ?? "",
+        });
+        expect(restoredSpawn.restoredSubtaskCount).toBe(1);
+        expect(core.getItem(spawnedSub?.id ?? "")?.parentId).toBe(spawnedParent?.id);
+
+        // 3. Undone older `item.deleted` batch must NOT falsely link separately-deleted subtasks!
+        const oldDelBatch = "old-delete-batch-1";
+        core.deleteItem(source.id, { batchId: oldDelBatch });
+        expect(core.getItem(source.id)).toBeNull();
+        expect(core.getItem(sourceSub.id)).toBeNull();
+        // Undo the combined delete so `oldDelBatch` is now undone
+        core.undoBatch(oldDelBatch);
+        expect(core.getItem(source.id)).not.toBeNull();
+        expect(core.getItem(sourceSub.id)).not.toBeNull();
+
+        // Now delete subtask and parent SEPARATELY (distinct single deletions, no shared batch)
+        core.deleteItem(sourceSub.id);
+        core.deleteItem(source.id);
+
+        // Restoring parent must NOT pull back the separately-deleted subtask by matching the undone oldDelBatch!
+        const restoredAlone = core.restoreFromTrash({ entityType: "item", id: source.id });
+        expect(restoredAlone.restoredSubtaskCount).toBeUndefined();
+        expect(core.getItem(source.id)).not.toBeNull();
+        expect(core.getItem(sourceSub.id)).toBeNull();
+      } finally {
+        core.close();
+      }
+    });
   });
 });

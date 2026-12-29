@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
@@ -1750,6 +1750,40 @@ interface CommitFrame {
   abortCause?: unknown;
 }
 
+export interface ScrubSqliteStorageOptions {
+  /**
+   * Run `VACUUM;` asynchronously on a single-flight deferred timer instead of blocking
+   * the caller's call stack. `PRAGMA wal_checkpoint(TRUNCATE)` still runs synchronously
+   * first (flushing `secure_delete`-zeroed pages and truncating the WAL immediately).
+   * When omitted, runs `VACUUM;` inline for databases up to `inlineVacuumMaxBytes` (16 MiB)
+   * and defers `VACUUM;` automatically for larger databases so HTTP requests never stall.
+   */
+  deferVacuum?: boolean;
+  /** Database size threshold (in bytes) above which `VACUUM;` is deferred automatically. Defaults to 16 MiB. */
+  inlineVacuumMaxBytes?: number;
+  /**
+   * Short `PRAGMA busy_timeout` cap (in ms) used during best-effort scrub statements so
+   * a concurrent reader never stalls the event loop for the connection's full 5s timeout.
+   */
+  busyTimeoutMs?: number;
+  /** Retry delays (in ms) when `VACUUM` fails or `wal_checkpoint(TRUNCATE)` returns `busy = 1`. */
+  retryDelaysMs?: readonly number[];
+  /** Delay (in ms) before running deferred `VACUUM`. Defaults to `25`. */
+  deferDelayMs?: number;
+}
+
+export interface ScrubSqliteStorageResult {
+  vacuumed: boolean;
+  checkpointed: boolean;
+  busy: boolean;
+  retryScheduled: boolean;
+}
+
+const DEFAULT_INLINE_VACUUM_MAX_BYTES = 16 * 1024 * 1024;
+const DEFAULT_SCRUB_BUSY_TIMEOUT_MS = 50;
+const DEFAULT_SCRUB_DEFER_DELAY_MS = 25;
+const DEFAULT_SCRUB_RETRY_DELAYS_MS = [150, 500, 1500, 5000, 15_000] as const;
+
 export class SqliteConnection {
   readonly db: DatabaseSync;
   readonly dbPath: string;
@@ -1761,6 +1795,13 @@ export class SqliteConnection {
   private readonly commitFrames: CommitFrame[] = [];
   private readonly rawExec: DatabaseSync["exec"];
   private readonly rawPrepare: DatabaseSync["prepare"];
+  private closed = false;
+  private scrubTimer: ReturnType<typeof setTimeout> | null = null;
+  private scrubPendingVacuum = false;
+  private scrubPendingCheckpoint = false;
+  private scrubAttempt = 0;
+  private scrubRetryDelaysMs: readonly number[] = DEFAULT_SCRUB_RETRY_DELAYS_MS;
+  private scrubBusyTimeoutMs = DEFAULT_SCRUB_BUSY_TIMEOUT_MS;
 
   constructor(dbPath: string, options: SqliteConnectionOptions = {}) {
     this.dbPath = dbPath;
@@ -2169,7 +2210,191 @@ export class SqliteConnection {
     return result;
   }
 
+  hasPendingScrub(): boolean {
+    return this.scrubTimer !== null || this.scrubPendingVacuum || this.scrubPendingCheckpoint;
+  }
+
+  private cancelScheduledScrub(): void {
+    if (this.scrubTimer !== null) {
+      clearTimeout(this.scrubTimer);
+      this.scrubTimer = null;
+    }
+    this.scrubPendingVacuum = false;
+    this.scrubPendingCheckpoint = false;
+    this.scrubAttempt = 0;
+  }
+
+  private runVacuumAttempt(busyTimeoutMs: number): boolean {
+    try {
+      withTemporaryBusyTimeout(this.db, busyTimeoutMs, () => {
+        this.db.exec("VACUUM;");
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private runWalCheckpointAttempt(busyTimeoutMs: number): { ok: boolean; busy: boolean } {
+    try {
+      return withTemporaryBusyTimeout(this.db, busyTimeoutMs, () => {
+        const row = this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE);").get() as
+          | { busy?: number; log?: number; checkpointed?: number }
+          | undefined;
+        if (!row || typeof row.busy !== "number") {
+          return { ok: false, busy: true };
+        }
+        return { ok: row.busy === 0, busy: row.busy !== 0 };
+      });
+    } catch {
+      return { ok: false, busy: true };
+    }
+  }
+
+  private armScrubTimer(delayMs: number): boolean {
+    if (this.closed) return false;
+    if (this.scrubTimer !== null) {
+      clearTimeout(this.scrubTimer);
+      this.scrubTimer = null;
+    }
+    const clampedDelay = Math.max(0, Math.floor(delayMs));
+    this.scrubTimer = setTimeout(() => {
+      this.runDeferredScrub();
+    }, clampedDelay);
+    this.scrubTimer.unref();
+    return true;
+  }
+
+  private runDeferredScrub(): void {
+    this.scrubTimer = null;
+    if (this.closed) {
+      this.cancelScheduledScrub();
+      return;
+    }
+    if (this.isInSqliteTransaction()) {
+      this.scheduleNextRetry();
+      return;
+    }
+
+    if (this.scrubPendingVacuum) {
+      const vacuumed = this.runVacuumAttempt(this.scrubBusyTimeoutMs);
+      if (vacuumed) {
+        this.scrubPendingVacuum = false;
+        // VACUUM writes fresh pages through WAL in WAL mode; always follow it with a truncate checkpoint.
+        this.scrubPendingCheckpoint = true;
+      }
+    }
+
+    if (this.scrubPendingCheckpoint) {
+      const ck = this.runWalCheckpointAttempt(this.scrubBusyTimeoutMs);
+      if (ck.ok) {
+        this.scrubPendingCheckpoint = false;
+      }
+    }
+
+    if (this.scrubPendingVacuum || this.scrubPendingCheckpoint) {
+      this.scheduleNextRetry();
+      return;
+    }
+    this.scrubAttempt = 0;
+  }
+
+  private scheduleNextRetry(): boolean {
+    if (this.closed) return false;
+    const delay = this.scrubRetryDelaysMs[this.scrubAttempt];
+    if (delay === undefined) {
+      this.scrubPendingVacuum = false;
+      this.scrubPendingCheckpoint = false;
+      this.scrubAttempt = 0;
+      return false;
+    }
+    this.scrubAttempt += 1;
+    return this.armScrubTimer(delay);
+  }
+
+  /**
+   * Best-effort freelist & WAL compaction after a permanent purge or history redaction so deleted
+   * bytes do not linger in SQLite free pages or the write-ahead log while preserving WAL mode.
+   * Runs `VACUUM` and `PRAGMA wal_checkpoint(TRUNCATE)` in separate `try` blocks, inspects `{ busy }`
+   * from `wal_checkpoint(TRUNCATE)`, and schedules a single-flight `unref()`'d deferred scrub/retry
+   * (cleared automatically on `close()`) so HTTP callers never stall on `VACUUM` and blocked WAL
+   * checkpoints are retried once readers release their snapshots.
+   */
+  scrubStorage(options: ScrubSqliteStorageOptions = {}): ScrubSqliteStorageResult {
+    if (this.closed) {
+      return { vacuumed: false, checkpointed: false, busy: false, retryScheduled: false };
+    }
+    if (this.dbPath === ":memory:") {
+      let vacuumed = false;
+      try {
+        this.db.exec("VACUUM;");
+        vacuumed = true;
+      } catch {
+        vacuumed = false;
+      }
+      return { vacuumed, checkpointed: true, busy: false, retryScheduled: false };
+    }
+
+    const inlineVacuumMaxBytes = options.inlineVacuumMaxBytes ?? DEFAULT_INLINE_VACUUM_MAX_BYTES;
+    let shouldDeferVacuum = options.deferVacuum;
+    if (shouldDeferVacuum === undefined) {
+      try {
+        shouldDeferVacuum = statSync(this.dbPath).size > inlineVacuumMaxBytes;
+      } catch {
+        shouldDeferVacuum = false;
+      }
+    }
+    const deferVacuum = shouldDeferVacuum;
+    const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_SCRUB_BUSY_TIMEOUT_MS;
+    const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_SCRUB_RETRY_DELAYS_MS;
+    const deferDelayMs = options.deferDelayMs ?? DEFAULT_SCRUB_DEFER_DELAY_MS;
+    this.scrubBusyTimeoutMs = busyTimeoutMs;
+    this.scrubRetryDelaysMs = retryDelaysMs;
+
+    if (this.isInSqliteTransaction()) {
+      this.scrubPendingVacuum = true;
+      this.scrubPendingCheckpoint = true;
+      this.scrubAttempt = 0;
+      const retryScheduled = this.armScrubTimer(retryDelaysMs[0] ?? deferDelayMs);
+      return { vacuumed: false, checkpointed: false, busy: true, retryScheduled };
+    }
+
+    if (deferVacuum) {
+      // Truncate the WAL synchronously now (flushing secure_delete-zeroed pages in ~1ms) and
+      // run full VACUUM + trailing WAL truncation asynchronously on a single-flight timer.
+      const ck = this.runWalCheckpointAttempt(busyTimeoutMs);
+      this.scrubPendingVacuum = true;
+      this.scrubPendingCheckpoint = true;
+      this.scrubAttempt = 0;
+      const initialDelay = ck.ok ? deferDelayMs : (retryDelaysMs[0] ?? deferDelayMs);
+      const retryScheduled = this.armScrubTimer(initialDelay);
+      return {
+        vacuumed: false,
+        checkpointed: ck.ok,
+        busy: ck.busy,
+        retryScheduled,
+      };
+    }
+
+    // Synchronous mode: run VACUUM and WAL truncation in separate try blocks so a VACUUM error
+    // (such as SQLITE_FULL or SQLITE_BUSY) never skips WAL truncation.
+    const vacuumed = this.runVacuumAttempt(busyTimeoutMs);
+    const ck = this.runWalCheckpointAttempt(busyTimeoutMs);
+    if (!vacuumed || !ck.ok) {
+      this.scrubPendingVacuum = this.scrubPendingVacuum || !vacuumed;
+      this.scrubPendingCheckpoint = this.scrubPendingCheckpoint || !ck.ok;
+      this.scrubAttempt = 0;
+      const retryScheduled = this.scheduleNextRetry();
+      return { vacuumed, checkpointed: ck.ok, busy: ck.busy, retryScheduled };
+    }
+
+    this.cancelScheduledScrub();
+    return { vacuumed: true, checkpointed: true, busy: false, retryScheduled: false };
+  }
+
   close(): void {
+    this.closed = true;
+    this.cancelScheduledScrub();
     this.db.close();
   }
 }
@@ -2182,17 +2407,75 @@ function safeInvoke(fn: () => void): void {
   }
 }
 
+function withTemporaryBusyTimeout<T>(db: DatabaseSync, tempMs: number, fn: () => T): T {
+  const clamped = Math.max(0, Math.floor(tempMs));
+  let prevTimeout: number | null = null;
+  try {
+    const row = db.prepare("PRAGMA busy_timeout;").get() as { timeout?: number } | undefined;
+    if (typeof row?.timeout === "number" && Number.isFinite(row.timeout) && row.timeout >= 0) {
+      prevTimeout = Math.floor(row.timeout);
+    }
+  } catch {
+    // Ignore if reading pragma fails
+  }
+  const changed = prevTimeout === null || prevTimeout !== clamped;
+  if (changed) {
+    db.exec(`PRAGMA busy_timeout = ${clamped};`);
+  }
+  try {
+    return fn();
+  } finally {
+    if (changed && prevTimeout !== null) {
+      try {
+        db.exec(`PRAGMA busy_timeout = ${prevTimeout};`);
+      } catch {
+        // Best-effort restore
+      }
+    }
+  }
+}
+
+/**
+ * Runs `fn` with SQLite `PRAGMA secure_delete = ON` so deleted/overwritten B-tree cells and freed
+ * pages are zero-filled immediately, then restores the previous `secure_delete` mode in `finally`
+ * so the zero-fill overhead never leaks for the remainder of the daemon process lifetime.
+ */
+export function withSecureDelete<T>(conn: SqliteConnection, fn: () => T): T {
+  let prevValue: number | null = null;
+  try {
+    const row = conn.db.prepare("PRAGMA secure_delete;").get() as
+      | { secure_delete?: number }
+      | undefined;
+    if (typeof row?.secure_delete === "number") {
+      prevValue = row.secure_delete;
+    }
+  } catch {
+    // Ignore if pragma read fails
+  }
+  const prevPragma = prevValue === 2 ? "FAST" : prevValue === 1 ? "ON" : "OFF";
+  if (prevValue !== 1) {
+    conn.db.exec("PRAGMA secure_delete = ON;");
+  }
+  try {
+    return fn();
+  } finally {
+    if (prevValue !== 1) {
+      try {
+        conn.db.exec(`PRAGMA secure_delete = ${prevPragma};`);
+      } catch {
+        // Best-effort restore (connection may already be closed or aborted)
+      }
+    }
+  }
+}
+
 /**
  * Best-effort freelist & WAL compaction after a permanent purge or history redaction so deleted
  * bytes do not linger in SQLite free pages or the write-ahead log while preserving WAL mode.
  */
-export function scrubSqliteStorage(db: DatabaseSync, dbPath: string): void {
-  try {
-    db.exec("VACUUM;");
-    if (dbPath !== ":memory:") {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    }
-  } catch {
-    // Best-effort compaction; never fail after the purge or redaction has already committed.
-  }
+export function scrubSqliteStorage(
+  conn: SqliteConnection,
+  options?: ScrubSqliteStorageOptions,
+): ScrubSqliteStorageResult {
+  return conn.scrubStorage(options);
 }
