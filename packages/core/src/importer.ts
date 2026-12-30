@@ -7303,7 +7303,7 @@ export function commitWorkspaceImport(
           id: res.assignedId,
           spaceId,
           parentId,
-          projectId: validProjectId,
+          ...(validProjectId ? { projectId: validProjectId } : {}),
           cycleId: validCycleId,
           type: effectiveItemType,
           title: it.title,

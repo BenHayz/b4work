@@ -4807,7 +4807,7 @@ export function instantiateItemTemplate(
         statusId: resolvedStatusId,
         priority: template.priority,
         labelIds: validLabelIds,
-        projectId: input.projectId ?? null,
+        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
         cycleId: input.cycleId ?? null,
         scheduledFor: input.scheduledFor ?? null,
         dueAt: input.dueAt ?? null,

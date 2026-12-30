@@ -290,17 +290,31 @@ function describeOverview(overview: SpaceOverview): string {
     ),
     ...section(
       "Projects",
-      (overview.projects ?? []).map((entry) => {
-        const parts = [
-          PROJECT_STATUS_LABELS[entry.project.status],
-          describeProjectProgress(entry.doneItems, entry.totalItems),
-          entry.project.targetDate
-            ? describeTargetDate(entry.project.targetDate, todayKey, { style: "short" }).label
-            : null,
-        ].filter((part): part is string => Boolean(part));
-        return `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${parts.join(" · ")}`;
-      }),
+      (overview.projects ?? [])
+        .filter((entry) => entry.project.kind === "project")
+        .map((entry) => {
+          const parts = [
+            PROJECT_STATUS_LABELS[entry.project.status],
+            describeProjectProgress(entry.doneItems, entry.totalItems),
+            entry.project.targetDate
+              ? describeTargetDate(entry.project.targetDate, todayKey, { style: "short" }).label
+              : null,
+          ].filter((part): part is string => Boolean(part));
+          return `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${parts.join(" · ")}`;
+        }),
     ),
+    ...(() => {
+      const lists = (overview.projects ?? []).filter((entry) => entry.project.kind === "list");
+      return lists.length > 1
+        ? section(
+            "Lists",
+            lists.map(
+              (entry) =>
+                `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${countOf(entry.openItems, "open item")}`,
+            ),
+          )
+        : [];
+    })(),
     ...section(
       "Cycles",
       overview.cycles.map(({ cycle, ...counts }) => {
