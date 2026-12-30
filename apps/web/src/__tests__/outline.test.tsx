@@ -52,8 +52,8 @@ function SpaceScreen(props: { onOpenItem?: (itemId: string) => void }) {
   );
 }
 
-describe("Unlimited-depth indented Outline view & top-to-bottom customizable nested items", () => {
-  it("expands arbitrary levels, adds a nested child inline, indents/outdents with Option+Arrows, and focuses a branch", async () => {
+describe("Unified unlimited-depth indented List view & top-to-bottom customizable nested items", () => {
+  it("expands arbitrary levels natively in default List view, adds a nested child inline, indents/outdents with Option+Arrows, and focuses a branch", async () => {
     const l1 = await addItem("Initiative", { position: "a0" });
     const l2 = await addItem("Feature", { parentId: l1.id });
     const l3 = await addItem("Story", { parentId: l2.id });
@@ -62,9 +62,9 @@ describe("Unlimited-depth indented Outline view & top-to-bottom customizable nes
 
     showAt("/s/platform", <SpaceScreen />);
 
-    // Switch List Group by -> Outline
-    const groupSelect = await screen.findByLabelText("Group by");
-    fireEvent.change(groupSelect, { target: { value: "outline" } });
+    // Default List view starts with Group by = None (pure indented tree, no separate Outline mode needed)
+    const groupSelect = (await screen.findByLabelText("Group by")) as HTMLSelectElement;
+    expect(groupSelect.value).toBe("none");
 
     await screen.findByRole("button", { name: "Initiative" });
     expect(screen.getByRole("button", { name: "Sibling root" })).toBeTruthy();
@@ -111,7 +111,7 @@ describe("Unlimited-depth indented Outline view & top-to-bottom customizable nes
       expect(updated.parentId).toBeNull();
     });
 
-    // Focus into a nested branch ("Story") and return to full outline
+    // Focus into a nested branch ("Story") and return to full list
     fireEvent.click(screen.getByRole("button", { name: 'Actions for "Story"' }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Focus on this branch" }));
     const branchNav = await screen.findByRole("navigation", { name: "Focused branch" });
@@ -128,6 +128,51 @@ describe("Unlimited-depth indented Outline view & top-to-bottom customizable nes
     fireEvent.click(within(branchNav).getByRole("button", { name: "All items" }));
     await screen.findByRole("button", { name: "Initiative" });
     expect(l4.id).toBeTruthy();
+  });
+
+  it("keeps inline indented subtasks, + child, and Option+Arrows working inside grouped List views and upgrades legacy 'outline' preference", async () => {
+    localStorage.setItem(`b4work-list-groupby:${spaceId}`, JSON.stringify("outline"));
+    const epic = await addItem("Migration", { position: "a0" });
+    const step = await addItem("Verify host", { parentId: epic.id });
+    await addItem("Check DB connection", { parentId: step.id });
+    const second = await addItem("Cutover sensors", { position: "a1" });
+
+    showAt("/s/platform", <SpaceScreen />);
+
+    // Legacy stored "outline" upgrades cleanly to "none"
+    const groupSelect = (await screen.findByLabelText("Group by")) as HTMLSelectElement;
+    expect(groupSelect.value).toBe("none");
+
+    // Switch Group by -> Status: rows still expand inline to unlimited depth inside the Todo section
+    fireEvent.change(groupSelect, { target: { value: "status" } });
+    await screen.findByRole("button", { name: "Migration" });
+    fireEvent.click(screen.getByRole("button", { name: 'Expand children of "Migration"' }));
+    await screen.findByRole("button", { name: "Verify host" });
+    fireEvent.click(screen.getByRole("button", { name: 'Expand children of "Verify host"' }));
+    const leafBtn = await screen.findByRole("button", { name: "Check DB connection" });
+    expect(leafBtn.closest("[data-outline-depth]")?.getAttribute("data-outline-depth")).toBe("2");
+
+    // Inline + child works right inside Status-grouped List and inherits parent's listId
+    const sprintList = (await api.createList(spaceId, { name: "Sprint 1" })).list;
+    await api.updateItem(epic.id, { listId: sprintList.id });
+    const sprintChild = await addItem("Sprint task", { parentId: epic.id });
+    expect(sprintChild.listId).toBe(sprintList.id);
+
+    fireEvent.click(screen.getByRole("button", { name: 'Add child to "Check DB connection"' }));
+    const childInput = await screen.findByLabelText("Add child to Check DB connection");
+    fireEvent.change(childInput, { target: { value: "Record output" } });
+    fireEvent.submit(childInput.closest("form") as HTMLFormElement);
+    const added = await screen.findByRole("button", { name: "Record output" });
+    expect(added.closest("[data-outline-depth]")?.getAttribute("data-outline-depth")).toBe("3");
+
+    // Option+ArrowRight indents "Cutover sensors" under "Migration" inside the Status section
+    fireEvent.keyDown(screen.getByRole("button", { name: "Cutover sensors" }), {
+      key: "ArrowRight",
+      altKey: true,
+    });
+    await waitFor(async () => {
+      expect((await api.getItem(second.id)).item.parentId).toBe(epic.id);
+    });
   });
 
   it("shows full ancestor breadcrumbs, reparents via Parent picker, and enables full Space statuses on nested items", async () => {

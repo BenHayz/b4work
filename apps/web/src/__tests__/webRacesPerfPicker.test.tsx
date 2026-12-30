@@ -702,8 +702,8 @@ describe("Synchronous double-submit and approval race guards", () => {
         onOpenItem={() => {}}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Add item to Todo" }));
-    const inlineInput = screen.getByLabelText("New item in Todo");
+    fireEvent.click(screen.getByRole("button", { name: "Add item to Items" }));
+    const inlineInput = screen.getByLabelText("New item in Items");
     const inlineForm = inlineInput.closest("form") as HTMLFormElement;
     const inlineBtn = within(inlineForm).getByRole<HTMLButtonElement>("button", { name: "Add" });
     fireEvent.change(inlineInput, { target: { value: "Draft docs" } });

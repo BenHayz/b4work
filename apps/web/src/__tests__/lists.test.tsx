@@ -556,6 +556,9 @@ describe("Lists and boards", () => {
         ],
       });
       await screen.findByText("Now");
+      // Default Group by: None shows status picker directly on rows; Status hides it because the section names it
+      expect(screen.getByLabelText('Status for "Now"')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "status" } });
       expect(screen.queryByLabelText('Status for "Now"')).toBeNull();
       fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "schedule" } });
       expect(screen.getByLabelText('Status for "Now"')).toBeTruthy();
@@ -841,6 +844,13 @@ describe("Lists and boards", () => {
       await screen.findByText("Showing 125 of 500 items");
       expect(screen.getByRole("button", { name: "Load more (375 remaining)" })).toBeTruthy();
       expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+        "Items125 of 200",
+        "Done0 of 300",
+      ]);
+
+      // Group by Status shows exact server totals per status column
+      fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "status" } });
+      expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
         "Todo75 of 150",
         "In Progress50",
         "Done0 of 300",
@@ -1049,6 +1059,8 @@ describe("Lists and boards", () => {
       show(<SpaceView entry={entry} initialView="list" onOpenItem={() => {}} />);
 
       await screen.findByText("Showing 200 of 250 items");
+      // Switch to Status grouping to verify per-group sequential offset pagination
+      fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "status" } });
       // Main page 0 already has Todo 1..200; clicking "Load 50 more" fetches offset 0, sees 0 new
       // items, and advances automatically to offset 200 to deliver Todo 201..250 in one click.
       fireEvent.click(button("Load 50 more"));

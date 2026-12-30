@@ -1573,6 +1573,12 @@ function createItemInternal(
     if (resolvedList && resolvedList.spaceId !== spaceId) {
       throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
     }
+    if (!resolvedList && parentForSpace?.listId) {
+      const parentList = ctx.getList(parentForSpace.listId);
+      if (parentList && parentList.spaceId === spaceId) {
+        resolvedList = parentList;
+      }
+    }
     if (!resolvedList) {
       const defaultListId = resolveDefaultListIdForSpace(ctx, spaceId);
       resolvedList = defaultListId
