@@ -271,7 +271,7 @@ describe("Archived finished items stay counted in cycles, subtasks, and daily re
       const doneScriptLine = lines.find((l) => l.includes("\\<script>") && l.startsWith("- Fix"));
       const openLine = lines.find((l) => l.startsWith("- [ ] "));
       expect(inPlainWords(doneMathLine?.slice(2) ?? "")).toBe("Compute 5*4*3 (R&D *Core*)");
-      expect(inPlainWords(doneScriptLine?.slice(2) ?? "")).toBe("Fix the <script> tag");
+      expect(inPlainWords(doneScriptLine?.slice(2) ?? "")).toBe("Fix the <script> tag (Personal)");
       expect(inPlainWords(openLine?.slice(6) ?? "")).toBe("Review 2*3*4 and <img>");
     } finally {
       core.close();

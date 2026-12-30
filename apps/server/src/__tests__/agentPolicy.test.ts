@@ -608,23 +608,18 @@ describe("scoped agent token policy", () => {
           undefined,
           "Agents are switched off in Books.",
         ],
-        [
-          "GET",
-          `/api/items/${personalItem.id}`,
-          undefined,
-          "Agents are only turned on in chosen Spaces, not outside of Spaces.",
-        ],
+        ["GET", `/api/items/${personalItem.id}`, undefined, "Agents are switched off in Personal."],
         [
           "GET",
           `/api/focus/item/${personalItem.id}`,
           undefined,
-          "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+          "Agents are switched off in Personal.",
         ],
         [
           "GET",
           `/api/pages/${personalPage.id}/backlinks`,
           undefined,
-          "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+          "Agents are switched off in Personal.",
         ],
         [
           "POST",

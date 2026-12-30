@@ -672,7 +672,10 @@ describe("What got done", () => {
       expect(
         perSpaceMode.doneItems.find((i) => i.title === "No-space current")?.agentId,
       ).toBeNull();
-      expect(perSpaceMode.spaces.find((s) => s.space === null)?.itemsDoneByAgents).toBe(0);
+      const personalId = core.listSpaces().find((s) => s.slug === "personal")?.id;
+      expect(perSpaceMode.spaces.find((s) => s.space?.id === personalId)?.itemsDoneByAgents).toBe(
+        0,
+      );
 
       // 3. Global Agents = disabled (everything redacted across Metrics & Weekly review page!)
       core.setModuleConfig("agents", { globalMode: "disabled" });

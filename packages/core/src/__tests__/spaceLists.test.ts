@@ -637,8 +637,10 @@ describe("Space Lists SSOT (core:32)", () => {
       title: "Configure signing step",
     });
     expect(childSub.listId).toBe(alpha.id);
-    // Legacy subtask with NULL list_id under a list parent still matches list filter & search
-    core.conn.db.prepare("UPDATE items SET list_id = NULL WHERE id = ?").run(childSub.id);
+    // Strict Space root enforces NOT NULL items.list_id; subtask matches list filter & search cleanly
+    expect(() =>
+      core.conn.db.prepare("UPDATE items SET list_id = NULL WHERE id = ?").run(childSub.id),
+    ).toThrow(/NOT NULL/);
     expect(
       core
         .listItems({ spaceId: workshop.id, listId: alpha.id, topLevelOnly: false })

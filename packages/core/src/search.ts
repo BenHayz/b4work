@@ -23,6 +23,7 @@ import {
 import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import type { AgentSpaceScope, CoreContext } from "./context.ts";
 import { excerptAroundWords } from "./excerpts.ts";
+import { buildIntakeSql } from "./inbox.ts";
 import { createItemTitleResolver } from "./itemBacklinks.ts";
 import { IS_BLOCKED_SQL, IS_OPEN_SQL, ITEM_PARENT_TITLE_SQL } from "./itemSql.ts";
 import { startOfDay } from "./items.ts";
@@ -1131,7 +1132,12 @@ function whereItems(
     conditions.push(scoped);
   }
   if (!options.includeArchived) add("i.archived_at IS NULL");
-  if (!ctx.isModuleEnabled("intake")) add("i.space_id IS NOT NULL OR i.type != 'intake'");
+  if (!ctx.isModuleEnabled("intake")) {
+    const intakePred = buildIntakeSql(ctx, { alias: "i" });
+    if (intakePred.inboxListId) {
+      add(`NOT ${intakePred.sql}`, ...intakePred.params);
+    }
+  }
   if (spaceIds !== undefined) conditions.push(spaceListCondition("i.space_id", spaceIds));
   if (listIds.length > 0) {
     const concrete = listIds.filter((id) => id !== "none" && id !== "null");

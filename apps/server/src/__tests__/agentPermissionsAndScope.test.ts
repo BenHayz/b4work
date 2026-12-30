@@ -473,7 +473,7 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       // 2. Briefing includes visibility note and never leaks "Books"
       const briefing = await agent.use("get_briefing");
       expect(briefing.visibility).toContain("only part of this workspace");
-      expect(briefing.visibility).toContain("1 Space");
+      expect(briefing.visibility).toContain("2 Spaces");
       expect(briefing.visibility).toContain("outside of Spaces");
       expect(JSON.stringify(briefing)).not.toContain("Books");
 

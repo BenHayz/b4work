@@ -704,14 +704,14 @@ describe("What agents change in B4Work", () => {
         USER,
       );
 
-      // Default get_page({ dailyLog }) reads the workspace log (not the newer Website log)
+      // Default get_page({ dailyLog }) reads the workspace log in Personal (not the newer Website log)
       const workspaceRead = await agent.use("get_page", { dailyLog: TODAY });
       expect(workspaceRead).toMatchObject({
         dailyLog: TODAY,
+        space: "Personal",
         text: "Personal workspace log",
         version: 1,
       });
-      expect(workspaceRead).not.toHaveProperty("space");
 
       // Replacing Website's daily log via space: "Website" leaves the workspace log untouched
       const spaceRead2 = await agent.use("get_page", { dailyLog: TODAY, space: "Website" });

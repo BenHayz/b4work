@@ -108,6 +108,8 @@ describe("Restoring a backup", () => {
   });
 
   it("notes the restore in the history, and later changes are still announced", async () => {
+    const seed = core.createItem({ title: "Seed" });
+    core.deleteItem(seed.id);
     const backup = backUp();
     for (let i = 0; i < 5; i += 1) core.createItem({ title: `Errand ${i}` });
     const announced: string[] = [];
@@ -116,8 +118,11 @@ describe("Restoring a backup", () => {
     await core.restoreBackup(backup);
     core.createItem({ title: "Water the plants" });
 
-    expect(core.listEvents().map((e) => e.action)).toEqual(["item.created", "backup.restored"]);
-    expect(core.listEvents()[1]?.undoable).toBe(false);
+    expect(core.listEvents({ limit: 2 }).map((e) => e.action)).toEqual([
+      "item.created",
+      "backup.restored",
+    ]);
+    expect(core.listEvents({ limit: 2 })[1]?.undoable).toBe(false);
     expect(announced).toEqual([expect.stringContaining("Water the plants")]);
   });
 

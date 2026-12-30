@@ -4886,7 +4886,7 @@ describe("B4WorkCore (hardened)", () => {
       core.createItem({ spaceId: spA.space.id, title: "Today Task", scheduledFor: todayKey });
       core.createItem({ spaceId: spA.space.id, title: "Needs Me Task", waitingOn: "me" });
       core.createItem({ spaceId: spA.space.id, title: "Agent Task", waitingOn: "agent" });
-      core.createItem({ type: "task", title: "Personal Later" });
+      core.createItem({ type: "task", title: "Personal Later", waitingOn: "date" });
       const popBoot = core.getBootstrap({ dateKey: todayKey });
       expect(popBoot.counts.intake).toBe(1);
       expect(popBoot.counts.today).toBe(1);

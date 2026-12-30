@@ -349,7 +349,8 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
       });
       core1.updateItem(doneNoSpaceSub.id, { completedAt: core1.nowIso() });
       const intakeSub = core1.createItem({ spaceId: null, title: "Intake subtask" });
-      expect(intakeSub.type).toBe("intake");
+      expect(intakeSub.type).toBe("task");
+      expect(intakeSub.listId).toBe(core1.getInboxSettings().inboxListId);
 
       // Attach both as stranded No-Space children of parent, plus create a corrupted 2-node parent cycle across Spaces
       const cycA = core1.createItem({ spaceId: garden.space.id, title: "Cycle A" });

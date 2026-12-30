@@ -462,11 +462,21 @@ export const createItem = defineTool({
       };
     }
     const { result, batchId } = change;
-    if ("id" in result) return { ...describeItem(result, names), batchId };
+    const firstSpaceId =
+      "id" in result
+        ? result.spaceId
+        : "totalCount" in result
+          ? result.items[0]?.spaceId
+          : result.item.spaceId;
+    const describeNames =
+      (firstSpaceId && !names.space(firstSpaceId)) || (!names.inboxListId && !input.space)
+        ? await Names.load(api)
+        : names;
+    if ("id" in result) return { ...describeItem(result, describeNames), batchId };
     if ("totalCount" in result) {
       if (input.items === undefined && result.items.length === 1 && result.items[0]) {
         return {
-          ...describeItem(result.items[0], names),
+          ...describeItem(result.items[0], describeNames),
           subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),
           batchId,
         };
@@ -494,7 +504,7 @@ export const createItem = defineTool({
           const subs = subtasksByParent.get(item.id) ?? [];
           return {
             ...(k && explicitKeys.has(k) ? { key: k } : {}),
-            ...describeItem(item, names),
+            ...describeItem(item, describeNames),
             ...(subs.length > 0
               ? {
                   subtasks: subs.map((s) => {
@@ -512,10 +522,6 @@ export const createItem = defineTool({
         batchId,
       };
     }
-    const describeNames =
-      !names.space(result.item.spaceId) || (!names.inboxListId && !input.space)
-        ? await Names.load(api)
-        : names;
     return {
       ...describeItem(result.item, describeNames),
       subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),

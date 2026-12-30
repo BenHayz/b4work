@@ -516,7 +516,7 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
       expect(exp2Edit.pagesWritten).toBe(1);
       const exp1Check = exportVaultMirror(core1, vaultDir);
       expect(exp1Check.preservedDirtyFiles).toEqual([
-        join("Pages", `handbook-${globalPage.id.slice(0, 8)}.md`),
+        join("Spaces", "personal", "Pages", `handbook-${globalPage.id.slice(0, 8)}.md`),
       ]);
       const imp1Accept = importVaultMirror(core1, vaultDir, { force: true });
       expect(imp1Accept.pagesUpdated).toBe(1);

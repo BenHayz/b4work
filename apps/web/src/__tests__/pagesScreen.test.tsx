@@ -459,7 +459,7 @@ describe("a page", () => {
     const { item } = await api.createItem({ title: "Open the shop", spaceId: space.id });
     const plan = await addPage("Plan");
     await open(plan);
-    await pick("Space: No Space", "Bakery");
+    await pick("Space: Personal", "Bakery");
     await screen.findByRole("button", { name: "Space: Bakery" });
     expect((await saved(plan)).spaceId).toBe(space.id);
 

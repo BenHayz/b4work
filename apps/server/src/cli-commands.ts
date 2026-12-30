@@ -3041,7 +3041,12 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
     }
 
     if (!text) {
-      const page = core.listPages({ kind: "daily_log", dateKey, spaceId, limit: 1 })[0] ?? null;
+      const targetSpaceId = spaceId ?? core.peekDefaultSpaceId("pages");
+      const page =
+        targetSpaceId !== null
+          ? (core.listPages({ kind: "daily_log", dateKey, spaceId: targetSpaceId, limit: 1 })[0] ??
+            null)
+          : null;
       if (args.json) {
         io.json({ dateKey, spaceId, source: conn.mode, page });
         return 0;

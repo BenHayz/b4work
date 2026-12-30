@@ -195,7 +195,7 @@ export function HabitDialog(props: {
             Daily amount must be at least 0.01 (up to 1,000,000).
           </p>
         )}
-        {spaces.length > 1 && (
+        {spaces.length > 0 && (
           <label className="block space-y-1 text-xs">
             Space
             <select

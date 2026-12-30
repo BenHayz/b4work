@@ -262,9 +262,11 @@ describe("The history", () => {
       summaries.filter(
         (summary) =>
           !summary.endsWith("to Intake") &&
-          !summary.startsWith('Created Space "Personal"') &&
+          !summary.startsWith('Created the Space "Personal"') &&
           !summary.startsWith('Created list "General"') &&
-          !summary.startsWith('Created list "Inbox"'),
+          !summary.startsWith('Created list "Inbox"') &&
+          !summary.startsWith('Added list "General"') &&
+          !summary.startsWith('Added list "Inbox"'),
       ),
     ).toEqual([
       'No longer allowed without asking: "codex may add items anywhere"',

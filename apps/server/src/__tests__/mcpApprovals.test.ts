@@ -187,7 +187,7 @@ describe("What agents ask approval for", () => {
         .listSpaces()
         .map(({ name }) => name)
         .sort(),
-    ).toEqual(["Kitchen", "Website"]);
+    ).toEqual(["Kitchen", "Personal", "Website"]);
     const habits = core.listHabits({ dateKey: TODAY });
     expect(habits.map(({ habit, completedToday }) => [habit.title, completedToday])).toEqual([
       ["Read", true],
@@ -534,7 +534,7 @@ describe("What agents ask approval for", () => {
     core.setModuleConfig("agents", { spaceId: books.id, enabled: false });
 
     expect(await agent.fail("list_habits", { space: "Books" })).toBe(
-      'Error: There is no Space called "Books" that agents can use. Use Website.',
+      'Error: There is no Space called "Books" that agents can use. Use Website or Personal.',
     );
     expect(
       await agent.fail("propose_action", {
@@ -542,7 +542,7 @@ describe("What agents ask approval for", () => {
         input: { space: "Books", title: "Scales" },
         title: "Add Scales",
       }),
-    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website or Personal.');
     expect(
       await agent.fail("propose_action", {
         action: "log_habit",

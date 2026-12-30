@@ -17,10 +17,12 @@ describe("Intake", () => {
     const titles = ["Sow peas", "Buy string", "Learn to graft", "Fix the hose"];
     const [peas, string, graft, hose] = titles.map((title) => core.createItem({ title }).id);
 
-    // Untargeted Intake captures auto-configure an Inbox list inside the default Space
+    // Untargeted Intake captures auto-configure an Inbox list inside Personal (never hijacking Garden)
     const inboxListId = core.readInboxListId();
     expect(inboxListId).toBeTruthy();
-    expect(core.getItem(peas ?? "")?.spaceId).toBe(space.id);
+    const personalSpace = core.listSpaces().find((s) => s.slug === "personal");
+    expect(personalSpace).toBeTruthy();
+    expect(core.getItem(peas ?? "")?.spaceId).toBe(personalSpace?.id);
     expect(core.getItem(peas ?? "")?.listId).toBe(inboxListId);
 
     // Other changes decide nothing yet
@@ -34,9 +36,12 @@ describe("Intake", () => {
         .sort(),
     ).toEqual([...titles].sort());
 
-    // Explicitly triaging into the same Space moves from Inbox -> default non-inbox list (General)
-    core.updateItem(peas ?? "", { spaceId: space.id });
+    // Explicitly triaging into the same Space (Personal) moves from Inbox -> default non-inbox list (General)
+    core.updateItem(peas ?? "", { spaceId: personalSpace?.id });
     expect(core.getItem(peas ?? "")?.listId).not.toBe(inboxListId);
+    // Moving to another Space also removes from Intake
+    core.updateItem(peas ?? "", { spaceId: space.id });
+    expect(core.getItem(peas ?? "")?.spaceId).toBe(space.id);
 
     core.updateItem(string ?? "", { scheduledFor: core.todayDateKey() });
     core.updateItem(graft ?? "", { waitingOn: "date" });

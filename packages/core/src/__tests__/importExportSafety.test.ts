@@ -320,6 +320,7 @@ describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Tr
     try {
       const s1 = src.createSpace({ name: "Kitchen", template: "project" });
       const s2 = src.createSpace({ name: "Garage", template: "project" });
+      src.createItem({ spaceId: null, title: "Actual Intake Task" });
       const s3 = src.createSpace({ name: "Warehouse", template: "project" });
 
       src.createItem({ spaceId: s1.space.id, title: "Kitchen item 1" });
@@ -328,7 +329,6 @@ describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Tr
       src.createItem({ spaceId: s3.space.id, parentId: whParent.id, title: "Warehouse subcrate" });
       src.createItem({ spaceId: s3.space.id, title: "Warehouse crate 2" });
       src.createPage({ spaceId: s3.space.id, title: "Warehouse inventory", contentMd: "Crates" });
-      src.createItem({ spaceId: null, title: "Actual Intake Task" });
 
       const exported = JSON.stringify(buildWorkspaceJsonExport(src));
 
