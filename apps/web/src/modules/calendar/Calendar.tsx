@@ -278,7 +278,6 @@ export function Calendar(props: {
               {each.space.name}
             </option>
           ))}
-          <option value={NO_SPACE}>No Space</option>
         </select>
       )}
       <SegmentedControl

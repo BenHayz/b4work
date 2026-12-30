@@ -96,7 +96,7 @@ export function PageList(props: {
   }, [openId]);
 
   const space = spaces?.find((entry) => entry.space.id === filter.spaceId)?.space;
-  const spaceName = filter.spaceId === null ? "No Space" : space?.name;
+  const spaceName = space?.name;
   const kind = filter.kind && KINDS.find((each) => each.kind === filter.kind)?.label;
   const isFiltered = Boolean(filter.search.trim() || filter.kind) || filter.spaceId !== undefined;
   const showOnly = (change: Partial<PageFilter>) => () => onFilter({ ...filter, ...change });
@@ -133,11 +133,6 @@ export function PageList(props: {
                       label: "All Spaces",
                       checked: filter.spaceId === undefined,
                       onSelect: showOnly({ spaceId: undefined }),
-                    },
-                    {
-                      label: "No Space",
-                      checked: filter.spaceId === null,
-                      onSelect: showOnly({ spaceId: null }),
                     },
                     ...pickableSpaces(spaces, filter.spaceId).map(
                       ({ space: { id, name, color, archivedAt } }) => ({

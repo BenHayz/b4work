@@ -451,7 +451,8 @@ describe("TextDraft", () => {
     const updateSpy = vi.spyOn(api, "updatePage").mockResolvedValue({
       page: {
         id: "p1",
-        spaceId: null,
+        spaceId: "space-default",
+        listId: null,
         kind: "doc",
         title: "Notes [2026]",
         contentMd: "Saved body",

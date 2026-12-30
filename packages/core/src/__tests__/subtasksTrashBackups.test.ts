@@ -143,12 +143,13 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         expect(core.getItem(sub2.id)?.spaceId).toBe(kitchen.space.id);
         expect(core.getItem(grand.id)?.spaceId).toBe(kitchen.space.id);
 
-        // Moving parent out of its Space ("No Space") also takes all subtasks out
-        core.updateItem(parent.id, { spaceId: null });
-        expect(core.getItem(parent.id)?.spaceId).toBeNull();
-        expect(core.getItem(sub1.id)?.spaceId).toBeNull();
-        expect(core.getItem(sub1.id)?.statusId).toBeNull();
-        expect(core.getItem(grand.id)?.spaceId).toBeNull();
+        // Attempting to remove an item from all Spaces is rejected in strict Space root mode
+        expect(() => core.updateItem(parent.id, { spaceId: null as unknown as string })).toThrow(
+          /Every item must belong to a Space/i,
+        );
+        expect(core.getItem(parent.id)?.spaceId).toBe(kitchen.space.id);
+        expect(core.getItem(sub1.id)?.spaceId).toBe(kitchen.space.id);
+        expect(core.getItem(grand.id)?.spaceId).toBe(kitchen.space.id);
       } finally {
         core.close();
       }
@@ -511,20 +512,20 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         expect(backInKitchen.statusId).toBe(kitchenCanceled?.id);
         expect(backInKitchen.archivedAt).toBeNull();
 
-        // Moving canceled item to No Space archives it so it doesn't reopen in Intake or Later
-        const noSpaceEffects = {
+        // Moving canceled item to a Space without a canceled status archives it cleanly
+        const noCanceledEffects = {
           affectedSubtasks: 0,
           archivedBecauseNoCanceledStatus: false,
           openSubtaskIds: [] as string[],
         };
-        const inNoSpace = core.updateItem(
+        const inGardenAgain = core.updateItem(
           idea.id,
-          { spaceId: null },
-          { itemEffects: noSpaceEffects },
+          { spaceId: garden.space.id },
+          { itemEffects: noCanceledEffects },
         );
-        expect(noSpaceEffects.archivedBecauseNoCanceledStatus).toBe(true);
-        expect(inNoSpace.spaceId).toBeNull();
-        expect(inNoSpace.archivedAt).not.toBeNull();
+        expect(noCanceledEffects.archivedBecauseNoCanceledStatus).toBe(true);
+        expect(inGardenAgain.spaceId).toBe(garden.space.id);
+        expect(inGardenAgain.archivedAt).not.toBeNull();
         expect(core.getBootstrap().counts.intake).toBe(0);
         expect(core.getBootstrap().counts.later).toBe(0);
 
@@ -963,12 +964,14 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
           'It was a subtask of "Plan the party", which moved to another Space. It\'s an item of its own now.',
         ]);
 
-        // Parent moves to No Space while sub2 is in Trash
-        core.updateItem(parent.id, { spaceId: null });
+        // Parent moves to another Space while sub2 is in Trash
+        const loft = core.createSpace({ name: "Loft", template: "project" });
+        core.updateItem(parent.id, { spaceId: loft.space.id });
         const restored2 = core.restoreFromTrash({ entityType: "item", id: sub2.id });
         expect(core.getItem(sub2.id)?.parentId).toBeNull();
+        expect(core.getItem(sub2.id)?.spaceId).toBe(kitchen.space.id);
         expect(restored2.warnings).toEqual([
-          'It was a subtask of "Plan the party", which left this Space. It\'s an item of its own now.',
+          'It was a subtask of "Plan the party", which moved to another Space. It\'s an item of its own now.',
         ]);
       } finally {
         core.close();

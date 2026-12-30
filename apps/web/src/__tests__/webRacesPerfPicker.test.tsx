@@ -55,7 +55,7 @@ function makeHabitEntry(id: string, title: string, position: string): HabitWithP
   return {
     habit: {
       id,
-      spaceId: null,
+      spaceId: "space-default",
       title,
       description: "",
       targetPerWeek: 5,

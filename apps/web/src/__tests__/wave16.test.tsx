@@ -73,6 +73,7 @@ function makeItem(overrides: Partial<Item> = {}): Item {
   return {
     id: "item-1",
     spaceId: "sp-1",
+    listId: "list-1",
     cycleId: null,
     type: "task",
     title: "Test Task",
@@ -175,6 +176,7 @@ function makeBootstrap(overrides: Partial<BootstrapPayload> = {}): BootstrapPayl
     smartViews: [],
     activeCommands: [],
     activeFocusSession: null,
+    inboxListId: null,
     counts: {
       intake: 0,
       today: 1,

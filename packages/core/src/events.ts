@@ -1180,7 +1180,7 @@ function undoEventRow(
     undoesSeq: row.seq,
   });
 
-  if (followSubtasks) {
+  if (followSubtasks && followSubtasks.targetSpaceId !== null) {
     const followOpts: MutationOptions = {
       actor: { type: "system", id: "undo" },
       batchId: effectiveOptions.batchId,
@@ -6194,6 +6194,9 @@ function applyItemPatchReverse(
     typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
   const targetSpaceId: string | null =
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
+  if (!willBeDeleted && targetSpaceId === null) {
+    throw new B4WorkError("CONFLICT", "Can't undo this because every item now belongs to a Space.");
+  }
   const willBeHiddenInDeletedSpace =
     willBeDeleted ||
     (targetSpaceId !== null && Boolean(pendingDeletedSpaceIds?.has(targetSpaceId)));
@@ -6728,17 +6731,20 @@ function applyPagePatchReverse(
   }
   const willBeDeleted =
     typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
+  const targetSpaceId: string | null =
+    "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
+  if (!willBeDeleted && targetSpaceId === null) {
+    throw new B4WorkError("CONFLICT", "Can't undo this because every page now belongs to a Space.");
+  }
   if (isRestoringDeleted) {
-    const targetSpaceId =
-      "spaceId" in patchBefore ? (patchBefore.spaceId as string | null) : current.spaceId;
     if (targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
       throw new B4WorkError(
         "CONFLICT",
         "Can't put this page back because its Space is in the Trash. Restore the Space first.",
       );
     }
-  } else if (!willBeDeleted && "spaceId" in patchBefore && patchBefore.spaceId !== null) {
-    if (!ctx.getSpace(patchBefore.spaceId as string)) {
+  } else if (!willBeDeleted && targetSpaceId !== null && targetSpaceId !== current.spaceId) {
+    if (!ctx.getSpace(targetSpaceId)) {
       throw new B4WorkError(
         "CONFLICT",
         "Can't move this page back because that Space is in the Trash. Restore the Space first.",
@@ -6758,6 +6764,23 @@ function applyPagePatchReverse(
   }
   let effectiveBefore: Record<string, unknown> | undefined;
   let effectiveAfter: Record<string, unknown> | undefined;
+  if (!willBeDeleted) {
+    const effectiveListId =
+      "listId" in appliedPatch ? (appliedPatch.listId as string | null) : (current.listId ?? null);
+    if (typeof effectiveListId === "string" && effectiveListId) {
+      const list = getListRaw(ctx, effectiveListId);
+      const listValid =
+        Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
+      if (!listValid) {
+        appliedPatch.listId = null;
+        effectiveAfter = appliedPatch;
+        effectiveBefore = {
+          ...(effectiveBefore ?? patchAfter ?? {}),
+          listId: current.listId ?? null,
+        };
+      }
+    }
+  }
   if (isRestoringDeleted) {
     const effectiveLinkedItemId =
       "linkedItemId" in appliedPatch
@@ -7004,6 +7027,12 @@ function applyHabitPatchReverse(
     typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
   const targetSpaceId: string | null =
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
+  if (!willBeDeleted && targetSpaceId === null) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo this because every habit now belongs to a Space.",
+    );
+  }
   if (isRestoringDeleted) {
     if (targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
       throw new B4WorkError(

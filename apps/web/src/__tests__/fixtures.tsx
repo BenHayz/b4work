@@ -26,8 +26,8 @@ const RECORD = {
 /** A task with this title, which is also its id. */
 export const makeItem = (title: string, overrides: Partial<Item> = {}): Item => ({
   id: title,
-  spaceId: null,
-  listId: null,
+  spaceId: "space-default",
+  listId: "list-default",
   cycleId: null,
   type: "task",
   title,
@@ -60,7 +60,8 @@ export const makeItem = (title: string, overrides: Partial<Item> = {}): Item => 
 /** A page with this title, which is also its id. */
 export const makePage = (title: string, overrides: Partial<Page> = {}): Page => ({
   id: title,
-  spaceId: null,
+  spaceId: "space-default",
+  listId: null,
   kind: "doc",
   dateKey: null,
   title,
@@ -156,6 +157,7 @@ export const makeBootstrap = (overrides: Partial<BootstrapPayload> = {}): Bootst
   activeCommands: [],
   recentEvents: [],
   activeFocusSession: null,
+  inboxListId: null,
   counts: {
     intake: 0,
     later: 0,

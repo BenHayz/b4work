@@ -310,21 +310,23 @@ describe("Space Lists SSOT (core:32)", () => {
 
     // Explicit listId: null inside a Space is rejected in strict mode
     expect(() => core.createItem({ spaceId: home.id, listId: null, title: "Orphan item" })).toThrow(
-      /belongs to a list/i,
+      /Every item must belong to a List/i,
     );
-    expect(() => core.updateItem(homeTask.id, { listId: null })).toThrow(/belongs to a list/i);
+    expect(() => core.updateItem(homeTask.id, { listId: null as unknown as string })).toThrow(
+      /Every item must belong to a List/i,
+    );
 
     // Infer spaceId when only listId is provided
     const inferred = core.createItem({ listId: launch.id, title: "Write changelog" });
     expect(inferred.spaceId).toBe(workshop.id);
     expect(inferred.listId).toBe(launch.id);
 
-    // Reject cross-Space listId on create & update, and listId with spaceId: null
+    // Reject cross-Space listId on create & update, and spaceId: null on update
     expect(() =>
       core.createItem({ spaceId: home.id, listId: launch.id, title: "Mismatch" }),
     ).toThrow(/same Space/i);
-    expect(() => core.createItem({ spaceId: null, listId: launch.id, title: "No space" })).toThrow(
-      /Space/i,
+    expect(() => core.updateItem(homeTask.id, { spaceId: null as unknown as string })).toThrow(
+      /Every item must belong to a Space/i,
     );
     expect(() => core.updateItem(homeTask.id, { listId: launch.id })).toThrow(/same Space/i);
 

@@ -227,6 +227,18 @@ export {
   parseCsv,
   previewWorkspaceImport,
 } from "./importer.ts";
+export {
+  buildIntakeSql,
+  ensureDefaultList,
+  ensureDefaultSpace,
+  ensureInboxList,
+  getInboxList,
+  getInboxSettings,
+  INBOX_LIST_ID_KEY,
+  readInboxListId,
+  resolveDefaultListIdForSpace,
+  setInboxListId,
+} from "./inbox.ts";
 export { getItemChats } from "./itemChats.ts";
 export { createItemUpdateEffects } from "./items.ts";
 export type { NonUndoableActionMeta } from "./mappers.ts";

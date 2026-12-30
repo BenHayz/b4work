@@ -200,8 +200,8 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
     labelId,
     cycleId: input.cycle ? names.findCycle(space, input.cycle).id : input.cycle,
     waitingOn: input.waitingOn?.map((who) => (who === "nobody" ? "none" : toWaitingOn(who))),
-    type: input.intake === true ? "intake" : undefined,
-    excludeType: input.intake === false ? "intake" : undefined,
+    intake: input.intake === true ? true : undefined,
+    excludeIntake: input.intake === false ? true : undefined,
     // Only with both days does B4Work count the due date too
     scheduledFrom: from ?? (to && "1970-01-01"),
     scheduledTo: to ?? (from && MAX_DATE_KEY),

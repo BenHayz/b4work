@@ -55,7 +55,7 @@ export function IntakeRow(props: {
             closed={Boolean(item.completedAt)}
             inLater={props.inLater}
             todayKey={todayKey}
-            space={entry?.space}
+            space={props.inLater ? entry?.space : undefined}
             labelById={labelById}
             onOpenParent={props.onOpenItem}
           />
@@ -85,7 +85,7 @@ export function IntakeRow(props: {
         onSelectDate={(dateKey) => actions.schedule(item, dateKey)}
         onSelectLater={isAlreadyInLater ? undefined : () => actions.moveToLater(item)}
       />
-      {!item.spaceId && activeSpaces(bootstrap.spaces).length > 0 && (
+      {!props.inLater && activeSpaces(bootstrap.spaces).length > 0 && (
         <ActionPicker
           label={`Move "${item.title}" to Space`}
           placeholder="Move to…"

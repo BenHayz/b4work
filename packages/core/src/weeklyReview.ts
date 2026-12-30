@@ -24,6 +24,7 @@ import { daysOfWeek, daysOfWeekContaining, weeklyPageTitle } from "@b4work/contr
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { listCycles } from "./cycles.ts";
 import { listDueItems } from "./deadlines.ts";
+import { ensureDefaultSpace, getInboxList } from "./inbox.ts";
 import { getLastChangeAt } from "./itemEvents.ts";
 import { IS_OPEN_SQL, ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { countItems, getActiveBlockerCounts, listItems } from "./items.ts";
@@ -81,14 +82,14 @@ export function getWeeklyReview(
     includeCompleted: false,
     ...(agentSpaceScope ? { agentSpaceScope } : {}),
   });
+  const inboxList = getInboxList(ctx);
   const inIntake = {
-    spaceId: null,
-    type: "intake" as const,
+    intakeOnly: true,
     includeCompleted: false,
     ...(agentSpaceScope ? { agentSpaceScope } : {}),
   };
   const intake =
-    ctx.isModuleEnabled("intake") && visible(null)
+    ctx.isModuleEnabled("intake") && inboxList !== null && visible(inboxList.space.id)
       ? {
           items: listItems(ctx, { ...inIntake, limit: MAX_INTAKE }),
           total: countItems(ctx, inIntake),
@@ -109,7 +110,13 @@ export function getWeeklyReview(
   const dueSoon = listDueItems(ctx, todayKey, shiftDateKey(todayKey, 7)).filter(
     (item) => item.waitingOn !== "me" && !listed.has(item.id) && visible(item.spaceId),
   );
-  const page = isPagesOn(ctx) && visible(null) ? findWeeklyPage(ctx, week) : null;
+  const foundWeeklyPage = findWeeklyPage(ctx, week);
+  const page =
+    foundWeeklyPage &&
+    isModuleEnabledForScope(ctx, "pages", foundWeeklyPage.spaceId) &&
+    visible(foundWeeklyPage.spaceId)
+      ? foundWeeklyPage
+      : null;
 
   return {
     ...week,
@@ -394,18 +401,20 @@ function savePage(
   notes: string,
   options: MutationOptions,
 ): WrittenWeeklyPage {
-  assertPagesEnabledForScope(ctx, null);
   return ctx.conn.transaction(() => {
     const summary = [startOf(week), ...describeWeek(ctx, week), END].join("\n");
     const page = findWeeklyPage(ctx, week);
     if (!page) {
+      const targetSpace = ensureDefaultSpace(ctx);
+      assertPagesEnabledForScope(ctx, targetSpace.id);
       const contentMd = `${summary}\n\n## Notes\n${notes || QUESTIONS}\n`;
       const title = weeklyPageTitle(week.from);
       return {
-        page: createPage(ctx, { spaceId: null, kind: "doc", title, contentMd }, options),
+        page: createPage(ctx, { spaceId: targetSpace.id, kind: "doc", title, contentMd }, options),
         outcome: "created",
       };
     }
+    assertPagesEnabledForScope(ctx, page.spaceId);
     // A function, because "$" has a meaning in the text of a replacement
     let contentMd = page.contentMd.replace(SUMMARY, () => summary);
     if (notes) {
@@ -426,13 +435,14 @@ function findWeeklyPage(ctx: CoreContext, week: Week): Page | null {
   const title = weeklyPageTitle(week.from);
   const row = ctx.conn.db
     .prepare(
-      `SELECT *
-       FROM pages
-       WHERE deleted_at IS NULL
-         AND space_id IS NULL
-         AND kind = 'doc'
-         AND (title = ? OR instr(content_md, ?) > 0)
-       ORDER BY title = ? DESC, created_at
+      `SELECT p.*
+       FROM pages p
+       JOIN spaces s ON s.id = p.space_id
+       WHERE p.deleted_at IS NULL
+         AND s.deleted_at IS NULL
+         AND p.kind = 'doc'
+         AND (p.title = ? OR instr(p.content_md, ?) > 0)
+       ORDER BY p.title = ? DESC, p.created_at
        LIMIT 1`,
     )
     .get(title, startOf(week), title) as unknown as PageRow | undefined;
@@ -493,23 +503,29 @@ function listDone(ctx: CoreContext, items: readonly DoneItem[], total: number): 
     const label = parentTitle ? `${title} · ${parentTitle}` : title;
     return `- ${toMarkdown(label)}${agentId ? ` (${agentName(agentId)})` : ""}`;
   };
-  const groups = [...listSpaces(ctx), null]
+  const groups = listSpaces(ctx)
     .map((space) => ({
-      name: space ? toMarkdown(space.name) : "No Space",
-      items: items.filter(({ spaceId }) => spaceId === (space?.id ?? null)),
+      name: toMarkdown(space.name),
+      items: items.filter(({ spaceId }) => spaceId === space.id),
     }))
     .filter((group) => group.items.length > 0);
-  const lines = items.every(({ spaceId }) => spaceId === null)
-    ? items.map(lineOf)
-    : groups.flatMap((group, i) => [
-        ...(i > 0 ? [""] : []),
-        `### ${group.name}`,
-        ...group.items.map(lineOf),
-      ]);
+  const lines = groups.flatMap((group, i) => [
+    ...(i > 0 ? [""] : []),
+    `### ${group.name}`,
+    ...group.items.map(lineOf),
+  ]);
   return items.length < total ? [...lines, "", `And ${total - items.length} more.`] : lines;
 }
 
-/** Whether there can be pages that belong to no Space. */
+/** Whether Pages can hold a weekly review page in the default Space. */
 function isPagesOn(ctx: CoreContext): boolean {
-  return isModuleEnabledForScope(ctx, "pages", null);
+  const inbox = getInboxList(ctx);
+  const defaultSpaceId =
+    inbox?.space.id ??
+    listSpaces(ctx, { includeArchived: false }).find(
+      (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
+    )?.id ??
+    listSpaces(ctx, { includeArchived: false })[0]?.id ??
+    null;
+  return isModuleEnabledForScope(ctx, "pages", defaultSpaceId);
 }

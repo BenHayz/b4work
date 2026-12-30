@@ -32,8 +32,6 @@ import { ActionPicker } from "../ui/ActionPicker.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { DateField } from "../ui/DateField.tsx";
 
-const NO_SPACE = "__personal__";
-
 export interface UniversalBulkBarProps {
   selectedItems: readonly Item[];
   spaces: readonly SpaceWithMeta[];
@@ -69,7 +67,6 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
     if (spaceId === props.contextSpace?.space.id) return props.contextSpace ?? null;
     return props.spaces.find((s) => s.space.id === spaceId) ?? null;
   }, [props.contextSpace, props.spaces, selectedItems]);
-  const allWithoutSpace = selectedItems.every((i) => i.spaceId === null);
 
   const allArchived =
     Boolean(props.isArchivedContext) || selectedItems.every((i) => i.archivedAt !== null);
@@ -453,22 +450,19 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
               />
             )}
 
-            {(otherSpaces.length > 0 || !allWithoutSpace) && (
+            {otherSpaces.length > 0 && (
               <BulkSelect
                 label="Bulk move to space"
                 placeholder="Move to…"
                 disabled={busy}
-                options={[
-                  ...otherSpaces.map((s) => ({
-                    value: s.space.id,
-                    label: s.space.name,
-                    color: s.space.color,
-                  })),
-                  ...(allWithoutSpace ? [] : [{ value: NO_SPACE, label: "No Space" }]),
-                ]}
+                options={otherSpaces.map((s) => ({
+                  value: s.space.id,
+                  label: s.space.name,
+                  color: s.space.color,
+                }))}
                 onPick={(spaceId) => {
                   const target = otherSpaces.find((s) => s.space.id === spaceId)?.space;
-                  change({ spaceId: target?.id ?? null }, `Moved to ${target?.name ?? "no Space"}`);
+                  if (target) change({ spaceId: target.id }, `Moved to ${target.name}`);
                 }}
               />
             )}

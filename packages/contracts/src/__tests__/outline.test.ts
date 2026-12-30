@@ -12,7 +12,7 @@ function item(id: string, overrides: Partial<Item> = {}): Item {
   return {
     id,
     spaceId: "space-1",
-    listId: null,
+    listId: "list-1",
     cycleId: null,
     type: "task",
     title: id,

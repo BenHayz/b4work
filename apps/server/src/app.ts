@@ -54,6 +54,7 @@ import {
   UpdateBackupOffsiteConfigInputSchema,
   UpdateBrowserAccessSettingsInputSchema,
   UpdateDailyCapacityInputSchema,
+  UpdateInboxSettingsInputSchema,
   UpdatePageInputSchema,
   UpdateReminderSettingsInputSchema,
   UpdateRoutineInputSchema,
@@ -990,6 +991,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       resolveMutationOptions(c.req.raw),
     );
     return c.json({ dailyCapacityMinutes });
+  });
+
+  // Human-only workspace setting: which active Space -> List backs Intake capture and triage
+  app.get("/api/settings/inbox-list", (c) => {
+    return c.json(core.getInboxSettings());
+  });
+
+  app.put("/api/settings/inbox-list", async (c) => {
+    const input = UpdateInboxSettingsInputSchema.parse(
+      await readJsonBody(c.req.raw, 4096, "Inbox list settings"),
+    );
+    const saved = core.setInboxListId(input.inboxListId, resolveMutationOptions(c.req.raw));
+    return c.json(saved);
   });
 
   const MAX_JSON_HTTP_BYTES = 2 * 1024 * 1024;
@@ -2316,6 +2330,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       topLevelOnly: c.req.query("topLevelOnly") || undefined,
       type: c.req.query("type") || undefined,
       excludeType: c.req.query("excludeType") || undefined,
+      intake: c.req.query("intake") || undefined,
+      excludeIntake: c.req.query("excludeIntake") || undefined,
       priority: c.req.query("priority"),
       scheduledFor: c.req.query("scheduledFor") || undefined,
       scheduledFrom: c.req.query("scheduledFrom") || undefined,
@@ -2390,8 +2406,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           core.assertAgentsAllowedForAgent(sid);
         }
       }
-      if (parsed.type === "intake") {
-        core.assertAgentsAllowedForAgent(null);
+      if (parsed.intake === "true" || parsed.type === "intake") {
+        const inboxList = core.getInboxList();
+        core.assertAgentsAllowedForAgent(inboxList ? inboxList.space.id : null);
       }
       if (typeof parentId === "string") {
         const parent = core.getItem(parentId);
@@ -2429,6 +2446,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       topLevelOnly: parsed.topLevelOnly === "true",
       type: parsed.type,
       excludeType: parsed.excludeType,
+      intakeOnly: parsed.intake === "true" || undefined,
+      excludeIntake: parsed.excludeIntake === "true" || undefined,
       priority: parsed.priority,
       scheduledFor: parsed.scheduledFor,
       scheduledFrom: parsed.scheduledFrom,
@@ -3184,6 +3203,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const parsed = ListPagesQuerySchema.parse({
       idPrefix: c.req.query("idPrefix"),
       spaceId: c.req.query("spaceId") || undefined,
+      listId: c.req.query("listId") || undefined,
       kind: c.req.query("kind") || undefined,
       dateKey: c.req.query("dateKey") || undefined,
       linkedItemId: c.req.query("linkedItemId") || undefined,
@@ -3205,11 +3225,17 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           ? null
           : parsed.preferSpaceId;
 
+    const listId =
+      parsed.listId === undefined ? undefined : parsed.listId === "null" ? null : parsed.listId;
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
     let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
     if (isAgent) {
       if (spaceId !== undefined) {
         core.assertAgentsAllowedForAgent(spaceId);
+      }
+      if (typeof listId === "string") {
+        const list = core.getList(listId);
+        if (list) core.assertAgentsAllowedForAgent(list.spaceId);
       }
       if (parsed.linkedItemId) {
         const linked = core.getItem(parsed.linkedItemId);
@@ -3224,6 +3250,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const filter = {
       idPrefix: parsed.idPrefix,
       spaceId,
+      listId,
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
       kind: parsed.kind,
       dateKey: parsed.dateKey,

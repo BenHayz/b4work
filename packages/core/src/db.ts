@@ -2036,6 +2036,661 @@ const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    id: 33,
+    namespace: "core",
+    name: "strict_space_root",
+    // Enforces strict Space -> List -> Item -> Subtask, Space -> (optional List) -> Page,
+    // and Space -> Habit hierarchy at the SQLite schema level:
+    // - Migrates any existing space_id IS NULL items, pages, and habits into an active "Personal"
+    //   Space (creating it with General + Inbox lists if needed, and pinning agents off on the
+    //   newly created Space when global agents mode is 'per_space' so closed content never leaks).
+    // - Persists app_state["inbox_list_id"] pointing to the Inbox list when created or matched.
+    // - Rebuilds `items` (`space_id NOT NULL`, `list_id NOT NULL`), `pages` (`space_id NOT NULL`,
+    //   new optional `list_id`), and `habits` (`space_id NOT NULL`) with all indexes & FTS5 triggers.
+    disableForeignKeys: true,
+    run: (db, nowIso) => {
+      const existingSpaceIds = new Set(
+        (db.prepare("SELECT id FROM spaces").all() as Array<{ id: string }>).map((r) => r.id),
+      );
+      const orphanItemCount = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM items
+               WHERE space_id IS NULL OR space_id NOT IN (SELECT id FROM spaces)`,
+            )
+            .get() as { cnt: number }
+        ).cnt ?? 0,
+      );
+      const orphanPageCount = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM pages
+               WHERE space_id IS NULL OR space_id NOT IN (SELECT id FROM spaces)`,
+            )
+            .get() as { cnt: number }
+        ).cnt ?? 0,
+      );
+      const orphanHabitCount = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM habits
+               WHERE space_id IS NULL OR space_id NOT IN (SELECT id FROM spaces)`,
+            )
+            .get() as { cnt: number }
+        ).cnt ?? 0,
+      );
+
+      const hasInboxSetting = Boolean(
+        db.prepare("SELECT 1 FROM app_state WHERE key = 'inbox_list_id'").get(),
+      );
+
+      const generateUniqueListSlug = (spaceId: string, base: string): string => {
+        let slug = base;
+        let suffix = 2;
+        while (
+          db.prepare("SELECT 1 FROM lists WHERE space_id = ? AND slug = ?").get(spaceId, slug)
+        ) {
+          slug = `${base}-${suffix}`;
+          suffix += 1;
+        }
+        return slug;
+      };
+
+      const insertListRow = (
+        spaceId: string,
+        name: string,
+        baseSlug: string,
+        color: string,
+        position: string,
+        deletedAt: string | null = null,
+      ): string => {
+        const id = randomUUID();
+        const slug = generateUniqueListSlug(spaceId, baseSlug);
+        db.prepare(
+          `INSERT INTO lists
+            (id, space_id, slug, name, description, color, position,
+             settings_json, version, archived_at, deleted_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, '', ?, ?, '{}', 1, NULL, ?, ?, ?)`,
+        ).run(id, spaceId, slug, name, color, position, deletedAt, nowIso, nowIso);
+        return id;
+      };
+
+      const ensurePersonalSpaceAndLists = (): {
+        spaceId: string;
+        generalListId: string;
+        inboxListId: string;
+        createdSpace: boolean;
+      } => {
+        const existingPersonal = db
+          .prepare(
+            `SELECT id, color FROM spaces
+             WHERE deleted_at IS NULL AND archived_at IS NULL
+               AND (slug = 'personal' OR LOWER(TRIM(name)) = 'personal')
+             ORDER BY position ASC, created_at ASC, rowid ASC
+             LIMIT 1`,
+          )
+          .get() as { id: string; color: string } | undefined;
+
+        let spaceId: string;
+        let spaceColor: string;
+        let createdSpace = false;
+
+        if (existingPersonal) {
+          spaceId = existingPersonal.id;
+          spaceColor = existingPersonal.color;
+        } else {
+          createdSpace = true;
+          spaceId = randomUUID();
+          spaceColor = "#10b981";
+          let slug = "personal";
+          let suffix = 2;
+          while (db.prepare("SELECT 1 FROM spaces WHERE slug = ?").get(slug)) {
+            slug = `personal-${suffix}`;
+            suffix += 1;
+          }
+          const nextPos = Number(
+            (
+              db
+                .prepare(
+                  "SELECT COALESCE(MAX(position) + 1, 0) AS next_pos FROM spaces WHERE deleted_at IS NULL",
+                )
+                .get() as { next_pos: number }
+            ).next_pos ?? 0,
+          );
+          db.prepare(
+            `INSERT INTO spaces
+              (id, slug, name, description, icon, color, template, repo_path, position,
+               settings_json, version, archived_at, deleted_at, created_at, updated_at)
+             VALUES (?, ?, 'Personal', 'Everyday goals, life admin, habits, and notes.',
+                     'sun', ?, 'life_area', NULL, ?, '{}', 1, NULL, NULL, ?, ?)`,
+          ).run(spaceId, slug, spaceColor, nextPos, nowIso, nowIso);
+          existingSpaceIds.add(spaceId);
+
+          const defaultStatuses: Array<[string, string, string, number, number]> = [
+            ["backlog", "Backlog", "#94a3b8", 0, 0],
+            ["todo", "To do", "#6366f1", 1, 1],
+            ["in_progress", "In Progress", "#f59e0b", 2, 0],
+            ["done", "Done", "#10b981", 3, 0],
+            ["canceled", "Canceled", "#9ca3af", 4, 0],
+          ];
+          const insertStatus = db.prepare(
+            `INSERT INTO statuses (id, space_id, "group", name, color, position, is_default)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (const [group, name, color, pos, isDefault] of defaultStatuses) {
+            insertStatus.run(randomUUID(), spaceId, group, name, color, pos, isDefault);
+          }
+
+          // Preserve agent isolation: if global agents mode is 'per_space', pin the newly created
+          // Personal Space off so previously hidden No-Space content never opens to agents.
+          const globalAgents = db
+            .prepare(
+              "SELECT global_mode FROM module_configs WHERE module_id = 'agents' AND space_id IS NULL",
+            )
+            .get() as { global_mode: string | null } | undefined;
+          if (globalAgents?.global_mode === "per_space") {
+            db.prepare(
+              `INSERT INTO module_configs
+                (id, module_id, space_id, global_mode, space_enabled, settings_json, updated_at)
+               VALUES (?, 'agents', ?, NULL, 0, '{}', ?)`,
+            ).run(randomUUID(), spaceId, nowIso);
+          }
+        }
+
+        const lists = db
+          .prepare(
+            `SELECT id, slug, name, position FROM lists
+             WHERE space_id = ? AND deleted_at IS NULL AND archived_at IS NULL
+             ORDER BY position ASC, created_at ASC, rowid ASC`,
+          )
+          .all(spaceId) as Array<{ id: string; slug: string; name: string; position: string }>;
+
+        let generalList = lists.find(
+          (l) => l.slug !== "inbox" && l.name.trim().toLowerCase() !== "inbox",
+        );
+        const inboxList = lists.find(
+          (l) => l.slug === "inbox" || l.name.trim().toLowerCase() === "inbox",
+        );
+
+        let generalListId: string;
+        if (generalList) {
+          generalListId = generalList.id;
+        } else {
+          const firstPos = lists[0]?.position ?? null;
+          let pos = "aV";
+          if (firstPos) {
+            try {
+              pos = generateOrderKeyBetween(null, firstPos);
+            } catch {
+              pos = "a0";
+            }
+          }
+          generalListId = insertListRow(spaceId, "General", "general", spaceColor, pos);
+          generalList = { id: generalListId, slug: "general", name: "General", position: pos };
+        }
+
+        let inboxListId: string;
+        if (inboxList) {
+          inboxListId = inboxList.id;
+        } else {
+          const lastPosRow = db
+            .prepare(
+              `SELECT position FROM lists
+               WHERE space_id = ? AND deleted_at IS NULL
+               ORDER BY position DESC LIMIT 1`,
+            )
+            .get(spaceId) as { position: string } | undefined;
+          let pos = "aW";
+          try {
+            pos = generateOrderKeyBetween(lastPosRow?.position ?? null, null);
+          } catch {
+            pos = "aW";
+          }
+          inboxListId = insertListRow(spaceId, "Inbox", "inbox", "#6366f1", pos);
+        }
+
+        return { spaceId, generalListId, inboxListId, createdSpace };
+      };
+
+      if (orphanItemCount > 0 || orphanPageCount > 0 || orphanHabitCount > 0) {
+        const {
+          spaceId: personalSpaceId,
+          generalListId,
+          inboxListId,
+        } = ensurePersonalSpaceAndLists();
+
+        if (!hasInboxSetting) {
+          db.prepare(
+            `INSERT INTO app_state (key, value_json, updated_at)
+             VALUES ('inbox_list_id', ?, ?)
+             ON CONFLICT(key) DO NOTHING`,
+          ).run(JSON.stringify(inboxListId), nowIso);
+        }
+
+        if (orphanItemCount > 0) {
+          const personalStatuses = db
+            .prepare(
+              `SELECT id, "group", is_default FROM statuses
+               WHERE space_id = ?
+               ORDER BY is_default DESC, position ASC`,
+            )
+            .all(personalSpaceId) as Array<{ id: string; group: string; is_default: number }>;
+          const personalStatusIds = new Set(personalStatuses.map((s) => s.id));
+          const defaultOpenStatusId =
+            personalStatuses.find((s) => s.is_default === 1)?.id ??
+            personalStatuses.find((s) => s.group !== "done" && s.group !== "canceled")?.id ??
+            personalStatuses[0]?.id ??
+            null;
+          const doneStatusId =
+            personalStatuses.find((s) => s.group === "done")?.id ?? defaultOpenStatusId;
+
+          const orphanItems = db
+            .prepare(
+              `SELECT id, type, status_id, scheduled_for, waiting_on, completed_at, deleted_at
+               FROM items
+               WHERE space_id IS NULL OR space_id NOT IN (SELECT id FROM spaces)`,
+            )
+            .all() as Array<{
+            id: string;
+            type: string;
+            status_id: string | null;
+            scheduled_for: string | null;
+            waiting_on: string | null;
+            completed_at: string | null;
+            deleted_at: string | null;
+          }>;
+          const updateOrphanItem = db.prepare(
+            `UPDATE items SET space_id = ?, list_id = ?, type = ?, status_id = ? WHERE id = ?`,
+          );
+          for (const it of orphanItems) {
+            const isIntake =
+              it.type === "intake" &&
+              (it.deleted_at !== null || (it.scheduled_for === null && it.waiting_on !== "date"));
+            const targetListId = isIntake ? inboxListId : generalListId;
+            const targetType = it.type === "intake" ? "task" : it.type;
+            const targetStatusId =
+              it.status_id && personalStatusIds.has(it.status_id)
+                ? it.status_id
+                : it.completed_at !== null
+                  ? doneStatusId
+                  : defaultOpenStatusId;
+            updateOrphanItem.run(personalSpaceId, targetListId, targetType, targetStatusId, it.id);
+          }
+        }
+
+        if (orphanPageCount > 0) {
+          // Deduplicate active daily_log pages that would collide with an existing daily_log
+          // in Personal on the same date_key by merging their content cleanly before moving.
+          const orphanDailyLogs = db
+            .prepare(
+              `SELECT id, date_key, content_md
+               FROM pages
+               WHERE (space_id IS NULL OR space_id NOT IN (SELECT id FROM spaces))
+                 AND kind = 'daily_log'
+                 AND date_key IS NOT NULL
+                 AND deleted_at IS NULL`,
+            )
+            .all() as Array<{ id: string; date_key: string; content_md: string }>;
+          const findCollision = db.prepare(
+            `SELECT id, content_md FROM pages
+             WHERE space_id = ? AND kind = 'daily_log' AND date_key = ? AND deleted_at IS NULL`,
+          );
+          const mergeDailyLog = db.prepare(
+            `UPDATE pages SET content_md = ?, version = version + 1, updated_at = ? WHERE id = ?`,
+          );
+          const softDeleteDup = db.prepare(
+            `UPDATE pages SET deleted_at = ?, updated_at = ? WHERE id = ?`,
+          );
+          const seenDateKeys = new Map<string, { id: string; content_md: string }>();
+          for (const orphan of orphanDailyLogs) {
+            const existing =
+              seenDateKeys.get(orphan.date_key) ??
+              (findCollision.get(personalSpaceId, orphan.date_key) as
+                | { id: string; content_md: string }
+                | undefined);
+            if (existing) {
+              const incoming = orphan.content_md.trim();
+              if (incoming.length > 0) {
+                const merged = existing.content_md.trim()
+                  ? `${existing.content_md.trimEnd()}\n\n---\n\n${incoming}`
+                  : orphan.content_md;
+                mergeDailyLog.run(merged, nowIso, existing.id);
+                existing.content_md = merged;
+              }
+              softDeleteDup.run(nowIso, nowIso, orphan.id);
+            } else {
+              seenDateKeys.set(orphan.date_key, { id: orphan.id, content_md: orphan.content_md });
+            }
+          }
+
+          db.prepare(
+            `UPDATE pages SET space_id = ?
+             WHERE space_id IS NULL OR space_id NOT IN (SELECT id FROM spaces)`,
+          ).run(personalSpaceId);
+        }
+
+        if (orphanHabitCount > 0) {
+          db.prepare(
+            `UPDATE habits SET space_id = ?
+             WHERE space_id IS NULL OR space_id NOT IN (SELECT id FROM spaces)`,
+          ).run(personalSpaceId);
+        }
+      } else if (!hasInboxSetting) {
+        // No orphan entities existed; if an active Personal Space already has an active Inbox list,
+        // connect inbox_list_id to it automatically without creating any unexpected Space or List.
+        const personalInbox = db
+          .prepare(
+            `SELECT l.id
+             FROM lists l
+             JOIN spaces s ON s.id = l.space_id
+             WHERE s.deleted_at IS NULL AND s.archived_at IS NULL
+               AND (s.slug = 'personal' OR LOWER(TRIM(s.name)) = 'personal')
+               AND l.deleted_at IS NULL AND l.archived_at IS NULL
+               AND (l.slug = 'inbox' OR LOWER(TRIM(l.name)) = 'inbox')
+             ORDER BY l.position ASC, l.created_at ASC
+             LIMIT 1`,
+          )
+          .get() as { id: string } | undefined;
+        if (personalInbox) {
+          db.prepare(
+            `INSERT INTO app_state (key, value_json, updated_at)
+             VALUES ('inbox_list_id', ?, ?)
+             ON CONFLICT(key) DO NOTHING`,
+          ).run(JSON.stringify(personalInbox.id), nowIso);
+        }
+      }
+
+      // Safety net: ensure EVERY item (including soft-deleted items & items in soft-deleted Spaces)
+      // has a valid list_id in its own Space, and normalize any leftover type = 'intake' to 'task'.
+      const itemsNeedingList = db
+        .prepare(
+          `SELECT i.id, i.space_id
+           FROM items i
+           LEFT JOIN lists l ON l.id = i.list_id
+           WHERE i.list_id IS NULL OR l.id IS NULL OR l.space_id != i.space_id`,
+        )
+        .all() as Array<{ id: string; space_id: string }>;
+      if (itemsNeedingList.length > 0) {
+        const listForSpaceCache = new Map<string, string>();
+        const findListForSpace = db.prepare(
+          `SELECT id FROM lists
+           WHERE space_id = ?
+           ORDER BY (deleted_at IS NOT NULL) ASC, (archived_at IS NOT NULL) ASC, position ASC, created_at ASC, rowid ASC
+           LIMIT 1`,
+        );
+        const getSpaceMeta = db.prepare("SELECT color, deleted_at FROM spaces WHERE id = ?");
+        const attachList = db.prepare("UPDATE items SET list_id = ? WHERE id = ?");
+        for (const row of itemsNeedingList) {
+          let targetListId = listForSpaceCache.get(row.space_id);
+          if (!targetListId) {
+            const found = findListForSpace.get(row.space_id) as { id: string } | undefined;
+            if (found) {
+              targetListId = found.id;
+            } else {
+              const sp = getSpaceMeta.get(row.space_id) as
+                | { color: string; deleted_at: string | null }
+                | undefined;
+              targetListId = insertListRow(
+                row.space_id,
+                "General",
+                "general",
+                sp?.color ?? "#6366f1",
+                "aV",
+                sp?.deleted_at ?? null,
+              );
+            }
+            listForSpaceCache.set(row.space_id, targetListId);
+          }
+          attachList.run(targetListId, row.id);
+        }
+      }
+      db.exec("UPDATE items SET type = 'task' WHERE type = 'intake';");
+
+      // Rebuild items (space_id NOT NULL, list_id NOT NULL), pages (space_id NOT NULL + list_id),
+      // and habits (space_id NOT NULL), preserving rowids, indexes, and FTS5 triggers.
+      db.exec(`
+        DROP TRIGGER IF EXISTS items_ai;
+        DROP TRIGGER IF EXISTS items_ad;
+        DROP TRIGGER IF EXISTS items_au;
+
+        CREATE TABLE items_new (
+          id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          type TEXT NOT NULL DEFAULT 'task'
+            CHECK (type IN ('task', 'intake', 'goal', 'habit')),
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          status_id TEXT REFERENCES statuses(id) ON DELETE RESTRICT,
+          priority TEXT NOT NULL DEFAULT 'none'
+            CHECK (priority IN ('none', 'low', 'medium', 'high', 'urgent')),
+          waiting_on TEXT
+            CHECK (waiting_on IS NULL OR waiting_on IN ('me', 'agent', 'other', 'date')),
+          waiting_note TEXT,
+          agent_ref TEXT,
+          repeat_rule_json TEXT,
+          list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+          cycle_id TEXT REFERENCES cycles(id) ON DELETE SET NULL,
+          label_ids_json TEXT NOT NULL DEFAULT '[]',
+          blocked_by_ids_json TEXT NOT NULL DEFAULT '[]',
+          scheduled_for TEXT,
+          due_at TEXT,
+          estimated_minutes INTEGER
+            CHECK (estimated_minutes IS NULL OR estimated_minutes BETWEEN 1 AND 480),
+          day_slot TEXT
+            CHECK (day_slot IS NULL OR day_slot IN ('morning', 'afternoon', 'evening')),
+          parent_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+          position TEXT NOT NULL DEFAULT 'aV',
+          sibling_position TEXT,
+          fields_json TEXT NOT NULL DEFAULT '{}',
+          meta_json TEXT NOT NULL DEFAULT '{}',
+          source TEXT NOT NULL DEFAULT 'user'
+            CHECK (source IN ('user', 'agent', 'sense')),
+          external_ref TEXT,
+          version INTEGER NOT NULL DEFAULT 1,
+          completed_at TEXT,
+          archived_at TEXT,
+          deleted_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO items_new (
+          rowid, id, space_id, type, title, description, status_id, priority,
+          waiting_on, waiting_note, agent_ref, repeat_rule_json, list_id, cycle_id,
+          label_ids_json, blocked_by_ids_json, scheduled_for, due_at,
+          estimated_minutes, day_slot, parent_id, position, sibling_position,
+          fields_json, meta_json, source, external_ref, version,
+          completed_at, archived_at, deleted_at, created_at, updated_at
+        )
+        SELECT
+          rowid, id, space_id, type, title, description, status_id, priority,
+          waiting_on, waiting_note, agent_ref, repeat_rule_json, list_id, cycle_id,
+          label_ids_json, blocked_by_ids_json, scheduled_for, due_at,
+          estimated_minutes, day_slot, parent_id, position, sibling_position,
+          fields_json, meta_json, source, external_ref, version,
+          completed_at, archived_at, deleted_at, created_at, updated_at
+        FROM items;
+
+        DROP TABLE items;
+        ALTER TABLE items_new RENAME TO items;
+
+        CREATE INDEX idx_items_space_status_pos
+          ON items(space_id, status_id, position) WHERE deleted_at IS NULL;
+        CREATE INDEX idx_items_scheduled
+          ON items(scheduled_for) WHERE deleted_at IS NULL AND archived_at IS NULL;
+        CREATE INDEX idx_items_list_intake
+          ON items(list_id, scheduled_for) WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL;
+        CREATE UNIQUE INDEX idx_items_external_ref
+          ON items(source, external_ref) WHERE external_ref IS NOT NULL AND deleted_at IS NULL;
+        CREATE INDEX idx_items_waiting_on
+          ON items(waiting_on) WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL;
+        CREATE INDEX idx_items_parent ON items(parent_id);
+        CREATE INDEX idx_items_status_id ON items(status_id);
+        CREATE INDEX idx_items_cycle ON items(cycle_id);
+        CREATE INDEX idx_items_space_id ON items(space_id);
+        CREATE INDEX idx_items_list ON items(list_id);
+        CREATE INDEX idx_items_has_blockers
+          ON items(id) WHERE deleted_at IS NULL AND blocked_by_ids_json != '[]';
+        CREATE INDEX idx_items_completed_at
+          ON items(completed_at)
+          WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NOT NULL;
+        CREATE INDEX idx_items_due_at
+          ON items(due_at)
+          WHERE deleted_at IS NULL AND archived_at IS NULL AND due_at IS NOT NULL;
+        CREATE INDEX idx_items_archived_at
+          ON items(archived_at DESC)
+          WHERE deleted_at IS NULL AND archived_at IS NOT NULL;
+        CREATE INDEX idx_items_deleted_at
+          ON items(deleted_at DESC)
+          WHERE deleted_at IS NOT NULL;
+        CREATE INDEX idx_items_open_agent_ref
+          ON items(updated_at DESC)
+          WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL
+            AND agent_ref IS NOT NULL AND TRIM(agent_ref) != '';
+        CREATE INDEX idx_items_parent_sibling_pos
+          ON items(parent_id, sibling_position)
+          WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+        CREATE INDEX idx_items_updated_id
+          ON items(updated_at DESC, id ASC)
+          WHERE deleted_at IS NULL;
+
+        CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+          INSERT INTO items_fts(rowid, title, description)
+          VALUES (new.rowid, new.title, new.description);
+        END;
+
+        CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+          INSERT INTO items_fts(items_fts, rowid, title, description)
+          VALUES ('delete', old.rowid, old.title, old.description);
+        END;
+
+        CREATE TRIGGER items_au AFTER UPDATE OF title, description ON items
+        WHEN old.title IS NOT new.title OR old.description IS NOT new.description BEGIN
+          INSERT INTO items_fts(items_fts, rowid, title, description)
+          VALUES ('delete', old.rowid, old.title, old.description);
+          INSERT INTO items_fts(rowid, title, description)
+          VALUES (new.rowid, new.title, new.description);
+        END;
+
+        INSERT INTO items_fts(items_fts) VALUES('rebuild');
+
+        DROP TRIGGER IF EXISTS pages_ai;
+        DROP TRIGGER IF EXISTS pages_ad;
+        DROP TRIGGER IF EXISTS pages_au;
+
+        CREATE TABLE pages_new (
+          id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          list_id TEXT REFERENCES lists(id) ON DELETE SET NULL,
+          kind TEXT NOT NULL DEFAULT 'doc' CHECK (kind IN ('doc', 'daily_log')),
+          date_key TEXT,
+          title TEXT NOT NULL,
+          content_md TEXT NOT NULL DEFAULT '',
+          linked_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+          version INTEGER NOT NULL DEFAULT 1,
+          deleted_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO pages_new (
+          rowid, id, space_id, list_id, kind, date_key, title, content_md,
+          linked_item_id, version, deleted_at, created_at, updated_at
+        )
+        SELECT
+          rowid, id, space_id, NULL, kind, date_key, title, content_md,
+          linked_item_id, version, deleted_at, created_at, updated_at
+        FROM pages;
+
+        DROP TABLE pages;
+        ALTER TABLE pages_new RENAME TO pages;
+
+        CREATE INDEX idx_pages_space ON pages(space_id);
+        CREATE INDEX idx_pages_list ON pages(list_id);
+        CREATE INDEX idx_pages_linked_item ON pages(linked_item_id);
+        CREATE UNIQUE INDEX idx_pages_daily_unique
+          ON pages(space_id, date_key)
+          WHERE kind = 'daily_log' AND date_key IS NOT NULL AND deleted_at IS NULL;
+        CREATE INDEX idx_pages_space_updated
+          ON pages(space_id, updated_at DESC)
+          WHERE deleted_at IS NULL;
+        CREATE INDEX idx_pages_deleted_at
+          ON pages(deleted_at DESC)
+          WHERE deleted_at IS NOT NULL;
+        CREATE INDEX idx_pages_updated_id
+          ON pages(updated_at DESC, id ASC)
+          WHERE deleted_at IS NULL;
+        CREATE INDEX idx_pages_space_updated_id
+          ON pages(space_id, updated_at DESC, id ASC)
+          WHERE deleted_at IS NULL;
+
+        CREATE TRIGGER pages_ai AFTER INSERT ON pages BEGIN
+          INSERT INTO pages_fts(rowid, title, content_md)
+          VALUES (new.rowid, new.title, new.content_md);
+        END;
+
+        CREATE TRIGGER pages_ad AFTER DELETE ON pages BEGIN
+          INSERT INTO pages_fts(pages_fts, rowid, title, content_md)
+          VALUES ('delete', old.rowid, old.title, old.content_md);
+        END;
+
+        CREATE TRIGGER pages_au AFTER UPDATE OF title, content_md ON pages
+        WHEN old.title IS NOT new.title OR old.content_md IS NOT new.content_md BEGIN
+          INSERT INTO pages_fts(pages_fts, rowid, title, content_md)
+          VALUES ('delete', old.rowid, old.title, old.content_md);
+          INSERT INTO pages_fts(rowid, title, content_md)
+          VALUES (new.rowid, new.title, new.content_md);
+        END;
+
+        INSERT INTO pages_fts(pages_fts) VALUES('rebuild');
+
+        CREATE TABLE habits_new (
+          id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          cadence TEXT NOT NULL DEFAULT 'daily'
+            CHECK (cadence IN ('daily', 'weekdays', 'weekly')),
+          target_per_week INTEGER NOT NULL DEFAULT 7
+            CHECK (target_per_week BETWEEN 1 AND 7),
+          target_history_json TEXT NOT NULL DEFAULT '[]',
+          position TEXT NOT NULL DEFAULT '',
+          breaks_json TEXT NOT NULL DEFAULT '[]',
+          daily_target REAL CHECK (daily_target IS NULL OR daily_target > 0),
+          unit TEXT NOT NULL DEFAULT '',
+          color TEXT NOT NULL DEFAULT '#10b981',
+          archived_at TEXT,
+          deleted_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO habits_new (
+          id, space_id, title, description, cadence, target_per_week,
+          target_history_json, position, breaks_json, daily_target, unit,
+          color, archived_at, deleted_at, created_at, updated_at
+        )
+        SELECT
+          id, space_id, title, description, cadence, target_per_week,
+          target_history_json, position, breaks_json, daily_target, unit,
+          color, archived_at, deleted_at, created_at, updated_at
+        FROM habits;
+
+        DROP TABLE habits;
+        ALTER TABLE habits_new RENAME TO habits;
+
+        CREATE INDEX idx_habits_space ON habits(space_id);
+        CREATE INDEX idx_habits_active
+          ON habits(space_id) WHERE deleted_at IS NULL AND archived_at IS NULL;
+        CREATE INDEX idx_habits_deleted_at
+          ON habits(deleted_at DESC) WHERE deleted_at IS NOT NULL;
+      `);
+    },
+  },
 ];
 
 /**

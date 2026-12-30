@@ -63,16 +63,16 @@ describe("Undo/Redo integrity regressions", () => {
       expect(core.getItem(sub.id)?.spaceId).toBe(spaceB.space.id);
 
       // Batch undo of a Space move into a deleted Space also refuses with the same message
-      const item2 = core.createItem({ spaceId: spaceB.space.id, title: "Moved to No Space" });
+      const item2 = core.createItem({ spaceId: spaceB.space.id, title: "Moved to Target" });
       core.restoreFromTrash({ entityType: "space", id: spaceA.space.id });
       core.updateItem(item2.id, { spaceId: spaceA.space.id });
-      core.updateItem(item2.id, { spaceId: null }, { batchId: "move-out-of-a" });
+      core.updateItem(item2.id, { spaceId: spaceB.space.id }, { batchId: "move-out-of-a" });
       core.deleteSpace(spaceA.space.id);
 
       expect(() => core.undoBatch("move-out-of-a")).toThrow(
         "Can't move this item back because that Space is in the Trash. Restore the Space first.",
       );
-      expect(core.getItem(item2.id)?.spaceId).toBeNull();
+      expect(core.getItem(item2.id)?.spaceId).toBe(spaceB.space.id);
 
       // Once Origin is restored from Trash, undoing the move succeeds cleanly (and pulls subtask along)
       core.restoreFromTrash({ entityType: "space", id: spaceA.space.id });
@@ -120,21 +120,21 @@ describe("Undo/Redo integrity regressions", () => {
       );
       expect(core.getHabit(habit.id)?.spaceId).toBe(spaceB.space.id);
 
-      // Moving to No Space (null) and deleting origin also refuses cleanly
+      // Moving to another Space and deleting origin also refuses cleanly
       core.restoreFromTrash({ entityType: "space", id: spaceA.space.id });
       const habit2 = core.createHabit({ spaceId: spaceA.space.id, title: "Walk" });
-      core.updateHabit(habit2.id, { spaceId: null });
-      const moveToNone = core
+      core.updateHabit(habit2.id, { spaceId: spaceB.space.id });
+      const moveToB = core
         .listEvents({ limit: 5 })
         .find((ev) => ev.action === "habit.updated" && ev.entityId === habit2.id);
-      expect(moveToNone).toBeDefined();
-      if (!moveToNone) return;
+      expect(moveToB).toBeDefined();
+      if (!moveToB) return;
       core.deleteSpace(spaceA.space.id);
 
-      expect(() => core.undoEvent(moveToNone.id)).toThrow(
+      expect(() => core.undoEvent(moveToB.id)).toThrow(
         "Can't move this habit back because that Space is in the Trash. Restore the Space first.",
       );
-      expect(core.getHabit(habit2.id)?.spaceId).toBeNull();
+      expect(core.getHabit(habit2.id)?.spaceId).toBe(spaceB.space.id);
     });
   });
 

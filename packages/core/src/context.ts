@@ -53,6 +53,10 @@ export interface ListItemsFilter {
   topLevelOnly?: boolean;
   type?: ItemType;
   excludeType?: ItemType;
+  /** SSOT Intake view: top-level open unscheduled non-Later items inside `inboxListId`. */
+  intakeOnly?: boolean;
+  /** Excludes items currently in Intake (`inboxListId` unscheduled non-Later top-level items). */
+  excludeIntake?: boolean;
   priority?: ItemPriority | readonly ItemPriority[];
   scheduledFor?: string;
   scheduledFrom?: string;
@@ -104,6 +108,7 @@ export interface ListItemsFilter {
 export interface ListPagesFilter {
   idPrefix?: string;
   spaceId?: string | null;
+  listId?: string | null;
   agentSpaceScope?: AgentSpaceScope;
   kind?: PageKind;
   dateKey?: string;

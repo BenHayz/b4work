@@ -341,7 +341,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   );
 
   const change = useMutation({
-    mutationFn: (patch: Pick<UpdatePageInput, "spaceId" | "linkedItemId">) =>
+    mutationFn: (patch: Pick<UpdatePageInput, "spaceId" | "listId" | "linkedItemId">) =>
       api.updatePage(page.id, patch),
     onSuccess: ({ page: updated }, patch) => {
       keepPage(queryClient, updated);
@@ -644,9 +644,15 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
           <SpaceMenu
             page={page}
             spaces={spaces}
-            canHaveNoSpace={canHaveNoSpace}
             onChange={(spaceId) => change.mutate({ spaceId })}
           />
+          {page.kind === "doc" && (
+            <ListMenu
+              page={page}
+              spaces={spaces}
+              onChange={(listId) => change.mutate({ listId })}
+            />
+          )}
           <EditedBy
             edit={lastEdit.data}
             status={state.status}
@@ -805,8 +811,7 @@ function TextWithoutEditor({ markdown }: { markdown: string }) {
 function SpaceMenu(props: {
   page: Page;
   spaces: readonly SpaceWithMeta[];
-  canHaveNoSpace: boolean;
-  onChange: (spaceId: string | null) => void;
+  onChange: (spaceId: string) => void;
 }) {
   const { spaceId } = props.page;
   const choices = pickableSpaces(props.spaces, spaceId).filter(
@@ -816,7 +821,6 @@ function SpaceMenu(props: {
   );
   if (choices.length === 0) return null;
   const currentSpace = choices.find(({ space }) => space.id === spaceId)?.space;
-  const showNoSpace = props.canHaveNoSpace || spaceId === null;
   return (
     <Menu
       tool
@@ -826,28 +830,63 @@ function SpaceMenu(props: {
           ? currentSpace.archivedAt
             ? `${currentSpace.name} (archived)`
             : currentSpace.name
-          : "No Space"
+          : "Space"
+      }
+      groups={[
+        {
+          entries: choices.map(({ space: { id, name, color, archivedAt } }) => ({
+            label: archivedAt ? `${name} (archived)` : name,
+            color,
+            checked: spaceId === id,
+            onSelect: () => {
+              if (spaceId !== id) props.onChange(id);
+            },
+          })),
+        },
+      ]}
+    />
+  );
+}
+
+function ListMenu(props: {
+  page: Page;
+  spaces: readonly SpaceWithMeta[];
+  onChange: (listId: string | null) => void;
+}) {
+  const { spaceId, listId } = props.page;
+  const spaceEntry = props.spaces.find(({ space }) => space.id === spaceId);
+  const lists = (spaceEntry?.lists ?? []).filter(
+    (list) => list.archivedAt === null || list.id === listId,
+  );
+  if (lists.length === 0) return null;
+  const currentList = listId ? lists.find((l) => l.id === listId) : undefined;
+  return (
+    <Menu
+      tool
+      label="List"
+      value={
+        currentList
+          ? currentList.archivedAt
+            ? `${currentList.name} (archived)`
+            : currentList.name
+          : "No list"
       }
       groups={[
         {
           entries: [
-            ...(showNoSpace
-              ? [
-                  {
-                    label: "No Space",
-                    checked: spaceId === null,
-                    onSelect: () => {
-                      if (spaceId !== null) props.onChange(null);
-                    },
-                  },
-                ]
-              : []),
-            ...choices.map(({ space: { id, name, color, archivedAt } }) => ({
-              label: archivedAt ? `${name} (archived)` : name,
-              color,
-              checked: spaceId === id,
+            {
+              label: "No list (whole Space)",
+              checked: listId === null,
               onSelect: () => {
-                if (spaceId !== id) props.onChange(id);
+                if (listId !== null) props.onChange(null);
+              },
+            },
+            ...lists.map((list) => ({
+              label: list.archivedAt ? `${list.name} (archived)` : list.name,
+              color: list.color,
+              checked: listId === list.id,
+              onSelect: () => {
+                if (listId !== list.id) props.onChange(list.id);
               },
             })),
           ],

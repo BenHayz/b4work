@@ -1295,13 +1295,11 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
       if (items.length === 0) return null;
       const it = rng.pick(items);
       const spaces = core.listSpaces();
-      const targets: Array<string | null> = [null, ...spaces.map((s) => s.id)].filter(
-        (sid) => sid !== it.spaceId,
-      );
+      const targets = spaces.map((s) => s.id).filter((sid) => sid !== it.spaceId);
       if (targets.length === 0) return null;
       const dest = rng.pick(targets);
       core.updateItem(it.id, { spaceId: dest });
-      return `moveSpace(${it.title}->${dest?.slice(0, 6) ?? "none"})`;
+      return `moveSpace(${it.title}->${dest.slice(0, 6)})`;
     },
   },
   {
@@ -1465,9 +1463,10 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
       }
       if (mode === 1) {
         const spaces = core.listSpaces();
-        const dest = spaces.length > 0 && rng.bool(0.7) ? rng.pick(spaces).id : null;
+        if (spaces.length === 0) return null;
+        const dest = rng.pick(spaces).id;
         core.bulkUpdateItems({ ids, patch: { spaceId: dest } });
-        return `bulkUpdate(space:${ids.length}->${dest?.slice(0, 6) ?? "none"})`;
+        return `bulkUpdate(space:${ids.length}->${dest.slice(0, 6)})`;
       }
       core.bulkUpdateItems({
         ids,

@@ -111,6 +111,7 @@ function makeItem(overrides: Partial<Item> = {}): Item {
   return {
     id: "item-1",
     spaceId: "sp-1",
+    listId: "list-1",
     cycleId: null,
     type: "task",
     title: "Default Task",
@@ -257,6 +258,7 @@ function makeBootstrap(overrides: Partial<BootstrapPayload> = {}): BootstrapPayl
     ],
     recentEvents: [],
     activeFocusSession: null,
+    inboxListId: null,
     counts: {
       intake: 0,
       today: 0,
@@ -344,7 +346,7 @@ describe("Wave 18B & 18C (v1.1.0) Daily-Driver View Craft & Cmd+K v1.1", () => {
     );
     unmountViews();
 
-    // Opus NEW-MF-3: mixed bulk "Schedule Today" (waitingOn="date" + waitingOn="me") passes ONE shared batchId!
+    // Bulk "Schedule Today" on Later items passes ONE shared batchId!
     const dateItem = makeItem({
       id: "mix-date-1",
       title: "Date Parked",
@@ -352,19 +354,16 @@ describe("Wave 18B & 18C (v1.1.0) Daily-Driver View Craft & Cmd+K v1.1", () => {
       waitingOn: "date",
       scheduledFor: null,
     });
-    const meItem = makeItem({
+    const secondDateItem = makeItem({
       id: "mix-me-1",
-      title: "Me Personal Parked",
-      spaceId: null,
-      waitingOn: "me",
+      title: "Second Parked",
+      spaceId: "sp-1",
+      waitingOn: "date",
       scheduledFor: null,
     });
     vi.spyOn(api, "listItems").mockImplementation(async (params) => {
       if (params?.waitingOn === "date") {
-        return { items: [dateItem], total: 1, hasMore: false, subtaskCounts: {} };
-      }
-      if (params?.unscheduled) {
-        return { items: [meItem], total: 1, hasMore: false, subtaskCounts: {} };
+        return { items: [dateItem, secondDateItem], total: 2, hasMore: false, subtaskCounts: {} };
       }
       return { items: [], total: 0, hasMore: false, subtaskCounts: {} };
     });

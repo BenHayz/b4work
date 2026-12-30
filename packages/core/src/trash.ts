@@ -2114,7 +2114,40 @@ export function purgeFromTrash(
           ]);
           deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
 
-          ctx.conn.db.prepare("UPDATE items SET list_id = NULL WHERE list_id = ?").run(list.id);
+          // Reassign any remaining trashed items pointing to this list to another list in the
+          // same Space so purging the list never fails NOT NULL or silently drops trashed items.
+          const fallbackList = ctx.conn.db
+            .prepare(
+              `SELECT id FROM lists
+               WHERE space_id = ? AND id != ?
+               ORDER BY (deleted_at IS NOT NULL) ASC, (archived_at IS NOT NULL) ASC, position ASC, created_at ASC
+               LIMIT 1`,
+            )
+            .get(list.spaceId, list.id) as { id: string } | undefined;
+          if (fallbackList) {
+            ctx.conn.db
+              .prepare("UPDATE items SET list_id = ? WHERE list_id = ?")
+              .run(fallbackList.id, list.id);
+          } else {
+            const orphanItemIds = (
+              ctx.conn.db.prepare("SELECT id FROM items WHERE list_id = ?").all(list.id) as Array<{
+                id: string;
+              }>
+            ).map((r) => r.id);
+            if (orphanItemIds.length > 0) {
+              const orphanJson = JSON.stringify(orphanItemIds);
+              ctx.conn.db
+                .prepare(
+                  "DELETE FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
+                )
+                .run(orphanJson);
+              ctx.conn.db
+                .prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))")
+                .run(orphanJson);
+              ctx.conn.db.exec("INSERT INTO items_fts(items_fts) VALUES('optimize');");
+            }
+          }
+          ctx.conn.db.prepare("UPDATE pages SET list_id = NULL WHERE list_id = ?").run(list.id);
           ctx.conn.db.prepare("DELETE FROM lists WHERE id = ?").run(list.id);
 
           return { entityType: "list" as const, id: list.id, title: list.name };
@@ -2451,13 +2484,6 @@ export function purgeFromTrash(
                 "UPDATE items SET parent_id = NULL WHERE parent_id IN (SELECT value FROM json_each(?))",
               )
               .run(itemIdsJson);
-          }
-          if (listIds.length > 0) {
-            ctx.conn.db
-              .prepare(
-                "UPDATE items SET list_id = NULL WHERE list_id IN (SELECT value FROM json_each(?))",
-              )
-              .run(JSON.stringify(listIds));
           }
           if (cycleIds.length > 0) {
             ctx.conn.db

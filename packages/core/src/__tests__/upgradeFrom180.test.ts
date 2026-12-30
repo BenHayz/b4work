@@ -76,7 +76,29 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(42);
+      expect(liveMigs).toBe(43);
+      // Verify core:33 enforced strict Space root (zero null space_id or list_id)
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NULL OR list_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM pages WHERE space_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM habits WHERE space_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
       // Verify core:31 + core:32 migrated to pure Space -> Lists and attached all Space items cleanly
       expect(
         core.conn.db
@@ -282,7 +304,29 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(42);
+      expect(liveMigs).toBe(43);
+      // Verify core:33 enforced strict Space root (zero null space_id or list_id)
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NULL OR list_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM pages WHERE space_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM habits WHERE space_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
       // Verify core:31 + core:32 migrated to pure Space -> Lists and attached all Space items cleanly
       expect(
         core.conn.db

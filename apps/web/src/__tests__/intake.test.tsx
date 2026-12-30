@@ -17,20 +17,55 @@ import {
 
 interface Queues {
   intake?: Item[];
-  /** Tasks without a Space or a day. */
-  nowhereElse?: Item[];
   putOff?: Item[];
 }
 
-function openIntake({ intake = [], nowhereElse = [], putOff = [] }: Queues) {
+function openIntake({ intake = [], putOff = [] }: Queues) {
   vi.spyOn(api, "listItems").mockImplementation(async (params) =>
-    itemPage(params?.type === "intake" ? intake : params?.unscheduled ? nowhereElse : putOff),
+    itemPage(params?.intake ? intake : putOff),
   );
   const updateItem = vi.spyOn(api, "updateItem").mockImplementation(async (id, patch) => {
     const { expectedVersion: _, ...change } = patch;
     return { item: { ...makeItem(id), ...change, version: 2 } as Item };
   });
-  const bootstrap = makeBootstrap({ spaces: [makeSpace("home", "Home")] });
+  const personalSpace = makeSpace("personal", "Personal", {
+    lists: [
+      {
+        id: "list-general",
+        spaceId: "personal",
+        slug: "general",
+        name: "General",
+        description: "",
+        color: "#10b981",
+        position: "a0",
+        version: 1,
+        archivedAt: null,
+        openItems: 0,
+        doneItems: 0,
+        totalItems: 0,
+        inProgressItems: 0,
+      },
+      {
+        id: "list-inbox",
+        spaceId: "personal",
+        slug: "inbox",
+        name: "Inbox",
+        description: "",
+        color: "#6366f1",
+        position: "a1",
+        version: 1,
+        archivedAt: null,
+        openItems: 0,
+        doneItems: 0,
+        totalItems: 0,
+        inProgressItems: 0,
+      },
+    ],
+  });
+  const bootstrap = makeBootstrap({
+    spaces: [personalSpace, makeSpace("home", "Home")],
+    inboxListId: "list-inbox",
+  });
   const module = bootstrap.modules.find(({ manifest }) => manifest.id === "intake");
   if (!module) throw new Error("Intake is missing");
   show(<IntakeView bootstrap={bootstrap} moduleState={module} onOpenItem={() => {}} />);
@@ -74,17 +109,20 @@ describe("Intake", () => {
     );
   });
 
-  it("shows an item once in Later, also when it is there for two reasons", async () => {
-    const both = makeItem("Paint the fence", { waitingOn: "date" });
-    openIntake({ nowhereElse: [makeItem("Sort photos"), both], putOff: [both] });
+  it("shows put-off items in Later", async () => {
+    const first = makeItem("Sort photos", { waitingOn: "date" });
+    const second = makeItem("Paint the fence", { waitingOn: "date" });
+    openIntake({ putOff: [first, second] });
     fireEvent.click(await screen.findByRole("button", { name: "Later (2)" }));
     expect(shownItems()).toEqual(["Sort photos", "Paint the fence"]);
   });
 
   it("changes several items at once in one atomic request, and Undo takes it back", async () => {
     openIntake({
-      nowhereElse: [makeItem("Ask Sam", { waitingOn: "other" })],
-      putOff: [makeItem("Paint the fence", { waitingOn: "date" })],
+      putOff: [
+        makeItem("Ask Sam", { waitingOn: "date" }),
+        makeItem("Paint the fence", { waitingOn: "date" }),
+      ],
     });
     const bulkUpdate = vi
       .spyOn(api, "bulkUpdateItems")
@@ -111,8 +149,10 @@ describe("Intake", () => {
 
   it("keeps the selection when a bulk change fails", async () => {
     openIntake({
-      nowhereElse: [makeItem("Ask Sam", { waitingOn: "other" })],
-      putOff: [makeItem("Paint the fence", { waitingOn: "date" })],
+      putOff: [
+        makeItem("Ask Sam", { waitingOn: "date" }),
+        makeItem("Paint the fence", { waitingOn: "date" }),
+      ],
     });
     const bulkUpdate = vi
       .spyOn(api, "bulkUpdateItems")
@@ -129,7 +169,11 @@ describe("Intake", () => {
   it("says where a new item went, unless it is right here", async () => {
     openIntake({});
     const createItem = vi.spyOn(api, "createItem").mockImplementation(async (input) => ({
-      item: makeItem(input.title, input as Partial<Item>),
+      item: makeItem(input.title, {
+        ...(input as Partial<Item>),
+        spaceId: input.spaceId ?? "personal",
+        listId: input.spaceId ? "list-other" : "list-inbox",
+      }),
     }));
     const capture = async (text: string) => {
       fireEvent.change(screen.getByLabelText("Add something to Intake"), {
@@ -168,7 +212,7 @@ describe("Intake", () => {
     );
   });
 
-  it("shows since dates on put-off Later rows, hides it on unspaced tasks, and toggles sort order", async () => {
+  it("shows since dates on put-off Later rows, hides it when missing, and toggles sort order", async () => {
     const older = makeItem("Paint the shed", {
       waitingOn: "date",
       meta: { waitingSince: "2026-10-05T12:00:00.000Z" },
@@ -177,11 +221,11 @@ describe("Intake", () => {
       waitingOn: "date",
       meta: { waitingSince: "2026-12-10T12:00:00.000Z" },
     });
-    const unspaced = makeItem("Sort photos");
-    openIntake({ nowhereElse: [unspaced], putOff: [newer, older] });
+    const noTimestamp = makeItem("Sort photos", { waitingOn: "date" });
+    openIntake({ putOff: [noTimestamp, newer, older] });
 
     fireEvent.click(await screen.findByRole("button", { name: "Later (3)" }));
-    // Defaults to Longest first, with unspaced/never-put-off tasks predictably last
+    // Defaults to Longest first, with items lacking waitingSince predictably last
     expect(shownItems()).toEqual(["Paint the shed", "Clean garage", "Sort photos"]);
     expect(rowOf("Paint the shed").getByText("since Oct 5")).toBeTruthy();
     expect(rowOf("Clean garage").getByText("since Dec 10")).toBeTruthy();

@@ -1,5 +1,6 @@
 import type { Item } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
+import { Link } from "@tanstack/react-router";
 import { Clock, Inbox, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
@@ -24,15 +25,8 @@ import { SelectToggle } from "../../ui/SelectToggle.tsx";
 import type { ModuleRouteProps } from "../types.ts";
 import { IntakeRow } from "./IntakeRow.tsx";
 
-/** Nobody decided yet what to do with these. */
-const UNDECIDED: ListItemsParams = { spaceId: null, type: "intake", includeCompleted: false };
-/** Without a Space or a day, no other page would show these tasks. */
-const NOWHERE_ELSE: ListItemsParams = {
-  spaceId: null,
-  type: "task",
-  unscheduled: true,
-  includeCompleted: false,
-};
+/** Nobody decided yet what to do with these (open, unscheduled items in the configured Inbox list). */
+const UNDECIDED: ListItemsParams = { intake: true, includeCompleted: false };
 const PUT_OFF: ListItemsParams = { waitingOn: "date", includeCompleted: false };
 
 type Tab = "intake" | "later";
@@ -79,22 +73,14 @@ export default function IntakeView(props: ModuleRouteProps) {
     params: UNDECIDED,
     enabled: true,
   });
-  const nowhereElse = useItemPages({
-    queryKey: queryKeys.laterItems(),
-    params: NOWHERE_ELSE,
-    enabled: true,
-  });
   const putOff = useItemPages({
     queryKey: queryKeys.waitingItems("date"),
     params: PUT_OFF,
     enabled: true,
   });
   const laterItems = useMemo(() => {
-    // A task that is put off and has no Space is in both
-    const all = [...nowhereElse.items, ...putOff.items];
-    const unique = [...new Map(all.map((item) => [item.id, item])).values()];
     const dir = laterSort === "oldest" ? 1 : -1;
-    return unique
+    return putOff.items
       .map((item, idx) => ({ item, idx, since: putOffTimestamp(item) }))
       .sort((a, b) => {
         if (a.since !== null && b.since !== null) {
@@ -108,10 +94,10 @@ export default function IntakeView(props: ModuleRouteProps) {
         return a.idx - b.idx;
       })
       .map(({ item }) => item);
-  }, [nowhereElse.items, putOff.items, laterSort]);
+  }, [putOff.items, laterSort]);
 
   const items = tab === "intake" ? intake.items : laterItems;
-  const sources = tab === "intake" ? [intake] : [nowhereElse, putOff];
+  const sources = tab === "intake" ? [intake] : [putOff];
   const isLoaded = sources.every((source) => source.isLoaded);
   const failed = sources.filter((source) => source.retry);
   const unfinished = sources.filter((source) => source.remaining > 0);
@@ -143,11 +129,22 @@ export default function IntakeView(props: ModuleRouteProps) {
     resetKey: tab,
   });
 
-  /** With a Space or a day, a new item is on another page. */
+  const inboxTarget = useMemo(() => {
+    if (!bootstrap.inboxListId) return null;
+    for (const entry of bootstrap.spaces) {
+      const list = (entry.lists ?? []).find((l) => l.id === bootstrap.inboxListId);
+      if (list) return { space: entry.space, list };
+    }
+    return null;
+  }, [bootstrap.inboxListId, bootstrap.spaces]);
+
+  /** With another list/Space or a day, a new item is on another page. */
   function describeOtherPlace(item: Item): string | null {
-    const space = index.spaceById.get(item.spaceId ?? "")?.space;
+    if (item.scheduledFor) return `for ${dayInWords(item.scheduledFor, todayKey)}`;
+    if (bootstrap.inboxListId && item.listId === bootstrap.inboxListId) return null;
+    const space = index.spaceById.get(item.spaceId)?.space;
     if (space) return `to ${space.name}`;
-    return item.scheduledFor && `for ${dayInWords(item.scheduledFor, todayKey)}`;
+    return null;
   }
 
   const linkDrop = useLinkDrop({
@@ -182,9 +179,31 @@ export default function IntakeView(props: ModuleRouteProps) {
         <div>
           <h1 className="text-xl font-semibold text-ink-primary">Intake &amp; Later</h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            {tab === "intake"
-              ? "New items wait here until you give them a Space or a day."
-              : "What you put off, and tasks without a Space or a day."}
+            {tab === "intake" ? (
+              inboxTarget ? (
+                <>
+                  Items in{" "}
+                  <Link
+                    to="/s/$slug/l/$listSlug"
+                    params={{ slug: inboxTarget.space.slug, listSlug: inboxTarget.list.slug }}
+                    className="font-medium text-ink-primary underline decoration-border-strong underline-offset-2 hover:text-accent"
+                  >
+                    {inboxTarget.space.name} / {inboxTarget.list.name}
+                  </Link>{" "}
+                  wait here until you give them a day or move them.{" "}
+                  <Link
+                    to="/settings/general"
+                    className="text-link underline decoration-border-strong underline-offset-2"
+                  >
+                    Change list
+                  </Link>
+                </>
+              ) : (
+                "New items wait here until you give them a day or move them to another list."
+              )
+            ) : (
+              "Items you put off for later."
+            )}
           </p>
         </div>
         <fieldset
@@ -195,7 +214,7 @@ export default function IntakeView(props: ModuleRouteProps) {
             Intake ({intake.total})
           </TabButton>
           <TabButton icon={Clock} pressed={tab === "later"} onClick={() => showTab("later")}>
-            Later ({laterItems.length + nowhereElse.remaining + putOff.remaining})
+            Later ({putOff.total})
           </TabButton>
         </fieldset>
       </header>

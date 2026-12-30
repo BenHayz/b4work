@@ -1532,20 +1532,11 @@ function readScopedItem(ctx: CoreContext, id: string, scope?: AgentSpaceScope): 
     })()
       ? item.cycleId
       : null;
-  const listId =
-    item.listId &&
-    (() => {
-      const list = ctx.getList(item.listId);
-      return list !== null && isSpaceInAgentScope(list.spaceId, scope);
-    })()
-      ? item.listId
-      : null;
 
   return {
     ...item,
     parentId,
     cycleId,
-    listId,
     blockedByIds: visibleBlockedByIds,
     labelIds: visibleLabelIds,
     meta: nextMeta,

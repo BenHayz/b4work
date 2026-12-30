@@ -62,6 +62,7 @@ import type {
   HandoffToAgentInput,
   HandoffToAgentResult,
   HistoryEntry,
+  InboxSettings,
   InstantiateItemTemplateInput,
   InstantiateItemTemplateResult,
   Item,
@@ -212,6 +213,7 @@ import { deleteUnusedFiles, getFilesDir, inspectFileStorage } from "./files.ts";
 import * as firstStepsDomain from "./firstSteps.ts";
 import * as focusDomain from "./focus.ts";
 import * as habitsDomain from "./habits.ts";
+import * as inboxDomain from "./inbox.ts";
 import * as itemBacklinksDomain from "./itemBacklinks.ts";
 import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import * as itemsDomain from "./items.ts";
@@ -2147,6 +2149,22 @@ export class B4WorkCore {
     }
     writeAppState(this.ctx, bootstrapDomain.DAILY_CAPACITY_MINUTES_KEY, minutes);
     return minutes;
+  }
+
+  getInboxSettings(): InboxSettings {
+    return inboxDomain.getInboxSettings(this.ctx);
+  }
+
+  readInboxListId(): string | null {
+    return inboxDomain.readInboxListId(this.ctx);
+  }
+
+  getInboxList(): { space: Space; list: SpaceList } | null {
+    return inboxDomain.getInboxList(this.ctx);
+  }
+
+  setInboxListId(listId: string | null, options: MutationOptions = {}): InboxSettings {
+    return inboxDomain.setInboxListId(this.ctx, listId, options);
   }
 
   getVaultMirrorDir(): string | null {

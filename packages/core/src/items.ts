@@ -86,6 +86,14 @@ import { isPutOff, putsDeadlineOff } from "./deadlines.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { findActiveFocusSessionsForItems, unlinkActiveFocusSessionsForItems } from "./focus.ts";
 import { resolveEntityId } from "./ids.ts";
+import {
+  buildIntakeSql,
+  ensureDefaultList,
+  ensureInboxList,
+  getInboxList,
+  readInboxListId,
+  resolveDefaultListIdForSpace,
+} from "./inbox.ts";
 import { assertNotTaken } from "./itemOwnership.ts";
 import {
   IS_BLOCKED_SQL,
@@ -126,6 +134,7 @@ import {
   assertSpaceNotArchivedForAgent,
   listFieldDefinitions,
   listSpaceItemTemplates,
+  listSpaces,
 } from "./spaces.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
@@ -410,7 +419,14 @@ function buildItemFilterClauses(
   if (filter.includeCompleted === false) {
     clauses.push(IS_OPEN_SQL);
   }
-  if (filter.spaceId !== undefined) {
+  const wantsIntakeOnly =
+    filter.intakeOnly === true ||
+    (filter.type === "intake" &&
+      filter.listId === undefined &&
+      (filter.spaceId === undefined || filter.spaceId === null));
+  const wantsExcludeIntake = filter.excludeIntake === true || filter.excludeType === "intake";
+
+  if (filter.spaceId !== undefined && !(wantsIntakeOnly && filter.spaceId === null)) {
     const spaceValues = Array.isArray(filter.spaceId) ? filter.spaceId : [filter.spaceId];
     if (spaceValues.length > 0) {
       const hasNull = spaceValues.includes(null);
@@ -574,11 +590,21 @@ function buildItemFilterClauses(
   if (filter.topLevelOnly === true) {
     clauses.push(IS_TOP_LEVEL_SQL);
   }
-  if (filter.type) {
+  if (wantsIntakeOnly) {
+    const intakeSql = buildIntakeSql(ctx, { useJoinedParentTopLevel: true });
+    clauses.push(intakeSql.sql);
+    params.push(...intakeSql.params);
+  } else if (filter.type) {
     clauses.push("i.type = ?");
     params.push(filter.type);
   }
-  if (filter.excludeType) {
+  if (wantsExcludeIntake) {
+    const intakeSql = buildIntakeSql(ctx, { useJoinedParentTopLevel: true });
+    if (intakeSql.inboxListId !== null) {
+      clauses.push(`NOT ${intakeSql.sql}`);
+      params.push(...intakeSql.params);
+    }
+  } else if (filter.excludeType) {
     clauses.push("i.type != ?");
     params.push(filter.excludeType);
   }
@@ -1401,6 +1427,16 @@ export function createItem(
   return createItemInternal(ctx, input, options);
 }
 
+function peekCandidateItemSpaceId(ctx: CoreContext): string | null {
+  const inbox = getInboxList(ctx);
+  if (inbox) return inbox.space.id;
+  const activeSpaces = listSpaces(ctx, { includeArchived: false });
+  const personal = activeSpaces.find(
+    (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
+  );
+  return personal?.id ?? activeSpaces[0]?.id ?? null;
+}
+
 function createItemInternal(
   ctx: CoreContext,
   input: CreateItemInput,
@@ -1415,69 +1451,6 @@ function createItemInternal(
       "item",
     );
     const now = ctx.nowIso();
-    let parentForSpace: Item | null = null;
-    if (input.parentId) {
-      parentForSpace = getItem(ctx, input.parentId);
-    }
-    let resolvedList: SpaceList | null = null;
-    if (input.listId !== undefined && input.listId !== null) {
-      resolvedList = ctx.getList(input.listId);
-      if (resolvedList && options.actor?.type === "agent" && !options.humanApproved) {
-        ctx.assertAgentsAllowedForAgent(resolvedList.spaceId);
-      }
-    } else if (input.listId === undefined && parentForSpace?.listId) {
-      const inheritedList = ctx.getList(parentForSpace.listId);
-      if (inheritedList && inheritedList.spaceId === parentForSpace.spaceId) {
-        resolvedList = inheritedList;
-      }
-    }
-    const spaceId =
-      input.spaceId !== undefined
-        ? input.spaceId
-        : parentForSpace
-          ? parentForSpace.spaceId
-          : (resolvedList?.spaceId ?? null);
-
-    if (options.actor?.type === "agent" && !options.humanApproved) {
-      ctx.assertAgentsAllowedForAgent(spaceId);
-      if (parentForSpace) ctx.assertAgentsAllowedForAgent(parentForSpace.spaceId);
-      assertAgentCanReferenceItemFields(ctx, {
-        statusId: input.statusId,
-        listId: input.listId,
-        cycleId: input.cycleId,
-        labelIds: input.labelIds,
-        blockedByIds: input.blockedByIds,
-      });
-      assertSpaceNotArchivedForAgent(ctx, spaceId, options);
-    }
-
-    if (input.listId !== undefined && input.listId !== null && !resolvedList) {
-      throw new B4WorkError("NOT_FOUND", `List not found: ${input.listId}`);
-    }
-
-    if (input.parentId) {
-      assertValidParent(ctx, id, input.parentId);
-    }
-    if (parentForSpace && input.spaceId !== undefined && input.spaceId !== parentForSpace.spaceId) {
-      throw crossSpaceSubtaskError(ctx, parentForSpace.spaceId);
-    }
-
-    if (spaceId !== null && !ctx.getSpace(spaceId)) {
-      throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
-    }
-    if (spaceId !== null && input.listId === null) {
-      throw new B4WorkError("VALIDATION", "Every item in a Space belongs to a list.");
-    }
-    if (resolvedList && (spaceId === null || resolvedList.spaceId !== spaceId)) {
-      throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
-    }
-    if (spaceId !== null && !resolvedList) {
-      resolvedList = ctx.getDefaultListForSpace(spaceId);
-      if (!resolvedList) {
-        throw new B4WorkError("VALIDATION", "This Space has no list yet.");
-      }
-    }
-    const listId = spaceId !== null ? (resolvedList?.id ?? null) : null;
 
     let parsedScheduledFor: string | null = null;
     let parsedInlineStartTime: string | null = null;
@@ -1513,14 +1486,101 @@ function createItemInternal(
       { scheduledFor: parsedScheduledFor, waitingOn: input.waitingOn ?? null },
     );
 
-    // Clean rule: Intake means an un-triaged inbox item (no Space, no scheduled day, not put off to Later).
-    const isDecided = spaceId !== null || scheduledFor !== null || waitingOn === "date";
-    const wantedType: ItemType = input.type ?? (isDecided ? "task" : "intake");
-
-    if (wantedType === "intake" && spaceId !== null) {
-      throw new B4WorkError("VALIDATION", "Items inside a Space can't be kept as Intake items.");
+    let parentForSpace: Item | null = null;
+    if (input.parentId) {
+      parentForSpace = getItem(ctx, input.parentId);
     }
-    const type: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
+    let resolvedList: SpaceList | null = null;
+    const explicitListId =
+      typeof input.listId === "string" && input.listId.trim().length > 0 ? input.listId : null;
+    if (explicitListId !== null) {
+      resolvedList = ctx.getList(explicitListId);
+      if (resolvedList && options.actor?.type === "agent" && !options.humanApproved) {
+        ctx.assertAgentsAllowedForAgent(resolvedList.spaceId);
+      }
+    } else if (input.listId === undefined && parentForSpace?.listId) {
+      const inheritedList = ctx.getList(parentForSpace.listId);
+      if (inheritedList && inheritedList.spaceId === parentForSpace.spaceId) {
+        resolvedList = inheritedList;
+      }
+    }
+
+    const explicitSpaceId =
+      typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
+    const targetSpaceCandidate =
+      explicitSpaceId ??
+      parentForSpace?.spaceId ??
+      resolvedList?.spaceId ??
+      peekCandidateItemSpaceId(ctx);
+
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      ctx.assertAgentsAllowedForAgent(targetSpaceCandidate);
+      if (parentForSpace) ctx.assertAgentsAllowedForAgent(parentForSpace.spaceId);
+      assertAgentCanReferenceItemFields(ctx, {
+        statusId: input.statusId,
+        listId: input.listId,
+        cycleId: input.cycleId,
+        labelIds: input.labelIds,
+        blockedByIds: input.blockedByIds,
+      });
+      assertSpaceNotArchivedForAgent(ctx, targetSpaceCandidate, options);
+    }
+
+    if (explicitListId !== null && !resolvedList) {
+      throw new B4WorkError("NOT_FOUND", `List not found: ${explicitListId}`);
+    }
+
+    if (input.parentId) {
+      assertValidParent(ctx, id, input.parentId);
+    }
+    if (parentForSpace && explicitSpaceId !== null && explicitSpaceId !== parentForSpace.spaceId) {
+      throw crossSpaceSubtaskError(ctx, parentForSpace.spaceId);
+    }
+    if ((explicitSpaceId !== null || parentForSpace !== null) && input.listId === null) {
+      throw new B4WorkError("VALIDATION", "Every item must belong to a List.");
+    }
+
+    let spaceId: string;
+    if (parentForSpace) {
+      spaceId = parentForSpace.spaceId;
+    } else if (explicitSpaceId !== null) {
+      if (!ctx.getSpace(explicitSpaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${explicitSpaceId}`);
+      }
+      spaceId = explicitSpaceId;
+    } else if (resolvedList) {
+      spaceId = resolvedList.spaceId;
+    } else {
+      // Untargeted capture: undecided items go to the configured Inbox list; scheduled or Later
+      // items go to the default non-inbox list so unscheduling later never clutters Intake.
+      const isUntargetedIntake = scheduledFor === null && waitingOn !== "date";
+      const target = isUntargetedIntake ? ensureInboxList(ctx) : ensureDefaultList(ctx);
+      spaceId = target.space.id;
+      resolvedList = target.list;
+    }
+
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      ctx.assertAgentsAllowedForAgent(spaceId);
+      assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+    }
+
+    if (resolvedList && resolvedList.spaceId !== spaceId) {
+      throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
+    }
+    if (!resolvedList) {
+      const defaultListId = resolveDefaultListIdForSpace(ctx, spaceId);
+      resolvedList = defaultListId
+        ? ctx.getList(defaultListId)
+        : ctx.getDefaultListForSpace(spaceId);
+      if (!resolvedList) {
+        throw new B4WorkError("VALIDATION", "This Space has no list yet.");
+      }
+    }
+    const listId = resolvedList.id;
+
+    // Intake membership is driven strictly by listId === inboxListId (unscheduled, non-Later),
+    // so legacy `type: "intake"` normalizes to `"task"`.
+    const type: ItemType = !input.type || input.type === "intake" ? "task" : input.type;
 
     const isSubtask = Boolean(input.parentId);
     const spaceForStatus = spaceId ? ctx.getSpace(spaceId) : null;
@@ -1711,13 +1771,22 @@ function createItemInternal(
         item.updatedAt,
       );
 
+    const currentInboxListId = readInboxListId(ctx);
+    const createdInIntake =
+      currentInboxListId !== null &&
+      item.listId === currentInboxListId &&
+      item.scheduledFor === null &&
+      item.waitingOn !== "date" &&
+      item.parentId === null;
+
     ctx.recordEvent({
       options,
       action: "item.created",
       entityType: "item",
       entityId: id,
-      summary:
-        type === "intake" ? `Added "${item.title}" to Intake` : `Created ${type} "${item.title}"`,
+      summary: createdInIntake
+        ? `Added "${item.title}" to Intake`
+        : `Created ${type} "${item.title}"`,
       patchBefore: null,
       patchAfter: item as unknown as Record<string, unknown>,
     });
@@ -1949,7 +2018,7 @@ function remapItemFieldsForSpaceMove(
 export function moveSubtaskWithParent(
   ctx: CoreContext,
   subtaskId: string,
-  nextSpaceId: string | null,
+  nextSpaceId: string,
   options: MutationOptions = {},
 ): Item {
   return updateItemInternal(ctx, subtaskId, { spaceId: nextSpaceId }, options, {
@@ -2009,11 +2078,12 @@ function describeItemUpdateSummary(
     return `Reopened "${title}"`;
   }
   if (spaceChanged) {
-    if (updated.spaceId !== null) {
-      const destSpace = ctx.getSpace(updated.spaceId);
-      if (destSpace) return `Moved "${title}" to ${destSpace.name}`;
-    }
-    return `Moved "${title}" to No Space`;
+    const destSpace = ctx.getSpace(updated.spaceId);
+    if (destSpace) return `Moved "${title}" to ${destSpace.name}`;
+  }
+  if ("listId" in patchAfter && updated.listId) {
+    const destList = ctx.getList(updated.listId);
+    if (destList) return `Moved "${title}" to ${destList.name}`;
   }
   if ("scheduledFor" in patchAfter && updated.scheduledFor !== null) {
     return `Planned "${title}" for ${formatHumanDateKey(updated.scheduledFor, todayKey)}`;
@@ -2052,6 +2122,19 @@ function updateItemInternal(
     }
     const existing = getItem(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Item not found: ${id}`);
+
+    if (
+      patch.spaceId !== undefined &&
+      (typeof patch.spaceId !== "string" || patch.spaceId.trim().length === 0)
+    ) {
+      throw new B4WorkError("VALIDATION", "Every item must belong to a Space.");
+    }
+    if (
+      patch.listId !== undefined &&
+      (typeof patch.listId !== "string" || patch.listId.trim().length === 0)
+    ) {
+      throw new B4WorkError("VALIDATION", "Every item must belong to a List.");
+    }
 
     const nextSpaceId = patch.spaceId !== undefined ? patch.spaceId : existing.spaceId;
     if (options.actor?.type === "agent" && !options.humanApproved) {
@@ -2335,10 +2418,8 @@ function updateItemInternal(
           ? null
           : existing.waitingNote;
 
-    // An item in Intake waits for a decision. With a Space, a day, or "later", it is a task.
-    const isDecided = nextSpaceId !== null || nextScheduledFor !== null || nextWaitingOn === "date";
     const wantedType = patch.type ?? existing.type;
-    const nextType: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
+    const nextType: ItemType = wantedType === "intake" ? "task" : wantedType;
 
     const nextRepeatRule =
       patch.repeatRule !== undefined
@@ -2375,27 +2456,31 @@ function updateItemInternal(
     const endedThisItemRepeat =
       hadLiveRepeat && !willSpawnNext && (transitionedToCanceled || transitionedToArchived);
 
-    // Strict Space -> List hierarchy: every item in a Space always belongs to a list.
-    // Moving to another Space defaults to the destination Space's default list unless explicitly set;
-    // moving out of a Space clears listId; re-parenting inherits the new parent's list.
-    const existingListId = existing.listId ?? null;
-    let nextListId: string | null;
-    if (nextSpaceId === null) {
-      if (patch.listId !== undefined && patch.listId !== null) {
-        throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
-      }
-      nextListId = null;
-    } else if (patch.listId === null) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "Every item in a Space belongs to a list. Move it to another list or remove it from the Space instead.",
-      );
-    } else if (patch.listId !== undefined) {
+    // Strict Space -> List hierarchy: every item always belongs to a Space and a List.
+    // Moving across Spaces defaults to the destination Space's first non-inbox list; explicitly
+    // setting `spaceId` to the current Space on an Intake item triages it out of the Inbox list
+    // into that Space's default non-inbox list; re-parenting inherits the new parent's list.
+    const existingListId = existing.listId;
+    const inboxListId = readInboxListId(ctx);
+    let nextListId: string;
+    if (patch.listId !== undefined) {
       nextListId = patch.listId;
     } else if (spaceChanged) {
-      nextListId = ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
+      const resolved = resolveDefaultListIdForSpace(ctx, nextSpaceId);
+      if (!resolved) {
+        throw new B4WorkError("VALIDATION", "This Space has no list yet.");
+      }
+      nextListId = resolved;
+    } else if (
+      patch.spaceId !== undefined &&
+      !cascade.fromParent &&
+      inboxListId !== null &&
+      existingListId === inboxListId
+    ) {
+      const nonInboxDefault = resolveDefaultListIdForSpace(ctx, nextSpaceId);
+      nextListId = nonInboxDefault ?? existingListId;
     } else {
-      nextListId = existingListId ?? ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
+      nextListId = existingListId;
     }
     if (
       !cascade.fromParent &&
@@ -2409,11 +2494,7 @@ function updateItemInternal(
         nextListId = nextParent.listId;
       }
     }
-    if (
-      patch.listId !== undefined &&
-      nextListId !== null &&
-      (nextListId !== existingListId || spaceChanged)
-    ) {
+    if (patch.listId !== undefined && (nextListId !== existingListId || spaceChanged)) {
       const list = ctx.getList(nextListId);
       if (!list) throw new B4WorkError("NOT_FOUND", `List not found: ${nextListId}`);
       if (options.actor?.type === "agent" && !options.humanApproved) {
@@ -5939,12 +6020,32 @@ export function createItemsPlan(
         if (!list) throw new B4WorkError("NOT_FOUND", `List not found: ${rawItem.listId}`);
         inferredListSpaceId = list.spaceId;
       }
-      const spaceId =
-        rawItem.spaceId !== undefined
+      const explicitSpaceId =
+        typeof rawItem.spaceId === "string" && rawItem.spaceId.trim().length > 0
           ? rawItem.spaceId
-          : existingParent
-            ? existingParent.spaceId
-            : (inferredListSpaceId ?? null);
+          : null;
+      let spaceId: string;
+      let listId = rawItem.listId;
+      if (existingParent) {
+        spaceId = existingParent.spaceId;
+        if (listId === undefined) listId = existingParent.listId;
+      } else if (explicitSpaceId !== null) {
+        spaceId = explicitSpaceId;
+      } else if (inferredListSpaceId) {
+        spaceId = inferredListSpaceId;
+      } else {
+        const candidateSpaceId = peekCandidateItemSpaceId(ctx);
+        if (options.actor?.type === "agent" && !options.humanApproved) {
+          ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+          assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
+        }
+        const isUntargetedIntake =
+          (rawItem.scheduledFor === undefined || rawItem.scheduledFor === null) &&
+          rawItem.waitingOn !== "date";
+        const target = isUntargetedIntake ? ensureInboxList(ctx) : ensureDefaultList(ctx);
+        spaceId = target.space.id;
+        listId = target.list.id;
+      }
 
       const parentNode: PlanNode = {
         key: rawItem.key,
@@ -5961,7 +6062,7 @@ export function createItemsPlan(
         waitingNote: rawItem.waitingNote,
         agentRef: rawItem.agentRef,
         repeatRule: rawItem.repeatRule,
-        listId: rawItem.listId,
+        listId,
         cycleId: rawItem.cycleId,
         labelIds: rawItem.labelIds,
         blockedByIds: rawItem.blockedByIds,

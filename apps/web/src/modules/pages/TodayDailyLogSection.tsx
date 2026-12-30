@@ -22,8 +22,32 @@ import { LoadError } from "../../ui/LoadError.tsx";
 import { PageOrItemDialog } from "../../ui/PageOrItemDialog.tsx";
 import type { TodaySectionProps } from "../types.ts";
 
-const loadLog = (dateKey: string) =>
-  api.listPages({ kind: "daily_log", dateKey, spaceId: null, includeContent: true });
+function resolveDefaultDailyLogSpaceId(
+  bootstrap: TodaySectionProps["bootstrap"],
+): string | undefined {
+  if (bootstrap.inboxListId) {
+    const owner = bootstrap.spaces.find(
+      (entry) =>
+        entry.space.archivedAt === null &&
+        (entry.lists ?? []).some((l) => l.id === bootstrap.inboxListId),
+    );
+    if (owner) return owner.space.id;
+  }
+  const active = bootstrap.spaces.filter((entry) => entry.space.archivedAt === null);
+  const personal = active.find(
+    (entry) =>
+      entry.space.slug === "personal" || entry.space.name.trim().toLowerCase() === "personal",
+  );
+  return personal?.space.id ?? active[0]?.space.id;
+}
+
+const loadLog = (dateKey: string, spaceId?: string) =>
+  api.listPages({
+    kind: "daily_log",
+    dateKey,
+    ...(spaceId ? { spaceId } : {}),
+    includeContent: true,
+  });
 
 /** A day has no log until someone writes one. */
 const emptyLog = (dateKey: string): SavedText => ({
@@ -32,13 +56,17 @@ const emptyLog = (dateKey: string): SavedText => ({
   version: 0,
 });
 
-function logStore(dateKey: string, queryClient: QueryClient): TextStore {
+function logStore(
+  dateKey: string,
+  spaceId: string | undefined,
+  queryClient: QueryClient,
+): TextStore {
   const queryKey = queryKeys.dailyLog(dateKey);
   return {
-    load: async () => (await loadLog(dateKey)).pages[0] ?? emptyLog(dateKey),
+    load: async () => (await loadLog(dateKey, spaceId)).pages[0] ?? emptyLog(dateKey),
     saveText: async (contentMd, { batchId, ...options }) => {
       const { page } = await api.upsertDailyLog(
-        { dateKey, spaceId: null, contentMd, ...options },
+        { dateKey, ...(spaceId ? { spaceId } : {}), contentMd, ...options },
         { batchId },
       );
       // An answer that is still on its way can be older than this
@@ -51,18 +79,26 @@ function logStore(dateKey: string, queryClient: QueryClient): TextStore {
 
 /** Notes about a day, which are also a page. They save by themselves. */
 export default function TodayDailyLogSection(props: TodaySectionProps) {
-  const { dateKey } = props;
+  const { dateKey, bootstrap } = props;
+  const defaultSpaceId = resolveDefaultDailyLogSpaceId(bootstrap);
   const { data, isError, refetch } = useQuery({
     queryKey: queryKeys.dailyLog(dateKey),
-    queryFn: () => loadLog(dateKey),
+    queryFn: () => loadLog(dateKey, defaultSpaceId),
   });
-  if (data) return <DailyLog key={dateKey} {...props} log={data.pages[0]} />;
+  if (data) {
+    return (
+      <DailyLog key={dateKey} {...props} defaultSpaceId={defaultSpaceId} log={data.pages[0]} />
+    );
+  }
   if (!isError) return <p className="text-sm text-ink-secondary">Loading...</p>;
   return <LoadError message="Could not load the daily log." onRetry={() => void refetch()} />;
 }
 
-function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
-  const { dateKey, todayKey, bootstrap, log, onOpenItem } = props;
+function DailyLog(
+  props: TodaySectionProps & { defaultSpaceId: string | undefined; log: Page | undefined },
+) {
+  const { dateKey, todayKey, bootstrap, defaultSpaceId, log, onOpenItem } = props;
+  const effectiveSpaceId = log?.spaceId ?? defaultSpaceId;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const offerUndo = useOfferUndo();
@@ -70,7 +106,7 @@ function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
     `daily-log ${dateKey}`,
     useMemo(() => log ?? emptyLog(dateKey), [log, dateKey]),
     {
-      store: () => logStore(dateKey, queryClient),
+      store: () => logStore(dateKey, effectiveSpaceId, queryClient),
       reopen: () => void navigate({ to: "/today", search: { date: dateKey } }),
     },
   );
@@ -98,7 +134,10 @@ function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
   const openInPages = useMutation({
     mutationFn: async () => {
       await draft.save();
-      const { page } = await api.upsertDailyLog({ dateKey, spaceId: null });
+      const { page } = await api.upsertDailyLog({
+        dateKey,
+        ...(effectiveSpaceId ? { spaceId: effectiveSpaceId } : {}),
+      });
       await navigate({ to: "/pages", search: { page: page.id } });
     },
   });
@@ -119,7 +158,7 @@ function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
     closeAmbiguousPages,
   } = useOpenPage({
     bootstrap,
-    spaceId: null,
+    spaceId: effectiveSpaceId ?? null,
     onOpenItem,
     onReplaceWikiLink: (targetTitle, item) => {
       const { content, replacements } = replaceWikiLinkWithItemMention(
@@ -144,7 +183,7 @@ function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
     editLabel: "Edit the daily log",
     todayKey,
     pageId: log?.id,
-    spaceId: null,
+    spaceId: effectiveSpaceId ?? null,
     spaces: bootstrap.spaces,
     onSave: () => draft.save(),
     onOpenPage: openPage,

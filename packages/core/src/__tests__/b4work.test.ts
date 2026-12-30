@@ -372,18 +372,14 @@ describe("B4WorkCore (hardened)", () => {
       expect((err as B4WorkError).details?.existingPageId).toBe(logB.id);
     }
 
-    try {
-      core.updatePage(logA.id, { spaceId: null });
-      throw new Error("Expected CONFLICT when moving daily_log onto existing global daily_log");
-    } catch (err) {
-      expect(err).toBeInstanceOf(B4WorkError);
-      expect((err as B4WorkError).code).toBe("CONFLICT");
-      expect((err as B4WorkError).httpStatus).toBe(409);
-    }
+    // Rejects clearing spaceId to null on pages in strict Space root mode
+    expect(() => core.updatePage(logA.id, { spaceId: null as unknown as string })).toThrow(
+      /Every page must belong to a Space/i,
+    );
 
     try {
       core.updatePage(globalLog?.id ?? "", { spaceId: spA.space.id });
-      throw new Error("Expected CONFLICT when moving global daily_log onto Space daily_log");
+      throw new Error("Expected CONFLICT when moving default-Space daily_log onto Space daily_log");
     } catch (err) {
       expect(err).toBeInstanceOf(B4WorkError);
       expect((err as B4WorkError).code).toBe("CONFLICT");
@@ -2198,12 +2194,14 @@ describe("B4WorkCore (hardened)", () => {
     expect(core.getItem(i2.id)).toBeNull();
     expect(core.getItem(sub2.id)).toBeNull();
 
-    // 6. Habits updateHabit enforces per_space guard (cannot move Space habit to global spaceId: null!)
+    // 6. Habits updateHabit enforces strict Space root + per_space guard
     core.setModuleConfig("habits", { globalMode: "per_space" });
     core.setModuleConfig("habits", { spaceId: home.space.id, enabled: true });
     core.setModuleConfig("habits", { spaceId: work.space.id, enabled: false });
     const h = core.createHabit({ spaceId: home.space.id, title: "Stretch" });
-    expect(() => core.updateHabit(h.id, { spaceId: null })).toThrow(B4WorkError);
+    expect(() => core.updateHabit(h.id, { spaceId: null as unknown as string })).toThrow(
+      B4WorkError,
+    );
     expect(() => core.updateHabit(h.id, { spaceId: work.space.id })).toThrow(B4WorkError);
     core.setModuleConfig("habits", { spaceId: work.space.id, enabled: true });
     const movedHabit = core.updateHabit(h.id, { spaceId: work.space.id, title: "Daily Stretch" });

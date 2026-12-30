@@ -201,7 +201,10 @@ export function HabitsScreen(props: {
   function startNew(idea = { title: "", targetPerWeek: 7 }) {
     const used = new Set(habits.map(({ habit }) => habit.color));
     const color = LABEL_COLOR_PALETTE.find((value) => !used.has(value)) ?? LABEL_COLOR_PALETTE[0];
-    const home = props.isOnWithoutSpace ? null : (spaces[0]?.space.id ?? null);
+    const personal = spaces.find(
+      ({ space }) => space.slug === "personal" || space.name.trim().toLowerCase() === "personal",
+    );
+    const home = personal?.space.id ?? spaces[0]?.space.id ?? null;
     setDialog({
       start: { ...idea, color, spaceId: spaceId ?? home, dailyTarget: null, unit: "" },
     });
@@ -314,7 +317,7 @@ export function HabitsScreen(props: {
         <HabitDialog
           id={dialog.id}
           start={dialog.start}
-          spaces={[...(props.isOnWithoutSpace ? [null] : []), ...spaces.map(({ space }) => space)]}
+          spaces={spaces.map(({ space }) => space)}
           onClose={() => setDialog(null)}
         />
       )}

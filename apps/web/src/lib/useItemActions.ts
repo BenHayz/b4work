@@ -185,19 +185,29 @@ export function useItemActions() {
     return null;
   }
 
+  function findInboxListId(): string | null {
+    for (const [, data] of queryClient.getQueriesData<BootstrapPayload>({
+      queryKey: queryKeys.bootstrapPrefix,
+    })) {
+      if (data?.inboxListId) return data.inboxListId;
+    }
+    return null;
+  }
+
   function moveToSpace(
     item: Item,
-    space: Pick<Space, "id" | "name"> | null,
+    space: Pick<Space, "id" | "name">,
     fromSpace?: Pick<Space, "id" | "name"> | null,
   ): void {
-    const spaceId = space?.id ?? null;
-    if (item.spaceId === spaceId) return;
+    const spaceId = space.id;
+    const isInboxTriage = item.listId === findInboxListId();
+    if (item.spaceId === spaceId && !isInboxTriage) return;
     const { title } = item;
     const oldSpaceName = fromSpace?.name ?? findSpaceName(item.spaceId);
     change(item, { spaceId }, (res) =>
       formatMoveItemToast({
         title,
-        targetSpaceName: space?.name ?? null,
+        targetSpaceName: space.name,
         oldSpaceName,
         affectedSubtasks: res.affectedSubtasks,
         movedPagesCount: res.movedPagesCount,

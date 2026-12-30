@@ -1304,8 +1304,8 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       "updateItem no space",
     );
     expectNoSpaceRefusal(
-      () => env.core.updateItem(env.openItem.id, { spaceId: null }, AGENT_OPTS),
-      "updateItem open -> no space",
+      () => env.core.updateItem(env.openItem.id, { spaceId: env.personalItem.spaceId }, AGENT_OPTS),
+      "updateItem open -> personal/closed space",
     );
     expectNoSpaceRefusal(
       () =>
@@ -1348,8 +1348,8 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       "updatePage no space",
     );
     expectNoSpaceRefusal(
-      () => env.core.updatePage(env.openPage.id, { spaceId: null }, AGENT_OPTS),
-      "updatePage open -> no space",
+      () => env.core.updatePage(env.openPage.id, { spaceId: env.personalPage.spaceId }, AGENT_OPTS),
+      "updatePage open -> personal/closed space",
     );
     expectNoSpaceRefusal(
       () =>

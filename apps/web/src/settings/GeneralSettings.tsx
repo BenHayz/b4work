@@ -54,6 +54,7 @@ export function GeneralSettings(props: { bootstrap: BootstrapPayload }) {
         <PalettePicker />
       </SettingsCard>
       <DailyCapacityCard bootstrap={props.bootstrap} />
+      {isModuleOn(props.bootstrap, "intake") && <InboxListCard bootstrap={props.bootstrap} />}
       <NotificationsCard bootstrap={props.bootstrap} />
       {window.b4workDesktop && <DesktopCards app={window.b4workDesktop} />}
       {isModuleOn(props.bootstrap, "pages") && (
@@ -109,6 +110,87 @@ function PalettePicker() {
         );
       })}
     </fieldset>
+  );
+}
+
+function InboxListCard(props: { bootstrap: BootstrapPayload }) {
+  const { bootstrap } = props;
+  const selectId = useId();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const activeGroups = bootstrap.spaces
+    .filter((entry) => entry.space.archivedAt === null)
+    .map((entry) => ({
+      space: entry.space,
+      lists: (entry.lists ?? []).filter((list) => list.archivedAt === null),
+    }))
+    .filter((group) => group.lists.length > 0);
+
+  const save = useMutation({
+    mutationFn: (inboxListId: string | null) => api.updateInboxList(inboxListId),
+    onSuccess: () => {
+      setError(null);
+      setSavedNotice(true);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.itemsPrefix });
+    },
+    onError: (err) => {
+      setError(err instanceof Error ? err.message : "Could not save default inbox list.");
+    },
+  });
+
+  useEffect(() => {
+    if (!savedNotice) return;
+    const timer = window.setTimeout(() => setSavedNotice(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [savedNotice]);
+
+  return (
+    <SettingsCard
+      title="Default inbox list"
+      description="Where new items captured in Intake land until you give them a day or move them to another list."
+      action={
+        <div className="flex items-center gap-2">
+          <select
+            id={selectId}
+            aria-label="Default inbox list"
+            value={bootstrap.inboxListId ?? ""}
+            disabled={save.isPending}
+            onChange={(e) => {
+              const next = e.target.value || null;
+              if (next === (bootstrap.inboxListId ?? null)) return;
+              setSavedNotice(false);
+              save.mutate(next);
+            }}
+            className={`${FIELD} max-w-56`}
+          >
+            <option value="">Not set (auto-create on capture)</option>
+            {activeGroups.map(({ space, lists }) => (
+              <optgroup key={space.id} label={space.name}>
+                {lists.map((list) => (
+                  <option key={list.id} value={list.id}>
+                    {list.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          {savedNotice && (
+            <span role="status" className="text-xs text-ink-muted">
+              Saved
+            </span>
+          )}
+        </div>
+      }
+    >
+      {error && (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      )}
+    </SettingsCard>
   );
 }
 

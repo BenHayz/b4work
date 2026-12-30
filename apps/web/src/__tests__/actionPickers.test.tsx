@@ -325,7 +325,7 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
   it("ItemFields Space picker waits for Enter and never moves an item twice on 'bike shop two'", async () => {
     const spaces = [makeSpace("bike-1", "Bike shop"), makeSpace("bike-2", "Bike shop two")];
     const bootstrap = makeBootstrap({ spaces });
-    const item = makeItem("Truing stand", { spaceId: null });
+    const item = makeItem("Truing stand", { spaceId: "bike-1" });
     const moveToSpace = vi.fn();
     const parts: Parts = {
       has: () => false,

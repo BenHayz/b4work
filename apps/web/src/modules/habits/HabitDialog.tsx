@@ -11,7 +11,8 @@ import { ColorChoice } from "../../ui/ColorChoice.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { FIELD } from "../../ui/fieldStyles.ts";
 
-export type HabitDraft = Pick<Habit, "title" | "targetPerWeek" | "spaceId" | "color"> & {
+export type HabitDraft = Pick<Habit, "title" | "targetPerWeek" | "color"> & {
+  spaceId: string | null;
   dailyTarget?: number | null;
   unit?: string;
 };
@@ -21,8 +22,8 @@ export function HabitDialog(props: {
   /** The one to change. */
   id?: string;
   start: HabitDraft;
-  /** Where it can belong. Null stands for no Space. */
-  spaces: ReadonlyArray<Space | null>;
+  /** Spaces where habits are enabled. */
+  spaces: ReadonlyArray<Space>;
   onClose: () => void;
 }) {
   const { id, spaces, onClose } = props;
@@ -87,7 +88,12 @@ export function HabitDialog(props: {
         return null;
       }
       const batchId = createClientBatchId();
-      await api.updateHabit(id, input, { batchId });
+      const { spaceId: nextSpaceId, ...restInput } = input;
+      await api.updateHabit(
+        id,
+        { ...restInput, ...(nextSpaceId ? { spaceId: nextSpaceId } : {}) },
+        { batchId },
+      );
       const message =
         draft.targetPerWeek !== initial.targetPerWeek
           ? `Changed "${title}" to ${describeHowOften(draft.targetPerWeek).toLowerCase()}`
@@ -193,13 +199,13 @@ export function HabitDialog(props: {
           <label className="block space-y-1 text-xs">
             Space
             <select
-              value={draft.spaceId ?? ""}
-              onChange={(e) => change({ spaceId: e.target.value || null })}
+              value={draft.spaceId ?? spaces[0]?.id ?? ""}
+              onChange={(e) => change({ spaceId: e.target.value })}
               className={FIELD}
             >
               {spaces.map((space) => (
-                <option key={space?.id ?? ""} value={space?.id ?? ""}>
-                  {space?.name ?? "No Space"}
+                <option key={space.id} value={space.id}>
+                  {space.name}
                 </option>
               ))}
             </select>

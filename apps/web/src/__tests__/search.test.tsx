@@ -109,7 +109,7 @@ describe("the search window", () => {
     const options = within(found).getAllByRole("option");
     const read = (option: HTMLElement) => option.textContent?.trim().replaceAll(/\s+/g, " ");
     expect(options.map(read)).toEqual([
-      "Blueprint Archived",
+      "Blueprint Personal Archived",
       "Paint the fence In a comment: The blue one from the shed Website",
       "Colors Blue for the kitchen Website",
     ]);
@@ -223,7 +223,7 @@ describe("the search window", () => {
     await screen.findByText("There are no items, pages or habits like that.");
   });
 
-  it('searches a Space called "Personal" with in:personal, and unspaced items with in:none', async () => {
+  it('searches a Space called "Personal" with in:personal, including untargeted Inbox items routed there', async () => {
     const personal = await addSpace("Personal");
     await addItem("Buy milk", { spaceId: personal });
     await addItem("Loose milk item");
@@ -233,12 +233,8 @@ describe("the search window", () => {
       waitFor(() => expect(names(screen.getByRole("listbox")).sort()).toEqual(titles.sort()));
 
     type("in:personal milk");
-    await found("Buy milk");
+    await found("Buy milk", "Loose milk item");
     screen.getByText("In Personal");
-
-    type("in:none milk");
-    await found("Loose milk item");
-    screen.getByText("In no Space");
   });
 
   it("shows more when there is more", async () => {
@@ -458,7 +454,9 @@ describe("adding an item", () => {
     expect(added("Buy milk")).toMatchObject({ scheduledFor: TODAY, type: "task" });
     expect(added("Check the fuses")).toMatchObject({ scheduledFor: TODAY, type: "task" });
     expect(added("Wrap the presents")).toMatchObject({ scheduledFor: "2026-12-24" });
-    expect(added("An idea")).toMatchObject({ scheduledFor: null, type: "intake" });
+    expect(added("An idea")).toMatchObject({ scheduledFor: null, type: "task" });
+    const boot = await api.getBootstrap(TODAY);
+    expect(added("An idea")?.listId).toBe(boot.inboxListId);
     fireEvent.click(idea.getByRole("button", { name: "Open" }));
     expect(onOpenItem).toHaveBeenCalledWith(added("An idea")?.id);
     await isClosed();

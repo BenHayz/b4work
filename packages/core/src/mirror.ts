@@ -2020,21 +2020,25 @@ export function exportVaultMirror(
     }
   }
 
-  // Remove the legacy `Inbox/` folder once all migrated files in it have been cleaned up and it is empty
-  if (
-    !dryRun &&
-    [...removedStaleFiles, ...renamedFiles].some((rel) =>
-      toPosixPath(rel).startsWith(`${LEGACY_INBOX_DIR}/`),
-    )
-  ) {
-    const legacyInboxDir = assertInsideRoot(root, join(root, LEGACY_INBOX_DIR));
-    if (existsSync(legacyInboxDir)) {
-      wrapFolderFsError(root, "write", () => {
-        const st = lstatSync(legacyInboxDir);
-        if (!st.isSymbolicLink() && st.isDirectory() && readdirSync(legacyInboxDir).length === 0) {
-          rmdirSync(legacyInboxDir);
-        }
-      });
+  // Remove legacy `Inbox/` and `No Space/` folders once all migrated files have moved out and they are empty
+  if (!dryRun) {
+    for (const legacyDirName of [LEGACY_INBOX_DIR, NO_SPACE_LABEL]) {
+      if (
+        ![...removedStaleFiles, ...renamedFiles].some((rel) =>
+          toPosixPath(rel).startsWith(`${legacyDirName}/`),
+        )
+      ) {
+        continue;
+      }
+      const legacyDir = assertInsideRoot(root, join(root, legacyDirName));
+      if (existsSync(legacyDir)) {
+        wrapFolderFsError(root, "write", () => {
+          const st = lstatSync(legacyDir);
+          if (!st.isSymbolicLink() && st.isDirectory() && readdirSync(legacyDir).length === 0) {
+            rmdirSync(legacyDir);
+          }
+        });
+      }
     }
   }
 
@@ -2231,6 +2235,13 @@ export function importVaultMirror(
     spaceIdBySlugLower.set(slugifyFileSegment(s.space.slug, "space").toLowerCase(), s.space.id);
   }
   const existingDailyLogKeys = new Set<string>();
+  const defaultSpaceIdForImport =
+    core.getInboxList()?.space.id ??
+    spacesForImport.find(
+      (s) => s.space.slug === "personal" || s.space.name.trim().toLowerCase() === "personal",
+    )?.space.id ??
+    spacesForImport[0]?.space.id ??
+    null;
   if (importNewPages) {
     for (const p of core.listAllPagesForExport()) {
       if (p.kind === "daily_log" && p.dateKey) {
@@ -2431,7 +2442,8 @@ export function importVaultMirror(
             continue;
           }
           if (targetKind === "daily_log" && targetDateKey) {
-            const dk = `${targetSpaceId ?? "__global__"}::${targetDateKey}`;
+            const effectiveSpaceId = targetSpaceId ?? defaultSpaceIdForImport;
+            const dk = `${effectiveSpaceId ?? "__global__"}::${targetDateKey}`;
             if (existingDailyLogKeys.has(dk)) {
               warnings.push(
                 `${rel}: skipped new daily log (a daily log for ${targetDateKey} already exists)`,

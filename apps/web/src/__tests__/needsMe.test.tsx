@@ -141,11 +141,14 @@ describe("NeedsMe Show all routing", () => {
     });
   });
 
-  it("expands inline instead of linking to a single Space when waiting items also live outside that Space", async () => {
-    const bootstrap = perSpaceAgentsBootstrap([{ id: "work", name: "Work", agentsEnabled: true }]);
+  it("expands inline instead of linking to a single Space when waiting items span multiple Spaces", async () => {
+    const bootstrap = perSpaceAgentsBootstrap([
+      { id: "work", name: "Work", agentsEnabled: true },
+      { id: "personal", name: "Personal", agentsEnabled: true },
+    ]);
     const items = [
       makeItem("Work item", { spaceId: "work", waitingOn: "me" }),
-      makeItem("No Space item", { spaceId: null, waitingOn: "me" }),
+      makeItem("Personal item", { spaceId: "personal", waitingOn: "me" }),
     ];
 
     renderNeedsMe(bootstrap, items, 4);
