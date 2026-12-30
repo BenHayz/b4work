@@ -6,8 +6,8 @@ interface ItemListFacts {
   todayKey: string;
   /** For a list with items of several Spaces. */
   spaceName?: string;
-  /** Optional project name inside the Space. */
-  projectName?: string;
+  /** Optional list name inside the Space. */
+  listName?: string;
   subtaskCounts?: Record<string, SubtaskCount>;
   activeBlockerCounts?: Record<string, number>;
   activeBlockingCounts?: Record<string, number>;
@@ -18,7 +18,7 @@ interface ItemListFacts {
  * and on following lines what it waits for and any suggested answers.
  */
 export function describeItemInList(item: Item, facts: ItemListFacts): string[] {
-  const { todayKey, spaceName, projectName } = facts;
+  const { todayKey, spaceName, listName } = facts;
   const subtasks = facts.subtaskCounts?.[item.id];
   const waitsFor = facts.activeBlockerCounts?.[item.id];
   const unblocks = facts.activeBlockingCounts?.[item.id];
@@ -32,7 +32,7 @@ export function describeItemInList(item: Item, facts: ItemListFacts): string[] {
     subtasks?.total && `${subtasks.completed} of ${subtasks.total} subtasks done`,
   ].filter(Boolean);
   const itemTitle = item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title;
-  const place = [spaceName, projectName].filter(Boolean).join(" / ");
+  const place = [spaceName, listName].filter(Boolean).join(" / ");
   const title = `[${item.id.slice(0, 6)}] ${itemTitle}${place ? ` (${place})` : ""}`;
   const lines = [`  - ${title}${words.length > 0 ? `: ${words.join(", ")}` : ""}`];
 

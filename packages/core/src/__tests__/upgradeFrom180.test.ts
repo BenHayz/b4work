@@ -76,18 +76,28 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(41);
-      // Verify core:31 created General lists and attached all Space items cleanly
+      expect(liveMigs).toBe(42);
+      // Verify core:31 + core:32 migrated to pure Space -> Lists and attached all Space items cleanly
       expect(
-        (core.conn.db.prepare("PRAGMA table_info(projects)").all() as Array<{ name: string }>).some(
-          (col) => col.name === "kind",
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lists'")
+          .get(),
+      ).toBeTruthy();
+      expect(
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
+          .get(),
+      ).toBeUndefined();
+      expect(
+        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
+          (col) => col.name === "list_id",
         ),
       ).toBe(true);
       expect(
         (
           core.conn.db
             .prepare(
-              "SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NOT NULL AND project_id IS NULL AND deleted_at IS NULL",
+              "SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NOT NULL AND list_id IS NULL AND deleted_at IS NULL",
             )
             .get() as { cnt: number }
         ).cnt,
@@ -100,17 +110,6 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           )
           .get(),
       ).toBeTruthy();
-      // Verify core:28 added projects table and items.project_id cleanly
-      expect(
-        core.conn.db
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
-          .get(),
-      ).toBeTruthy();
-      expect(
-        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
-          (col) => col.name === "project_id",
-        ),
-      ).toBe(true);
 
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-28" });
       expect(bootstrap.spaces.map((s) => s.space.name)).toEqual(
@@ -283,18 +282,28 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(41);
-      // Verify core:31 created General lists and attached all Space items cleanly
+      expect(liveMigs).toBe(42);
+      // Verify core:31 + core:32 migrated to pure Space -> Lists and attached all Space items cleanly
       expect(
-        (core.conn.db.prepare("PRAGMA table_info(projects)").all() as Array<{ name: string }>).some(
-          (col) => col.name === "kind",
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lists'")
+          .get(),
+      ).toBeTruthy();
+      expect(
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
+          .get(),
+      ).toBeUndefined();
+      expect(
+        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
+          (col) => col.name === "list_id",
         ),
       ).toBe(true);
       expect(
         (
           core.conn.db
             .prepare(
-              "SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NOT NULL AND project_id IS NULL AND deleted_at IS NULL",
+              "SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NOT NULL AND list_id IS NULL AND deleted_at IS NULL",
             )
             .get() as { cnt: number }
         ).cnt,
@@ -307,17 +316,6 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           )
           .get(),
       ).toBeTruthy();
-      // Verify core:28 added projects table and items.project_id cleanly
-      expect(
-        core.conn.db
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
-          .get(),
-      ).toBeTruthy();
-      expect(
-        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
-          (col) => col.name === "project_id",
-        ),
-      ).toBe(true);
       const habits = core.listHabits({ dateKey: "2026-12-28", includeArchived: true });
       expect(habits.length).toBeGreaterThanOrEqual(2);
       expect(new Set(habits.map((h) => h.habit.position)).size).toBe(habits.length);

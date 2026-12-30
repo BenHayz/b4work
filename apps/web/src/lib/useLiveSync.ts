@@ -33,8 +33,8 @@ const BOOTSTRAP_SENSITIVE_ENTITIES = new Set([
   "item",
   "space",
   "spaces",
-  "project",
-  "projects",
+  "list",
+  "lists",
   "status",
   "field_def",
   "module",
@@ -62,7 +62,7 @@ const PROPOSAL_CARD_ENTITIES = new Set([
   "item",
   "page",
   "space",
-  "project",
+  "list",
   "status",
   "label",
   "cycle",
@@ -204,8 +204,7 @@ export function useLiveSync(
       reload(queryKeys.todayPrefix);
       reload(queryKeys.weeklyReviewPrefix);
       reload(queryKeys.spaceOverviewPrefix);
-      reload(queryKeys.projectsPrefix);
-      reload(queryKeys.spaceProjectsPrefix);
+      reload(queryKeys.spaceListsPrefix);
       reload(queryKeys.itemsPrefix);
       reload(queryKeys.habitsPrefix);
       reload(queryKeys.cyclesPrefix);
@@ -253,7 +252,7 @@ export function useLiveSync(
         types.has("item") ||
         types.has("page") ||
         types.has("space") ||
-        types.has("project") ||
+        types.has("list") ||
         types.has("habit") ||
         types.has("cycle") ||
         types.has("module") ||
@@ -266,8 +265,8 @@ export function useLiveSync(
         types.has("item") ||
         types.has("comment") ||
         types.has("page") ||
-        types.has("project") ||
-        types.has("projects") ||
+        types.has("list") ||
+        types.has("lists") ||
         types.has("cycle") ||
         types.has("habit") ||
         types.has("habits") ||
@@ -281,12 +280,11 @@ export function useLiveSync(
         types.has("preset")
       ) {
         reload(queryKeys.spaceOverviewPrefix);
-        reload(queryKeys.projectsPrefix);
-        reload(queryKeys.spaceProjectsPrefix);
+        reload(queryKeys.spaceListsPrefix);
       }
 
-      if (types.has("project") || types.has("projects") || hasWildcard) {
-        reload(queryKeys.spaceProjectsPrefix);
+      if (types.has("list") || types.has("lists") || hasWildcard) {
+        reload(queryKeys.spaceListsPrefix);
         reload(queryKeys.itemsPrefix);
         reload(queryKeys.todayPrefix);
       }

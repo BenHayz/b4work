@@ -2093,13 +2093,13 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     expect(JSON.stringify(humanTimeline)).toContain("alpha-secret-771");
 
     // 2. nameLookup / subtaskStatusLookup / loadHistoryParentTitles / toHistoryEntries mask closed-Space names
-    const closedProject = env.core.createProject({
+    const closedList = env.core.createList({
       spaceId: env.closed.id,
-      name: `${CANARY}-secret-project`,
+      name: `${CANARY}-secret-list`,
     });
     const scopedNameOf = nameLookup(ctx, scope);
     expect(scopedNameOf("space", env.closed.id)).toBe("Another Space");
-    expect(scopedNameOf("project", closedProject.id)).toBe("Another project");
+    expect(scopedNameOf("list", closedList.id)).toBe("Another list");
     expect(scopedNameOf("status", env.closedTodo.id)).toBe("Another status");
     expect(scopedNameOf("label", env.closedLabel.id)).toBe("Another label");
     expect(scopedNameOf("cycle", env.closedCycle.id)).toBe("Another cycle");
@@ -2126,7 +2126,7 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
         summary: 'Changed "Open flagship task"',
         patchBefore: {
           spaceId: env.closed.id,
-          projectId: closedProject.id,
+          listId: closedList.id,
           statusId: env.closedTodo.id,
           labelIds: [env.closedLabel.id, env.globalLabel.id],
           cycleId: env.closedCycle.id,
@@ -2161,7 +2161,7 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     expect(scopedEntries[0]?.changes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ field: "spaceId", before: "Another Space", after: "Open" }),
-        expect.objectContaining({ field: "projectId", before: "Another project", after: null }),
+        expect.objectContaining({ field: "listId", before: "Another list", after: null }),
         expect.objectContaining({ field: "statusId", before: "Another status", after: null }),
         expect.objectContaining({
           field: "labelIds",

@@ -234,7 +234,7 @@ function withChange(item: Item, change: ItemChange): Item {
   }
   return {
     ...item,
-    ...(isMoving ? { statusId: null, ...(rest.spaceId === null ? { projectId: null } : {}) } : {}), // Every Space has its own statuses and lists
+    ...(isMoving ? { statusId: null, ...(rest.spaceId === null ? { listId: null } : {}) } : {}), // Every Space has its own statuses and lists
     ...(parentChanged ? { parentTitle: null } : {}),
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
     ...(clearedScheduleOptimistically
@@ -367,8 +367,7 @@ export function invalidateWorkspaceItemQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: queryKeys.pageBacklinksPrefix });
   void queryClient.invalidateQueries({ queryKey: queryKeys.trashPrefix });
   void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.spaceProjectsPrefix });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.spaceListsPrefix });
 }
 
 /** For what says that something isn't saved yet. */

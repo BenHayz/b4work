@@ -83,8 +83,8 @@ import { runCyclesCommand } from "./cli-cycles.ts";
 import { EMAIL_VALUE_FLAGS, runEmailCommand } from "./cli-email.ts";
 import { runHabitsCommand } from "./cli-habits.ts";
 import { helpText } from "./cli-help.ts";
-import { runEditCommand, runListCommand, runProjectCommand } from "./cli-projects.ts";
-import { type ProjectsSortBy, runProjectsCommand, runSpaceCommand } from "./cli-space.ts";
+import { runEditCommand, runListCommand, runListsCommand } from "./cli-lists.ts";
+import { runSpaceCommand } from "./cli-space.ts";
 import { runUpdateCommand } from "./cli-update.ts";
 import { createTerminalIo, httpJson, httpText, resolveCliConnection } from "./cliApi.ts";
 import { findOwnDaemon, formatHttpHost, parseDaemonPort } from "./daemonDiscovery.ts";
@@ -666,13 +666,13 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "add",
-      new Set(["--db", "--port", "--host", "--space", "--project", "--priority"]),
+      new Set(["--db", "--port", "--host", "--space", "--list", "--priority"]),
       new Set(["--today", "--json"]),
     );
     const code = await runAddCommand({
       rawText: parsed.positionals.join(" "),
       spaceFlag: parsed.flags.get("--space"),
-      projectFlag: parsed.flags.get("--project"),
+      listFlag: parsed.flags.get("--list"),
       todayFlag: parsed.bools.has("--today"),
       priorityFlag: parsed.flags.get("--priority"),
       json: parsed.bools.has("--json"),
@@ -691,7 +691,7 @@ async function main(): Promise<void> {
         "--port",
         "--host",
         "--space",
-        "--project",
+        "--list",
         "--status",
         "--priority",
         "--waiting",
@@ -702,7 +702,7 @@ async function main(): Promise<void> {
     if (parsed.positionals.length > 0) {
       throw new CliExitError(
         1,
-        "Usage: b4work list [--space <name|none>] [--project <name|id|none>] [--status <status>] [--priority <level>] [--waiting <who>] [--done] [--all] [--limit <n>] [--json]",
+        "Usage: b4work list [--space <name|none>] [--list <name|id|none>] [--status <status>] [--priority <level>] [--waiting <who>] [--done] [--all] [--limit <n>] [--json]",
       );
     }
     const rawLimit = parsed.flags.get("--limit");
@@ -715,7 +715,7 @@ async function main(): Promise<void> {
     }
     const code = await runListCommand({
       space: parsed.flags.get("--space"),
-      project: parsed.flags.get("--project"),
+      list: parsed.flags.get("--list"),
       status: parsed.flags.get("--status"),
       priority: parsed.flags.get("--priority"),
       waitingOn: parsed.flags.get("--waiting"),
@@ -739,14 +739,13 @@ async function main(): Promise<void> {
         "--host",
         "--title",
         "--space",
-        "--project",
+        "--list",
         "--status",
         "--priority",
         "--scheduled",
         "--due",
       ]),
       new Set([
-        "--clear-project",
         "--clear-parent",
         "--promote-subtasks",
         "--today",
@@ -758,15 +757,14 @@ async function main(): Promise<void> {
     if (parsed.positionals.length !== 1) {
       throw new CliExitError(
         1,
-        'Usage: b4work edit <id> [--title "<text>"] [--space <name|none>] [--project <name|id|none> | --clear-project] [--clear-parent] [--promote-subtasks] [--status <status>] [--priority <level>] [--today | --scheduled YYYY-MM-DD | --clear-scheduled] [--due YYYY-MM-DD | --clear-due] [--json]',
+        'Usage: b4work edit <id> [--title "<text>"] [--space <name|none>] [--list <name|id>] [--clear-parent] [--promote-subtasks] [--status <status>] [--priority <level>] [--today | --scheduled YYYY-MM-DD | --clear-scheduled] [--due YYYY-MM-DD | --clear-due] [--json]',
       );
     }
     const code = await runEditCommand({
       idOrPrefix: parsed.positionals[0] ?? "",
       title: parsed.flags.get("--title"),
       space: parsed.flags.get("--space"),
-      project: parsed.flags.get("--project"),
-      clearProject: parsed.bools.has("--clear-project"),
+      list: parsed.flags.get("--list"),
       clearParent: parsed.bools.has("--clear-parent"),
       promoteSubtasks: parsed.bools.has("--promote-subtasks"),
       status: parsed.flags.get("--status"),
@@ -839,22 +837,15 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "space",
-      new Set(["--db", "--port", "--host", "--target-date"]),
-      new Set(["--archive", "--unarchive", "--json", "--clear-target-date"]),
+      new Set(["--db", "--port", "--host"]),
+      new Set(["--archive", "--unarchive", "--json"]),
     );
     const [space, another] = parsed.positionals;
     if (!space || another) {
       throw new CliExitError(1, "Write one name of a Space, as in: b4work space home");
     }
-    const targetDate = parsed.flags.get("--target-date");
-    const clearTargetDate = parsed.bools.has("--clear-target-date");
-    if (targetDate !== undefined && clearTargetDate) {
-      throw new CliExitError(1, "Use either --target-date or --clear-target-date, not both.");
-    }
     const code = await runSpaceCommand({
       space,
-      ...(targetDate !== undefined ? { targetDate } : {}),
-      ...(clearTargetDate ? { clearTargetDate: true } : {}),
       archive: parsed.bools.has("--archive"),
       unarchive: parsed.bools.has("--unarchive"),
       json: parsed.bools.has("--json"),
@@ -864,58 +855,25 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "projects") {
+  if (command === "lists") {
     const parsed = parseFlagsAndPositionals(
       args,
-      "projects",
-      new Set(["--db", "--port", "--host", "--space", "--sort"]),
-      new Set(["--all", "--json"]),
-    );
-    if (parsed.positionals.length > 0) {
-      throw new CliExitError(
-        1,
-        "Usage: b4work projects [--space <name>] [--sort target|activity|name] [--all] [--json]",
-      );
-    }
-    const rawSort = parsed.flags.get("--sort");
-    if (
-      rawSort !== undefined &&
-      rawSort !== "target" &&
-      rawSort !== "activity" &&
-      rawSort !== "name"
-    ) {
-      throw new CliExitError(1, `Invalid --sort "${rawSort}". Use target, activity, or name.`);
-    }
-    const code = await runProjectsCommand({
-      space: parsed.flags.get("--space"),
-      sort: rawSort as ProjectsSortBy | undefined,
-      includeAll: parsed.bools.has("--all"),
-      json: parsed.bools.has("--json"),
-      ...buildCliConnArgs(parsed.flags),
-    });
-    if (code !== 0) process.exit(code);
-    return;
-  }
-
-  if (command === "project") {
-    const parsed = parseFlagsAndPositionals(
-      args,
-      "project",
-      new Set([
-        "--db",
-        "--port",
-        "--host",
-        "--space",
-        "--name",
-        "--kind",
-        "--status",
-        "--target-date",
-        "--description",
-        "--color",
-      ]),
-      new Set(["--list", "--promote", "--demote", "--clear-target-date", "--unarchive", "--json"]),
+      "lists",
+      new Set(["--db", "--port", "--host", "--space", "--name", "--description", "--color"]),
+      new Set(["--all", "--unarchive", "--json"]),
     );
     const [subcommand, ...rest] = parsed.positionals;
+    if (!subcommand) {
+      const code = await runListsCommand({
+        action: "list",
+        space: parsed.flags.get("--space"),
+        includeAll: parsed.bools.has("--all"),
+        json: parsed.bools.has("--json"),
+        ...buildCliConnArgs(parsed.flags),
+      });
+      if (code !== 0) process.exit(code);
+      return;
+    }
     if (
       (subcommand !== "add" &&
         subcommand !== "edit" &&
@@ -926,22 +884,15 @@ async function main(): Promise<void> {
     ) {
       throw new CliExitError(
         1,
-        'Usage: b4work project add "<name>" --space <space> [--list | --kind list|project] [--status <status>] [--target-date YYYY-MM-DD] [--description "<text>"] [--color <#hex>]\n       b4work project edit <list-or-project> [--space <space>] [--name "<name>"] [--promote | --demote | --kind list|project] [--status <status>] [--target-date YYYY-MM-DD | --clear-target-date] [--description "<text>"] [--color <#hex>]\n       b4work project archive <list-or-project> [--space <space>] [--unarchive]\n       b4work project delete <list-or-project> [--space <space>]',
+        'Usage: b4work lists [--space <name>] [--all] [--json]\n       b4work lists add "<name>" --space <space> [--description "<text>"] [--color <#hex>]\n       b4work lists edit <list> [--space <space>] [--name "<name>"] [--description "<text>"] [--color <#hex>]\n       b4work lists archive <list> [--space <space>] [--unarchive]\n       b4work lists delete <list> [--space <space>]',
       );
     }
-    const code = await runProjectCommand({
+    const code = await runListsCommand({
       action: subcommand,
       target: rest.join(" "),
       space: parsed.flags.get("--space"),
       name: parsed.flags.get("--name"),
-      kind: parsed.flags.get("--kind"),
-      asList: parsed.bools.has("--list"),
-      promote: parsed.bools.has("--promote"),
-      demote: parsed.bools.has("--demote"),
       description: parsed.flags.get("--description"),
-      status: parsed.flags.get("--status"),
-      targetDate: parsed.flags.get("--target-date"),
-      clearTargetDate: parsed.bools.has("--clear-target-date"),
       color: parsed.flags.get("--color"),
       unarchive: parsed.bools.has("--unarchive"),
       json: parsed.bools.has("--json"),

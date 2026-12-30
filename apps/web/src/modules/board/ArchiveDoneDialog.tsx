@@ -1,9 +1,4 @@
-import type {
-  ArchiveDoneAge,
-  BootstrapSpaceProject,
-  SpaceWithMeta,
-  Status,
-} from "@b4work/contracts";
+import type { ArchiveDoneAge, BootstrapSpaceList, SpaceWithMeta, Status } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -26,18 +21,18 @@ const AGE_OPTIONS: ReadonlyArray<{ value: ArchiveDoneAge; label: string }> = [
 export function ArchiveDoneDialog(props: {
   entry: SpaceWithMeta;
   status: Status;
-  project?: Pick<BootstrapSpaceProject, "id" | "name">;
+  list?: Pick<BootstrapSpaceList, "id" | "name">;
   onClose: () => void;
 }) {
-  const { entry, status, project, onClose } = props;
+  const { entry, status, list, onClose } = props;
   const { space } = entry;
   const todayKey = useTodayDateKey();
   const [olderThan, setOlderThan] = useState<ArchiveDoneAge>("month");
   const change = useUndoableChange({ showsOwnError: true });
 
   const { data, error, refetch } = useQuery({
-    queryKey: queryKeys.archiveDonePreview(space.id, status.id, todayKey, project?.id),
-    queryFn: () => api.previewArchiveDoneItems(space.id, status.id, todayKey, project?.id),
+    queryKey: queryKeys.archiveDonePreview(space.id, status.id, todayKey, list?.id),
+    queryFn: () => api.previewArchiveDoneItems(space.id, status.id, todayKey, list?.id),
   });
 
   const selectedCount = data ? data.counts[olderThan] : 0;
@@ -57,7 +52,7 @@ export function ArchiveDoneDialog(props: {
               space.id,
               {
                 statusId: status.id,
-                ...(project ? { projectId: project.id } : {}),
+                ...(list ? { listId: list.id } : {}),
                 olderThan,
                 dateKey: todayKey,
               },
@@ -74,10 +69,10 @@ export function ArchiveDoneDialog(props: {
     >
       <p>
         Choose what to put away from “<Bidi className="b4-bidi">{status.name}</Bidi>”
-        {project ? (
+        {list ? (
           <>
             {" "}
-            in “<Bidi className="b4-bidi">{project.name}</Bidi>”
+            in “<Bidi className="b4-bidi">{list.name}</Bidi>”
           </>
         ) : null}
         . Archived items stay in search, cycles, and Metrics, and you can restore them from Views →

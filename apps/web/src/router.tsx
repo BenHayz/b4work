@@ -63,8 +63,8 @@ const LazySettingsView = lazyRetry(() =>
 const LazySpaceView = lazyRetry(() =>
   import("./shell/SpaceView.tsx").then((m) => ({ default: m.SpaceView })),
 );
-const LazySpaceProjectView = lazyRetry(() =>
-  import("./projects/SpaceProjectView.tsx").then((m) => ({ default: m.SpaceProjectView })),
+const LazySpaceListView = lazyRetry(() =>
+  import("./lists/SpaceListView.tsx").then((m) => ({ default: m.SpaceListView })),
 );
 const LazyArchivedSpacesPage = lazyRetry(() =>
   import("./shell/ArchivedSpacesPage.tsx").then((m) => ({ default: m.ArchivedSpacesPage })),
@@ -91,7 +91,7 @@ export function preloadRouteViews(): void {
     LazyHelpView.preload(),
     LazySettingsView.preload(),
     LazySpaceView.preload(),
-    LazySpaceProjectView.preload(),
+    LazySpaceListView.preload(),
     LazyArchivedSpacesPage.preload(),
     LazySpaceSettingsPage.preload(),
     LazyWeeklyReviewPage.preload(),
@@ -133,8 +133,8 @@ export async function preloadInitialRoute(
       tasks.push(LazyArchivedSpacesPage.preload());
     } else if (/^\/s\/[^/]+\/settings(?:\/|$)/.test(pathname)) {
       tasks.push(LazySpaceSettingsPage.preload());
-    } else if (/^\/s\/[^/]+\/p\/[^/]+\/?$/.test(pathname)) {
-      tasks.push(LazySpaceProjectView.preload(), preloadSpaceView("list"));
+    } else if (/^\/s\/[^/]+\/[lp]\/[^/]+\/?$/.test(pathname)) {
+      tasks.push(LazySpaceListView.preload(), preloadSpaceView("list"));
     } else if (/^\/s\/[^/]+\/?$/.test(pathname)) {
       const view = params.get("view") ?? undefined;
       tasks.push(LazySpaceView.preload(), preloadSpaceView(view));
@@ -702,14 +702,14 @@ function SpaceRoutePage() {
   );
 }
 
-function SpaceProjectRoutePage() {
-  const { slug, projectSlug } = useParams({ from: "/s/$slug/p/$projectSlug" });
+function SpaceListRoutePage() {
+  const { slug, listSlug } = useParams({ from: "/s/$slug/l/$listSlug" });
   const navigate = useNavigate();
   const { bootstrap, openItem } = useShell();
   const entry = bootstrap.spaces.find((s) => s.space.slug === slug);
   if (!entry) return <SpaceNotFound />;
-  const project = (entry.projects ?? []).find((p) => p.slug === projectSlug);
-  if (!project) {
+  const list = (entry.lists ?? []).find((l) => l.slug === listSlug);
+  if (!list) {
     return (
       <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
         <h1 className="text-lg font-semibold text-ink-primary">This list isn't here</h1>
@@ -735,28 +735,28 @@ function SpaceProjectRoutePage() {
   }
 
   return (
-    <ErrorBoundary key={`${entry.space.id}:${project.id}`} label={project.name}>
+    <ErrorBoundary key={`${entry.space.id}:${list.id}`} label={list.name}>
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading...</p>}>
-        <LazySpaceProjectView
-          key={project.id}
+        <LazySpaceListView
+          key={list.id}
           entry={entry}
-          project={project}
+          list={list}
           spaces={bootstrap.spaces}
           labels={bootstrap.labels}
           pins={bootstrap.pins}
           hasActiveFocus={Boolean(bootstrap.activeFocusSession)}
           dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
-          onProjectDeleted={() => {
+          onListDeleted={() => {
             void navigate({
               to: "/s/$slug",
               params: { slug: entry.space.slug },
               search: { view: "overview" },
             });
           }}
-          onProjectRenamed={(nextSlug) => {
+          onListRenamed={(nextSlug) => {
             void navigate({
-              to: "/s/$slug/p/$projectSlug",
-              params: { slug: entry.space.slug, projectSlug: nextSlug },
+              to: "/s/$slug/l/$listSlug",
+              params: { slug: entry.space.slug, listSlug: nextSlug },
               replace: true,
             });
           }}
@@ -765,6 +765,11 @@ function SpaceProjectRoutePage() {
       </Suspense>
     </ErrorBoundary>
   );
+}
+
+function LegacySpaceProjectRedirect() {
+  const { slug, projectSlug } = useParams({ from: "/s/$slug/p/$projectSlug" });
+  return <Navigate to="/s/$slug/l/$listSlug" params={{ slug, listSlug: projectSlug }} replace />;
 }
 
 function SpaceSettingsRoutePage() {
@@ -1034,10 +1039,16 @@ const spaceRoute = createRoute({
   component: SpaceRoutePage,
 });
 
-const spaceProjectRoute = createRoute({
+const spaceListRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/s/$slug/l/$listSlug",
+  component: SpaceListRoutePage,
+});
+
+const legacySpaceProjectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/s/$slug/p/$projectSlug",
-  component: SpaceProjectRoutePage,
+  component: LegacySpaceProjectRedirect,
 });
 
 const archivedSpacesRoute = createRoute({
@@ -1082,7 +1093,8 @@ const routeTree = rootRoute.addChildren([
   reviewRoute,
   archivedSpacesRoute,
   spaceRoute,
-  spaceProjectRoute,
+  spaceListRoute,
+  legacySpaceProjectRoute,
   spaceSettingsRoute,
   spaceSettingsSectionRoute,
   ...moduleRoutes,

@@ -48,11 +48,11 @@ export const SpaceItemRow = memo(function SpaceItemRow(props: {
   const hasTrailing = Boolean(doneLabel) || Boolean(props.showsStatus);
   const cycleName =
     props.showsCycle !== false && item.cycleId ? shared.cycleNameById.get(item.cycleId) : undefined;
-  const lockedSingleProjectId =
-    view.filtering?.filters.projectIds.length === 1 ? view.filtering.filters.projectIds[0] : null;
-  const projectBadge =
-    shared.projectById.size > 1 && item.projectId && item.projectId !== lockedSingleProjectId
-      ? shared.projectById.get(item.projectId)
+  const lockedSingleListId =
+    view.filtering?.filters.listIds.length === 1 ? view.filtering.filters.listIds[0] : null;
+  const listBadge =
+    shared.listById.size > 1 && item.listId && item.listId !== lockedSingleListId
+      ? shared.listById.get(item.listId)
       : undefined;
   const rowSelection = useMemo(
     () => ({
@@ -85,9 +85,7 @@ export const SpaceItemRow = memo(function SpaceItemRow(props: {
               closed={Boolean(item.completedAt) || isCanceled}
               todayKey={shared.todayKey}
               labelById={shared.labelById}
-              project={
-                projectBadge ? { name: projectBadge.name, color: projectBadge.color } : undefined
-              }
+              list={listBadge ? { name: listBadge.name, color: listBadge.color } : undefined}
               cycleName={cycleName}
               hideCycle={props.showsCycle === false}
               onOpenParent={view.onOpenItem}

@@ -63,10 +63,10 @@ const filters = {
     ),
   priority: listOf(priority(), 5).optional(),
   label: listOf(name(), 20).optional(),
-  project: name()
+  list: name()
     .nullable()
     .optional()
-    .describe('Project name or ID in the Space, or "none" / null for items without a project'),
+    .describe('List name or ID in the Space, or "none" / null for items without a list'),
   cycle: name().nullable().optional(),
   waitingOn: listOf(z.enum([...waitingOn().options, "nobody"]), 5).optional(),
   intake: z.boolean().optional().describe("true: only what is in Intake; false: leave out Intake"),
@@ -127,8 +127,8 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
   if (noSpace && input.cycle) {
     throw new Error("Items without a Space have no cycles.");
   }
-  if (noSpace && input.project && input.project.trim().toLowerCase() !== "none") {
-    throw new Error("Items without a Space have no projects.");
+  if (noSpace && input.list && input.list.trim().toLowerCase() !== "none") {
+    throw new Error("Items without a Space have no lists.");
   }
 
   let statusId: string[] | undefined;
@@ -179,12 +179,12 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
       statusId?.some((id) => ["done", "canceled"].includes(names.status(id)?.group ?? "")),
   );
   const { from, to } = input;
-  const projectId =
-    input.project === undefined
+  const listId =
+    input.list === undefined
       ? undefined
-      : input.project === null || input.project.trim().toLowerCase() === "none"
+      : input.list === null || input.list.trim().toLowerCase() === "none"
         ? null
-        : names.findProject(space, input.project).id;
+        : names.findList(space, input.list).id;
   const labelId =
     input.label && input.label.length > 0
       ? noSpace
@@ -193,7 +193,7 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
       : undefined;
   return {
     spaceId: noSpace ? null : space?.space.id,
-    projectId,
+    listId,
     statusId,
     statusGroup,
     priority: input.priority,

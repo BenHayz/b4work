@@ -92,7 +92,7 @@ export interface ProposalDiffSummaryLike {
     | "item"
     | "page"
     | "space"
-    | "project"
+    | "list"
     | "status"
     | "template"
     | "label"

@@ -185,7 +185,7 @@ export function spaceViews({ modules }: Pick<SpaceWithMeta, "modules">): SpaceVi
     .flatMap(({ manifest }) => getWebModule(manifest.id).spaceViews ?? []);
 }
 
-/** The tabs on the page of a Space. Lists and Projects live in the sidebar and Overview. */
+/** The tabs on the page of a Space. Lists live in the sidebar and Overview. */
 export function spaceTabs(
   entry: Pick<SpaceWithMeta, "modules">,
 ): Pick<SpaceViewSlot, "id" | "label" | "icon">[] {

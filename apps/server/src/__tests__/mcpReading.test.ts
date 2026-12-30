@@ -92,7 +92,7 @@ describe("What agents read in B4Work", () => {
         id: shortIdOf(menu),
         title: "Fix the menu",
         space: "Website",
-        project: "General",
+        list: "General",
         status: "In Progress",
         priority: "high",
         waitingOn: "user",
@@ -140,11 +140,10 @@ describe("What agents read in B4Work", () => {
         labels: ["bug"],
         templates: ["Release"],
         cycles: ["Launch"],
-        projects: [
+        lists: [
           {
             id: expect.stringMatching(/^[0-9a-f]{8}$/),
             name: "General",
-            kind: "list",
             openItems: 1,
           },
         ],
@@ -1360,7 +1359,7 @@ describe("What agents read in B4Work", () => {
       startDate: TODAY,
       endDate: "2027-01-03",
     });
-    core.createProject({ spaceId: website, name: "Redesign" });
+    core.createList({ spaceId: website, name: "Redesign" });
 
     // No-Space open & completed items alongside Space items
     const noSpaceOpen = core.createItem({
@@ -1412,8 +1411,8 @@ describe("What agents read in B4Work", () => {
     expect(await agent.fail("list_items", { space: null, cycle: "Launch" })).toContain(
       "Items without a Space have no cycles",
     );
-    expect(await agent.fail("list_items", { space: null, project: "Redesign" })).toContain(
-      "Items without a Space have no projects",
+    expect(await agent.fail("list_items", { space: null, list: "Redesign" })).toContain(
+      "Items without a Space have no lists",
     );
     expect(await agent.fail("list_items", { space: null, label: "frontend" })).toContain(
       'There is no label called "frontend" for items without a Space',

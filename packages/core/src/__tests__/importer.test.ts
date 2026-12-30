@@ -1196,7 +1196,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       });
       expect(preview.warnings).toEqual([
         'Skipped invalid saved view in Space "Garden".',
-        'The view "Lost" in Space "Garden" no longer filters by a status, label, project, or cycle that wasn\'t found.',
+        'The view "Lost" in Space "Garden" no longer filters by a status, label, list, or cycle that wasn\'t found.',
       ]);
 
       const { warnings } = commitWorkspaceImport(dst, {
@@ -1216,7 +1216,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       const upgradedDefaults = {
         statusGroups: [],
         noLabel: false,
-        projectIds: [],
+        listIds: [],
         planned: [],
         dueWindows: ["overdue"],
         estimates: [],
@@ -1230,7 +1230,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       ]);
       expect(warnings).toEqual([
         'Skipped invalid saved view in Space "Garden".',
-        'The view "Lost" in Space "Garden" no longer filters by a status, label, project, or cycle that wasn\'t found.',
+        'The view "Lost" in Space "Garden" no longer filters by a status, label, list, or cycle that wasn\'t found.',
       ]);
     } finally {
       src.close();
@@ -1487,7 +1487,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       });
       // Preview recognizes custom statuses (no false warning on "Active QA" or "Old draft") and warns ONLY on "Missing Cycle"!
       expect(preview.warnings).toEqual([
-        'The view "Missing Cycle" in Space "Release Pipeline" no longer filters by a status, label, project, or cycle that wasn\'t found.',
+        'The view "Missing Cycle" in Space "Release Pipeline" no longer filters by a status, label, list, or cycle that wasn\'t found.',
       ]);
       expect(preview.sampleItems.find((s) => s.title === "Review release notes")?.statusHint).toBe(
         "In Review",
@@ -1502,7 +1502,7 @@ describe("Wave 12D: Universal Local Importer", () => {
         content: exportStr,
       });
       expect(committed.warnings).toEqual([
-        'The view "Missing Cycle" in Space "Release Pipeline" no longer filters by a status, label, project, or cycle that wasn\'t found.',
+        'The view "Missing Cycle" in Space "Release Pipeline" no longer filters by a status, label, list, or cycle that wasn\'t found.',
       ]);
 
       const dstProj = dst.listSpaces().find((s) => s.name === "Release Pipeline");

@@ -48,12 +48,10 @@ import { Pill } from "../ui/Pill.tsx";
 import { PinButton } from "../ui/PinButton.tsx";
 import { SearchField } from "../ui/SearchField.tsx";
 import { SelectToggle } from "../ui/SelectToggle.tsx";
-import { ProjectsOverviewPanel } from "./ProjectsOverviewPanel.tsx";
 import { SmartViewEditor } from "./SmartViewEditor.tsx";
 import { UniversalBulkBar } from "./UniversalBulkBar.tsx";
 
 const FIRST_VIEW_ID = "builtin:high_priority";
-const PROJECTS_VIEW_ID = "projects";
 
 const GROUPINGS = {
   none: "None",
@@ -163,9 +161,7 @@ export function ViewsPage(props: {
 
   const isKnownView = useCallback(
     (id: string | undefined): id is string =>
-      id === PROJECTS_VIEW_ID ||
-      builtinViews.some((view) => view.id === id) ||
-      savedViews.some((view) => view.id === id),
+      builtinViews.some((view) => view.id === id) || savedViews.some((view) => view.id === id),
     [builtinViews, savedViews],
   );
   const [chosenId, setChosenId] = useState(props.initialViewId ?? FIRST_VIEW_ID);
@@ -191,10 +187,9 @@ export function ViewsPage(props: {
     props.onSelectViewId?.(id);
   }
 
-  const isProjectsView = viewId === PROJECTS_VIEW_ID;
   const savedView = savedViews.find((view) => view.id === viewId);
   const builtinView = builtinViews.find((view) => view.id === viewId);
-  const title = isProjectsView ? "Projects" : (savedView?.name ?? builtinView?.name ?? "");
+  const title = savedView?.name ?? builtinView?.name ?? "";
   const filter = useMemo(
     () =>
       savedView
@@ -204,10 +199,7 @@ export function ViewsPage(props: {
   );
   const isArchive = Boolean(builtinView?.archivedOnly);
   const isWaitingOtherView =
-    !isArchive &&
-    !isProjectsView &&
-    filter.waitingOn.length === 1 &&
-    filter.waitingOn[0] === "other";
+    !isArchive && filter.waitingOn.length === 1 && filter.waitingOn[0] === "other";
   const isSpaceDeleted = Boolean(savedView?.missingSpace);
 
   // While the editor is open, its view is null for a new one
@@ -399,7 +391,7 @@ export function ViewsPage(props: {
     params: smartViewParams,
     fetchPage: ({ limit, offset }) =>
       api.runSmartView(viewId, { ...smartViewParams, limit, offset }),
-    enabled: !isSpaceDeleted && !isProjectsView,
+    enabled: !isSpaceDeleted,
   });
   const spaceById = useMemo(
     () => new Map(bootstrap.spaces.map((entry) => [entry.space.id, entry])),
@@ -471,7 +463,7 @@ export function ViewsPage(props: {
   const { onToggleDone, onSetPriority, ...planningKeys } = itemActionKeys(actions);
   const { focusedId } = useListKeyboardNav({
     items: visibleItems,
-    enabled: !editor && !isProjectsView,
+    enabled: !editor,
     onOpen: (item) => props.onOpenItem(item.id),
     onToggleSelect: (item, shiftKey) => selection.toggleItem(item.id, shiftKey),
     onToggleDone,
@@ -510,9 +502,6 @@ export function ViewsPage(props: {
       </header>
 
       <fieldset aria-label="Views" className="flex flex-wrap items-center gap-1.5">
-        <Pill pressed={isProjectsView} onClick={() => showView(PROJECTS_VIEW_ID)}>
-          Projects
-        </Pill>
         {[...builtinViews, ...savedViews].map((view) => (
           <Pill key={view.id} pressed={view.id === viewId} onClick={() => showView(view.id)}>
             <span className="b4-bidi truncate">{view.name}</span>
@@ -539,274 +528,264 @@ export function ViewsPage(props: {
         />
       )}
 
-      {isProjectsView ? (
-        <ProjectsOverviewPanel
-          bootstrap={bootstrap}
-          todayKey={todayKey}
-          onOpenItem={props.onOpenItem}
-        />
-      ) : (
-        <section className="rounded-lg border border-border-subtle bg-surface-elevated">
-          <header className="space-y-3 border-b border-border-subtle p-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <h2 className="b4-bidi text-sm font-semibold break-words text-ink-primary">
-                  {title}
-                </h2>
-                {builtinView && (
-                  <p className="text-xs text-ink-secondary">{builtinView.description}</p>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {!isSpaceDeleted && (
-                  <PinButton entityType="smart_view" id={viewId} pins={bootstrap.pins} />
-                )}
-                {savedView && (
-                  <>
-                    <button
-                      ref={editViewButtonRef}
-                      type="button"
-                      aria-label={`Edit view "${title}"`}
-                      title="Edit this view"
-                      onClick={() => {
-                        editorReturnFocusRef.current = editViewButtonRef.current;
-                        setEditor({ view: savedView });
-                      }}
-                      className={TOOL_BUTTON}
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete view "${title}"`}
-                      title="Delete this view"
-                      disabled={removal.isPending}
-                      onClick={() =>
-                        removal.mutate({ view: savedView, batchId: createClientBatchId() })
-                      }
-                      className={TOOL_BUTTON}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </>
-                )}
-              </div>
+      <section className="rounded-lg border border-border-subtle bg-surface-elevated">
+        <header className="space-y-3 border-b border-border-subtle p-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="b4-bidi text-sm font-semibold break-words text-ink-primary">
+                {title}
+              </h2>
+              {builtinView && (
+                <p className="text-xs text-ink-secondary">{builtinView.description}</p>
+              )}
             </div>
-            {!isSpaceDeleted && (
-              <div className="flex flex-wrap items-center gap-2">
-                <SearchField
-                  label="Filter items in view"
-                  clearLabel="Clear view filter"
-                  value={searchText}
-                  onChange={setSearchText}
-                />
-                <Choice
-                  label="Group by"
-                  name="Group view items by"
-                  value={effectiveGrouping}
-                  options={isWaitingOtherView ? WAITING_OTHER_GROUPINGS : GROUPINGS}
-                  onChange={setGrouping}
-                />
-                <div className="flex items-center gap-1">
-                  <Choice
-                    label="Sort by"
-                    name="Sort view items by"
-                    value={sort?.key ?? "none"}
-                    options={{ none: "None", ...SORT_KEYS }}
-                    onChange={(key) =>
-                      // What changed last is usually what someone looks for
-                      setSort(key === "none" ? null : { key, ascending: key !== "updatedAt" })
-                    }
-                  />
-                  {sort && (
-                    <button
-                      type="button"
-                      aria-label={`Sort direction: ${sort.ascending ? "ascending" : "descending"}`}
-                      title="Reverse the order"
-                      onClick={() => setSort({ ...sort, ascending: !sort.ascending })}
-                      className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
-                    >
-                      {sort.ascending ? (
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      ) : (
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  )}
-                </div>
-                <div className="ml-auto flex items-center gap-2">
-                  <span aria-live="polite" className="shrink-0 text-xs text-ink-muted">
-                    {text && `${matching.length} of `}
-                    {countOf(found.total, "item")}
-                  </span>
-                  <SelectToggle selection={selection} />
-                </div>
-              </div>
-            )}
-          </header>
-
-          {isSpaceDeleted ? (
-            <Notice>
-              The Space of this view was deleted. Edit the view to pick another Space, or delete it.
-            </Notice>
-          ) : !found.isLoaded ? (
-            <Notice>
-              {found.retry ? (
+            <div className="flex shrink-0 items-center gap-1">
+              {!isSpaceDeleted && (
+                <PinButton entityType="smart_view" id={viewId} pins={bootstrap.pins} />
+              )}
+              {savedView && (
                 <>
-                  Could not load these items.{" "}
-                  <TextButton onClick={() => void found.retry?.()}>Try again</TextButton>
+                  <button
+                    ref={editViewButtonRef}
+                    type="button"
+                    aria-label={`Edit view "${title}"`}
+                    title="Edit this view"
+                    onClick={() => {
+                      editorReturnFocusRef.current = editViewButtonRef.current;
+                      setEditor({ view: savedView });
+                    }}
+                    className={TOOL_BUTTON}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete view "${title}"`}
+                    title="Delete this view"
+                    disabled={removal.isPending}
+                    onClick={() =>
+                      removal.mutate({ view: savedView, batchId: createClientBatchId() })
+                    }
+                    className={TOOL_BUTTON}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </>
-              ) : (
-                "Loading items..."
               )}
-            </Notice>
-          ) : found.items.length === 0 ? (
-            <Notice>
-              No items match “<Bidi>{title}</Bidi>” right now.
-            </Notice>
-          ) : visibleItems.length === 0 ? (
-            <Notice>
-              {found.remaining > 0 ? "None of the loaded items match" : "No items match"} “
-              <Bidi>{searchText.trim()}</Bidi>”.{" "}
-              <TextButton onClick={() => setSearchText("")}>Clear</TextButton>
-            </Notice>
-          ) : (
-            <div ref={rowFocus.containerRef} onFocusCapture={rowFocus.onFocusCapture}>
-              {sections.map((section) => (
-                <div key={section.key}>
-                  {effectiveGrouping !== "none" && <SectionHeading section={section} />}
-                  <div className="divide-y divide-border-subtle">
-                    {section.items.map((item) => {
-                      const isCanceled = canceledStatusIds.has(item.statusId ?? "");
-                      const entry = spaceById.get(item.spaceId ?? "");
-                      const waitingDetails = isWaitingOtherView
-                        ? formatWaitingDetails(item, todayKey)
-                        : null;
-                      const doneLabel = item.completedAt
-                        ? formatDoneDate(item.completedAt, todayKey)
-                        : null;
-                      const doneTooltip = item.completedAt
-                        ? formatDoneTooltip(item.completedAt)
-                        : undefined;
-                      return (
-                        <ItemRow
-                          key={item.id}
-                          item={item}
-                          rowIndex={places.get(item.id)}
-                          canceled={isCanceled}
-                          focused={focusedId === item.id}
-                          selection={selection}
-                          onToggleDone={() => actions.toggleDone(item)}
-                          onOpen={() => props.onOpenItem(item.id)}
-                          badges={
-                            <>
-                              <ItemBadges
-                                item={item}
-                                closed={Boolean(item.completedAt) || isCanceled}
-                                todayKey={todayKey}
-                                space={effectiveGrouping === "space" ? undefined : entry?.space}
-                                labelById={labelById}
-                                hideWaitingNote={isWaitingOtherView}
-                                onOpenParent={props.onOpenItem}
-                                blockerCount={found.activeBlockerCounts[item.id]}
-                                blockingCount={found.activeBlockingCounts[item.id]}
-                                subtaskCount={found.subtaskCounts[item.id]}
-                              />
-                              {doneLabel && (
-                                <span title={doneTooltip} className="text-2xs text-ink-muted">
-                                  {doneLabel}
-                                </span>
-                              )}
-                              {isArchive && item.archivedAt && (
-                                <span className="text-2xs text-ink-muted">
-                                  Archived{" "}
-                                  {formatHumanDateKey(getLocalDateKey(new Date(item.archivedAt)))}
-                                </span>
-                              )}
-                              {showsLastChange && (
-                                <span className="text-2xs text-ink-muted">
-                                  Last change{" "}
-                                  {formatSinceDate(
-                                    getLocalDateKey(new Date(item.updatedAt)),
-                                    todayKey,
-                                  )}
-                                </span>
-                              )}
-                            </>
-                          }
-                          details={
-                            waitingDetails ? (
-                              <p className="break-words text-ink-secondary">{waitingDetails}</p>
-                            ) : undefined
-                          }
-                          menu={
-                            <ItemMenu
+            </div>
+          </div>
+          {!isSpaceDeleted && (
+            <div className="flex flex-wrap items-center gap-2">
+              <SearchField
+                label="Filter items in view"
+                clearLabel="Clear view filter"
+                value={searchText}
+                onChange={setSearchText}
+              />
+              <Choice
+                label="Group by"
+                name="Group view items by"
+                value={effectiveGrouping}
+                options={isWaitingOtherView ? WAITING_OTHER_GROUPINGS : GROUPINGS}
+                onChange={setGrouping}
+              />
+              <div className="flex items-center gap-1">
+                <Choice
+                  label="Sort by"
+                  name="Sort view items by"
+                  value={sort?.key ?? "none"}
+                  options={{ none: "None", ...SORT_KEYS }}
+                  onChange={(key) =>
+                    // What changed last is usually what someone looks for
+                    setSort(key === "none" ? null : { key, ascending: key !== "updatedAt" })
+                  }
+                />
+                {sort && (
+                  <button
+                    type="button"
+                    aria-label={`Sort direction: ${sort.ascending ? "ascending" : "descending"}`}
+                    title="Reverse the order"
+                    onClick={() => setSort({ ...sort, ascending: !sort.ascending })}
+                    className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    {sort.ascending ? (
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="ml-auto flex items-center gap-2">
+                <span aria-live="polite" className="shrink-0 text-xs text-ink-muted">
+                  {text && `${matching.length} of `}
+                  {countOf(found.total, "item")}
+                </span>
+                <SelectToggle selection={selection} />
+              </div>
+            </div>
+          )}
+        </header>
+
+        {isSpaceDeleted ? (
+          <Notice>
+            The Space of this view was deleted. Edit the view to pick another Space, or delete it.
+          </Notice>
+        ) : !found.isLoaded ? (
+          <Notice>
+            {found.retry ? (
+              <>
+                Could not load these items.{" "}
+                <TextButton onClick={() => void found.retry?.()}>Try again</TextButton>
+              </>
+            ) : (
+              "Loading items..."
+            )}
+          </Notice>
+        ) : found.items.length === 0 ? (
+          <Notice>
+            No items match “<Bidi>{title}</Bidi>” right now.
+          </Notice>
+        ) : visibleItems.length === 0 ? (
+          <Notice>
+            {found.remaining > 0 ? "None of the loaded items match" : "No items match"} “
+            <Bidi>{searchText.trim()}</Bidi>”.{" "}
+            <TextButton onClick={() => setSearchText("")}>Clear</TextButton>
+          </Notice>
+        ) : (
+          <div ref={rowFocus.containerRef} onFocusCapture={rowFocus.onFocusCapture}>
+            {sections.map((section) => (
+              <div key={section.key}>
+                {effectiveGrouping !== "none" && <SectionHeading section={section} />}
+                <div className="divide-y divide-border-subtle">
+                  {section.items.map((item) => {
+                    const isCanceled = canceledStatusIds.has(item.statusId ?? "");
+                    const entry = spaceById.get(item.spaceId ?? "");
+                    const waitingDetails = isWaitingOtherView
+                      ? formatWaitingDetails(item, todayKey)
+                      : null;
+                    const doneLabel = item.completedAt
+                      ? formatDoneDate(item.completedAt, todayKey)
+                      : null;
+                    const doneTooltip = item.completedAt
+                      ? formatDoneTooltip(item.completedAt)
+                      : undefined;
+                    return (
+                      <ItemRow
+                        key={item.id}
+                        item={item}
+                        rowIndex={places.get(item.id)}
+                        canceled={isCanceled}
+                        focused={focusedId === item.id}
+                        selection={selection}
+                        onToggleDone={() => actions.toggleDone(item)}
+                        onOpen={() => props.onOpenItem(item.id)}
+                        badges={
+                          <>
+                            <ItemBadges
                               item={item}
-                              actions={actions}
-                              canSchedule={todayEnabled}
-                              canFocus={canFocus}
-                              statuses={entry?.statuses}
+                              closed={Boolean(item.completedAt) || isCanceled}
+                              todayKey={todayKey}
+                              space={effectiveGrouping === "space" ? undefined : entry?.space}
+                              labelById={labelById}
+                              hideWaitingNote={isWaitingOtherView}
+                              onOpenParent={props.onOpenItem}
+                              blockerCount={found.activeBlockerCounts[item.id]}
+                              blockingCount={found.activeBlockingCounts[item.id]}
+                              subtaskCount={found.subtaskCounts[item.id]}
                             />
-                          }
-                        >
-                          {isArchive && (
-                            <button
-                              type="button"
-                              onClick={() => actions.restore(item)}
-                              className={SECONDARY_BUTTON}
-                            >
-                              <ArchiveRestore className="h-3.5 w-3.5" />
-                              Restore
-                            </button>
-                          )}
-                        </ItemRow>
-                      );
-                    })}
-                  </div>
+                            {doneLabel && (
+                              <span title={doneTooltip} className="text-2xs text-ink-muted">
+                                {doneLabel}
+                              </span>
+                            )}
+                            {isArchive && item.archivedAt && (
+                              <span className="text-2xs text-ink-muted">
+                                Archived{" "}
+                                {formatHumanDateKey(getLocalDateKey(new Date(item.archivedAt)))}
+                              </span>
+                            )}
+                            {showsLastChange && (
+                              <span className="text-2xs text-ink-muted">
+                                Last change{" "}
+                                {formatSinceDate(
+                                  getLocalDateKey(new Date(item.updatedAt)),
+                                  todayKey,
+                                )}
+                              </span>
+                            )}
+                          </>
+                        }
+                        details={
+                          waitingDetails ? (
+                            <p className="break-words text-ink-secondary">{waitingDetails}</p>
+                          ) : undefined
+                        }
+                        menu={
+                          <ItemMenu
+                            item={item}
+                            actions={actions}
+                            canSchedule={todayEnabled}
+                            canFocus={canFocus}
+                            statuses={entry?.statuses}
+                          />
+                        }
+                      >
+                        {isArchive && (
+                          <button
+                            type="button"
+                            onClick={() => actions.restore(item)}
+                            className={SECONDARY_BUTTON}
+                          >
+                            <ArchiveRestore className="h-3.5 w-3.5" />
+                            Restore
+                          </button>
+                        )}
+                      </ItemRow>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
+            ))}
+          </div>
+        )}
 
-          {found.isLoaded && (found.remaining > 0 || found.retry) && (
-            <div className="flex justify-center border-t border-border-subtle p-3">
-              {found.retry ? (
-                <button
-                  type="button"
-                  onClick={() => void found.retry?.()}
-                  className={SECONDARY_BUTTON}
-                >
-                  Could not load more. Try again
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={found.isLoadingMore}
-                  onClick={found.loadMore}
-                  className={SECONDARY_BUTTON}
-                >
-                  {found.isLoadingMore ? "Loading..." : `Load more (${found.remaining} remaining)`}
-                </button>
-              )}
-            </div>
-          )}
-        </section>
-      )}
+        {found.isLoaded && (found.remaining > 0 || found.retry) && (
+          <div className="flex justify-center border-t border-border-subtle p-3">
+            {found.retry ? (
+              <button
+                type="button"
+                onClick={() => void found.retry?.()}
+                className={SECONDARY_BUTTON}
+              >
+                Could not load more. Try again
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={found.isLoadingMore}
+                onClick={found.loadMore}
+                className={SECONDARY_BUTTON}
+              >
+                {found.isLoadingMore ? "Loading..." : `Load more (${found.remaining} remaining)`}
+              </button>
+            )}
+          </div>
+        )}
+      </section>
 
-      {!isProjectsView && (
-        <UniversalBulkBar
-          selectedItems={selection.selectedItems}
-          selectableCount={selection.selectableCount}
-          spaces={bootstrap.spaces}
-          labels={bootstrap.labels}
-          agentsEnabled={agentsEnabled}
-          globalAgentsMode={globalAgentsMode}
-          todayEnabled={todayEnabled}
-          isArchivedContext={isArchive}
-          onSelectAll={selection.toggleAllVisible}
-          onClear={selection.clearSelection}
-        />
-      )}
+      <UniversalBulkBar
+        selectedItems={selection.selectedItems}
+        selectableCount={selection.selectableCount}
+        spaces={bootstrap.spaces}
+        labels={bootstrap.labels}
+        agentsEnabled={agentsEnabled}
+        globalAgentsMode={globalAgentsMode}
+        todayEnabled={todayEnabled}
+        isArchivedContext={isArchive}
+        onSelectAll={selection.toggleAllVisible}
+        onClear={selection.clearSelection}
+      />
     </div>
   );
 }

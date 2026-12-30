@@ -4,12 +4,8 @@ import {
   type Item,
   type ItemPriority,
   ItemPrioritySchema,
-  PROJECT_STATUS_LABELS,
-  type Project,
-  type ProjectKind,
-  ProjectKindSchema,
-  type ProjectStatus,
-  ProjectStatusSchema,
+  type SpaceList,
+  type SpaceListWithCounts,
   type SpaceWithMeta,
   type SubtaskCount,
 } from "@b4work/contracts";
@@ -18,7 +14,7 @@ import { countOf } from "@b4work/contracts/words";
 import {
   type CliApi,
   type CliConnectionArgs,
-  findProjectInSpaces,
+  findListInSpaces,
   findSpaceId,
   runWithCliApi,
   toJson,
@@ -26,27 +22,21 @@ import {
 import { describeItemInList } from "./cliItems.ts";
 import { isNamed, notFound } from "./mcp/names.ts";
 
-export interface ProjectCommandArgs extends CliConnectionArgs {
-  action: "add" | "edit" | "archive" | "unarchive" | "delete";
-  target: string;
+export interface ListsCommandArgs extends CliConnectionArgs {
+  action?: "list" | "add" | "edit" | "archive" | "unarchive" | "delete";
+  target?: string;
   space?: string;
   name?: string;
-  kind?: string;
-  asList?: boolean;
-  promote?: boolean;
-  demote?: boolean;
   description?: string;
-  status?: string;
-  targetDate?: string;
-  clearTargetDate?: boolean;
   color?: string;
+  includeAll?: boolean;
   unarchive?: boolean;
   json?: boolean;
 }
 
 export interface ListCommandArgs extends CliConnectionArgs {
   space?: string;
-  project?: string;
+  list?: string;
   status?: string;
   priority?: string;
   waitingOn?: string;
@@ -60,8 +50,7 @@ export interface EditCommandArgs extends CliConnectionArgs {
   idOrPrefix: string;
   title?: string;
   space?: string;
-  project?: string;
-  clearProject?: boolean;
+  list?: string;
   clearParent?: boolean;
   promoteSubtasks?: boolean;
   status?: string;
@@ -72,22 +61,6 @@ export interface EditCommandArgs extends CliConnectionArgs {
   dueOn?: string;
   clearDue?: boolean;
   json?: boolean;
-}
-
-function parseProjectKind(raw: string): ProjectKind {
-  const parsed = ProjectKindSchema.safeParse(raw.trim().toLowerCase());
-  if (!parsed.success) {
-    throw new Error(`Invalid --kind "${raw}". Use list or project.`);
-  }
-  return parsed.data;
-}
-
-function parseProjectStatus(raw: string): ProjectStatus {
-  const parsed = ProjectStatusSchema.safeParse(raw.trim().toLowerCase());
-  if (!parsed.success) {
-    throw new Error(`Invalid --status "${raw}". Use planned, active, paused, done, or canceled.`);
-  }
-  return parsed.data;
 }
 
 function parseCalendarDate(raw: string, flagName: string): string {
@@ -140,109 +113,120 @@ async function resolveItemByIdOrPrefix(api: CliApi, rawId: string): Promise<Item
   throw new Error(`Item not found: ${trimmed}`);
 }
 
-/** `b4work project add|edit|archive|unarchive|delete` */
-export function runProjectCommand(args: ProjectCommandArgs): Promise<number> {
+/** `b4work lists [--space <name>] [--all]` and `b4work lists add|edit|archive|unarchive|delete` */
+export function runListsCommand(args: ListsCommandArgs): Promise<number> {
   return runWithCliApi(args, async (api) => {
     const { spaces } = await api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces");
+    const action = args.action ?? "list";
 
-    if (args.action === "add") {
+    if (action === "list") {
+      if (args.space) {
+        const spaceId = findSpaceId(spaces, args.space);
+        const spaceName =
+          spaces.find(({ space }) => space.id === spaceId)?.space.name ?? args.space;
+        const { lists } = await api.get<{ lists: SpaceListWithCounts[] }>(
+          `/api/spaces/${spaceId}/lists`,
+          { includeArchived: args.includeAll ? "true" : undefined },
+        );
+        if (args.json) {
+          return toJson({ source: api.source, spaceId, lists });
+        }
+        if (lists.length === 0) {
+          return `Lists in ${spaceName} (0)\n  (none)\n`;
+        }
+        const lines = [`Lists in ${spaceName} (${lists.length})`];
+        for (const entry of lists) {
+          const parts: string[] = [countOf(entry.openItems, "open item")];
+          if (entry.doneItems > 0) parts.push(`${entry.doneItems} done`);
+          if (entry.list.archivedAt) parts.push("archived");
+          lines.push(`  - [${entry.list.id.slice(0, 6)}] ${entry.list.name}: ${parts.join(" · ")}`);
+        }
+        return `${lines.join("\n")}\n`;
+      }
+
+      const targets = args.includeAll
+        ? spaces
+        : spaces.filter((entry) => entry.space.archivedAt === null);
+      const fetched = await Promise.all(
+        targets.map(async (entry) => {
+          const { lists } = await api.get<{ lists: SpaceListWithCounts[] }>(
+            `/api/spaces/${entry.space.id}/lists`,
+            { includeArchived: args.includeAll ? "true" : undefined },
+          );
+          return lists.map((item) => ({ spaceName: entry.space.name, ...item }));
+        }),
+      );
+      const allLists = fetched.flat();
+      if (args.json) {
+        return toJson({ source: api.source, lists: allLists });
+      }
+      if (allLists.length === 0) {
+        return "Lists (0)\n  (none)\n";
+      }
+      const lines = [`Lists (${allLists.length})`];
+      for (const entry of allLists) {
+        const parts: string[] = [countOf(entry.openItems, "open item")];
+        if (entry.doneItems > 0) parts.push(`${entry.doneItems} done`);
+        if (entry.list.archivedAt) parts.push("archived");
+        lines.push(
+          `  - [${entry.list.id.slice(0, 6)}] ${entry.list.name} (${entry.spaceName}): ${parts.join(" · ")}`,
+        );
+      }
+      return `${lines.join("\n")}\n`;
+    }
+
+    const target = args.target ?? "";
+    if (action === "add") {
       if (!args.space) {
-        throw new Error('Say which Space owns this list or project, such as: --space "Workshop"');
+        throw new Error('Say which Space owns this list, such as: --space "Workshop"');
       }
       const spaceId = findSpaceId(spaces, args.space);
       const spaceName = spaces.find(({ space }) => space.id === spaceId)?.space.name ?? args.space;
-      const body: Record<string, unknown> = { name: args.target };
-      if (args.kind !== undefined) {
-        body.kind = parseProjectKind(args.kind);
-      } else if (args.asList) {
-        body.kind = "list";
-      }
+      const body: Record<string, unknown> = { name: target };
       if (args.description !== undefined) body.description = args.description;
-      if (args.status !== undefined) body.status = parseProjectStatus(args.status);
-      if (args.targetDate !== undefined) {
-        body.targetDate = parseCalendarDate(args.targetDate, "--target-date");
-      }
       if (args.color !== undefined) body.color = args.color;
-      const { project } = await api.post<{ project: Project }>(
-        `/api/spaces/${spaceId}/projects`,
-        body,
-      );
-      if (args.json) return toJson({ source: api.source, project });
-      const noun = project.kind === "list" ? "list" : "project";
-      const parts = [spaceName];
-      if (project.kind === "project") {
-        parts.push(PROJECT_STATUS_LABELS[project.status]);
-        if (project.targetDate) parts.push(`target ${project.targetDate}`);
-      }
-      return `Added ${noun} [${project.id.slice(0, 6)}] "${project.name}" [${parts.join(" · ")}]\n`;
+      const { list } = await api.post<{ list: SpaceList }>(`/api/spaces/${spaceId}/lists`, body);
+      if (args.json) return toJson({ source: api.source, list });
+      return `Added list [${list.id.slice(0, 6)}] "${list.name}" [${spaceName}]\n`;
     }
 
     const spaceId = args.space ? findSpaceId(spaces, args.space) : undefined;
-    const found = findProjectInSpaces(spaces, args.target, spaceId);
+    const found = findListInSpaces(spaces, target, spaceId);
     const spaceName =
       spaces.find(({ space }) => space.id === found.spaceId)?.space.name ?? found.spaceId;
 
-    if (args.action === "delete") {
+    if (action === "delete") {
       const result = await api.delete<{ deleted: boolean; affectedItems?: number }>(
-        `/api/projects/${found.id}`,
+        `/api/lists/${found.id}`,
       );
-      if (args.json) return toJson({ source: api.source, project: found, ...result });
-      const noun = found.kind === "list" ? "list" : "project";
+      if (args.json) return toJson({ source: api.source, list: found, ...result });
       const moved =
         result.affectedItems && result.affectedItems > 0
           ? ` (${countOf(result.affectedItems, "item")} moved to trash)`
           : "";
-      return `Deleted ${noun} "${found.name}" from ${spaceName}${moved}\n`;
+      return `Deleted list "${found.name}" from ${spaceName}${moved}\n`;
     }
 
-    if (args.action === "archive" || args.action === "unarchive") {
-      const shouldUnarchive = args.action === "unarchive" || Boolean(args.unarchive);
-      const { project } = await api.patch<{ project: Project }>(`/api/projects/${found.id}`, {
+    if (action === "archive" || action === "unarchive") {
+      const shouldUnarchive = action === "unarchive" || Boolean(args.unarchive);
+      const { list } = await api.patch<{ list: SpaceList }>(`/api/lists/${found.id}`, {
         archivedAt: shouldUnarchive ? null : new Date().toISOString(),
       });
-      if (args.json) return toJson({ source: api.source, project });
-      const noun = project.kind === "list" ? "list" : "project";
-      return `${shouldUnarchive ? "Unarchived" : "Archived"} ${noun} "${project.name}" (${spaceName})\n`;
+      if (args.json) return toJson({ source: api.source, list });
+      return `${shouldUnarchive ? "Unarchived" : "Archived"} list "${list.name}" (${spaceName})\n`;
     }
 
     // edit
-    if (args.targetDate !== undefined && args.clearTargetDate) {
-      throw new Error("Use either --target-date or --clear-target-date, not both.");
-    }
-    if (args.promote && args.demote) {
-      throw new Error("Use either --promote or --demote, not both.");
-    }
     const patch: Record<string, unknown> = {};
     if (args.name !== undefined) patch.name = args.name;
-    if (args.kind !== undefined) {
-      patch.kind = parseProjectKind(args.kind);
-    } else if (args.promote) {
-      patch.kind = "project";
-    } else if (args.demote) {
-      patch.kind = "list";
-    }
     if (args.description !== undefined) patch.description = args.description;
-    if (args.status !== undefined) patch.status = parseProjectStatus(args.status);
-    if (args.targetDate !== undefined) {
-      patch.targetDate = parseCalendarDate(args.targetDate, "--target-date");
-    } else if (args.clearTargetDate) {
-      patch.targetDate = null;
-    }
     if (args.color !== undefined) patch.color = args.color;
     if (Object.keys(patch).length === 0) {
-      throw new Error(
-        "Say what to change, such as --name, --promote, --demote, --status, --target-date, --clear-target-date, --description, or --color.",
-      );
+      throw new Error("Say what to change, such as --name, --description, or --color.");
     }
-    const { project } = await api.patch<{ project: Project }>(`/api/projects/${found.id}`, patch);
-    if (args.json) return toJson({ source: api.source, project });
-    const noun = project.kind === "list" ? "list" : "project";
-    const parts = [spaceName];
-    if (project.kind === "project") {
-      parts.push(PROJECT_STATUS_LABELS[project.status]);
-      if (project.targetDate) parts.push(`target ${project.targetDate}`);
-    }
-    return `Updated ${noun} [${project.id.slice(0, 6)}] "${project.name}" [${parts.join(" · ")}]\n`;
+    const { list } = await api.patch<{ list: SpaceList }>(`/api/lists/${found.id}`, patch);
+    if (args.json) return toJson({ source: api.source, list });
+    return `Updated list [${list.id.slice(0, 6)}] "${list.name}" [${spaceName}]\n`;
   });
 }
 
@@ -251,8 +235,8 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
   return runWithCliApi(args, async (api) => {
     const { spaces } = await api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces");
     const spaceById = new Map(spaces.map((entry) => [entry.space.id, entry]));
-    const projectById = new Map(
-      spaces.flatMap((entry) => (entry.projects ?? []).map((p) => [p.id, p] as const)),
+    const listById = new Map(
+      spaces.flatMap((entry) => (entry.lists ?? []).map((l) => [l.id, l] as const)),
     );
 
     let spaceIdParam: string | undefined;
@@ -267,25 +251,23 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
       }
     }
 
-    let projectIdParam: string | undefined;
-    let resolvedProjectName: string | undefined;
-    if (args.project !== undefined) {
-      const trimmed = args.project.trim();
+    let listIdParam: string | undefined;
+    let resolvedListName: string | undefined;
+    if (args.list !== undefined) {
+      const trimmed = args.list.trim();
       if (trimmed.toLowerCase() === "none") {
-        projectIdParam = "none";
-        resolvedProjectName = "No project";
+        listIdParam = "none";
+        resolvedListName = "No list";
       } else {
         if (spaceIdParam === "null") {
-          throw new Error(
-            "Items without a Space cannot belong to a project. Leave out --space none.",
-          );
+          throw new Error("Items without a Space cannot belong to a list. Leave out --space none.");
         }
-        const project = findProjectInSpaces(spaces, trimmed, resolvedSpace?.space.id);
-        projectIdParam = project.id;
-        resolvedProjectName = project.name;
+        const list = findListInSpaces(spaces, trimmed, resolvedSpace?.space.id);
+        listIdParam = list.id;
+        resolvedListName = list.name;
         if (!resolvedSpace) {
-          resolvedSpace = spaceById.get(project.spaceId);
-          spaceIdParam = project.spaceId;
+          resolvedSpace = spaceById.get(list.spaceId);
+          spaceIdParam = list.spaceId;
         }
       }
     }
@@ -336,7 +318,7 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
       activeBlockingCounts?: Record<string, number>;
     }>("/api/items", {
       spaceId: spaceIdParam,
-      projectId: projectIdParam,
+      listId: listIdParam,
       statusId: statusIdParam,
       statusGroup: statusGroupParam,
       priority: priorityParam,
@@ -363,7 +345,7 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
     const todayKey = getLocalDateKey(new Date());
     const scopeParts = [
       resolvedSpace?.space.name ?? (spaceIdParam === "null" ? "No Space" : null),
-      resolvedProjectName,
+      resolvedListName,
     ].filter((part): part is string => Boolean(part));
     const heading =
       scopeParts.length > 0
@@ -376,13 +358,12 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
     for (const item of items) {
       const spaceName =
         !resolvedSpace && item.spaceId ? spaceById.get(item.spaceId)?.space.name : undefined;
-      const projectName =
-        !projectIdParam && item.projectId ? projectById.get(item.projectId)?.name : undefined;
+      const listName = !listIdParam && item.listId ? listById.get(item.listId)?.name : undefined;
       lines.push(
         ...describeItemInList(item, {
           todayKey,
           spaceName,
-          projectName,
+          listName,
           subtaskCounts: response.subtaskCounts,
           activeBlockerCounts: response.activeBlockerCounts,
           activeBlockingCounts: response.activeBlockingCounts,
@@ -399,9 +380,6 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
 /** `b4work edit <id>` */
 export function runEditCommand(args: EditCommandArgs): Promise<number> {
   return runWithCliApi(args, async (api) => {
-    if (args.project !== undefined && args.clearProject) {
-      throw new Error("Use either --project or --clear-project, not both.");
-    }
     if ((args.today || args.scheduledFor !== undefined) && args.clearScheduled) {
       throw new Error("Use either --scheduled/--today or --clear-scheduled, not both.");
     }
@@ -429,19 +407,15 @@ export function runEditCommand(args: EditCommandArgs): Promise<number> {
       }
     }
 
-    if (args.clearProject || args.project?.trim().toLowerCase() === "none") {
-      patch.projectId = null;
-    } else if (args.project !== undefined) {
+    if (args.list !== undefined) {
       if (args.space?.trim().toLowerCase() === "none") {
-        throw new Error(
-          "Items without a Space cannot belong to a project. Leave out --space none.",
-        );
+        throw new Error("Items without a Space cannot belong to a list. Leave out --space none.");
       }
-      const foundProject = findProjectInSpaces(spaces, args.project, nextSpaceId ?? undefined);
-      patch.projectId = foundProject.id;
-      if (args.space === undefined && existing.spaceId !== foundProject.spaceId) {
-        patch.spaceId = foundProject.spaceId;
-        nextSpaceId = foundProject.spaceId;
+      const foundList = findListInSpaces(spaces, args.list, nextSpaceId ?? undefined);
+      patch.listId = foundList.id;
+      if (args.space === undefined && existing.spaceId !== foundList.spaceId) {
+        patch.spaceId = foundList.spaceId;
+        nextSpaceId = foundList.spaceId;
       }
     }
 
@@ -490,21 +464,18 @@ export function runEditCommand(args: EditCommandArgs): Promise<number> {
 
     if (Object.keys(patch).length === 0 && !args.promoteSubtasks) {
       throw new Error(
-        "Say what to change, such as --title, --space, --project, --status, --priority, --scheduled, --due, --clear-parent, or --promote-subtasks.",
+        "Say what to change, such as --title, --space, --list, --status, --priority, --scheduled, --due, --clear-parent, or --promote-subtasks.",
       );
     }
 
     let currentItem = existing;
-    let droppedProjectName: string | undefined;
     let droppedCycleName: string | undefined;
     if (Object.keys(patch).length > 0) {
       const res = await api.patch<{
         item: Item;
-        droppedProjectName?: string;
         droppedCycleName?: string;
       }>(`/api/items/${existing.id}`, patch);
       currentItem = res.item;
-      droppedProjectName = res.droppedProjectName;
       droppedCycleName = res.droppedCycleName;
     }
 
@@ -526,8 +497,8 @@ export function runEditCommand(args: EditCommandArgs): Promise<number> {
       }
 
       const promotePatch: Record<string, unknown> = { parentId: null };
-      if (currentItem.projectId) {
-        promotePatch.projectId = currentItem.projectId;
+      if (currentItem.listId) {
+        promotePatch.listId = currentItem.listId;
       }
       for (let i = 0; i < subtaskIds.length; i += 200) {
         const chunk = subtaskIds.slice(i, i + 200);
@@ -543,7 +514,6 @@ export function runEditCommand(args: EditCommandArgs): Promise<number> {
       return toJson({
         source: api.source,
         item: currentItem,
-        ...(droppedProjectName ? { droppedProjectName } : {}),
         ...(droppedCycleName ? { droppedCycleName } : {}),
         ...(args.promoteSubtasks ? { promotedSubtasks } : {}),
       });
@@ -552,23 +522,20 @@ export function runEditCommand(args: EditCommandArgs): Promise<number> {
     const spaceName = currentItem.spaceId
       ? spaceById.get(currentItem.spaceId)?.space.name
       : undefined;
-    const projectName = currentItem.projectId
-      ? spaces.flatMap((s) => s.projects ?? []).find((p) => p.id === currentItem.projectId)?.name
+    const listName = currentItem.listId
+      ? spaces.flatMap((s) => s.lists ?? []).find((l) => l.id === currentItem.listId)?.name
       : undefined;
     const tags = [
       spaceName,
-      projectName,
+      listName,
       currentItem.priority !== "none" ? currentItem.priority : null,
       currentItem.scheduledFor ? currentItem.scheduledFor : null,
       currentItem.dueAt ? `due:${currentItem.dueAt.slice(0, 10)}` : null,
     ].filter((t): t is string => Boolean(t));
     const suffix = tags.length > 0 ? ` [${tags.join(" · ")}]` : "";
-    const note = droppedProjectName
-      ? `\nNote: left project "${droppedProjectName}" when moving Spaces.`
-      : "";
     const promotedNote = args.promoteSubtasks
       ? `\nPromoted ${countOf(promotedSubtasks, "subtask")} to top-level items.`
       : "";
-    return `Updated [${currentItem.id.slice(0, 6)}] "${currentItem.title}"${suffix}${note}${promotedNote}\n`;
+    return `Updated [${currentItem.id.slice(0, 6)}] "${currentItem.title}"${suffix}${promotedNote}\n`;
   });
 }

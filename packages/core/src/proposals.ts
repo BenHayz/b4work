@@ -34,7 +34,6 @@ import {
   readItemLinks,
   readItemStartTime,
   readSpaceAgentInstructions,
-  readSpaceTargetDate,
   reconcileScheduleAndWaiting,
   type Space,
   STANDING_ORDER_ALLOWED_COMMANDS,
@@ -148,9 +147,9 @@ function proposalSpaceMatchClause(spaceId: string): { clause: string; params: st
       )
       OR EXISTS (
         SELECT 1
-        FROM projects pr
-        WHERE pr.id = json_extract(p.payload_json, '$.id')
-        AND pr.space_id = ?
+        FROM lists lst
+        WHERE lst.id = json_extract(p.payload_json, '$.id')
+        AND lst.space_id = ?
       )
     )`,
     params: [
@@ -1426,9 +1425,9 @@ function scopedNameLookup(ctx: CoreContext, scope?: AgentSpaceScope): NameOf {
           .get(id) as { name: string } | undefined;
         resolved = row?.name ?? GONE;
       }
-    } else if (kind === "project") {
+    } else if (kind === "list") {
       const row = ctx.conn.db
-        .prepare("SELECT name, space_id FROM projects WHERE id = ? AND deleted_at IS NULL")
+        .prepare("SELECT name, space_id FROM lists WHERE id = ? AND deleted_at IS NULL")
         .get(id) as { name: string; space_id: string | null } | undefined;
       if (row && isSpaceInAgentScope(row.space_id, scope)) resolved = row.name;
     } else if (kind === "status") {
@@ -1533,20 +1532,20 @@ function readScopedItem(ctx: CoreContext, id: string, scope?: AgentSpaceScope): 
     })()
       ? item.cycleId
       : null;
-  const projectId =
-    item.projectId &&
+  const listId =
+    item.listId &&
     (() => {
-      const proj = ctx.getProject(item.projectId);
-      return proj !== null && isSpaceInAgentScope(proj.spaceId, scope);
+      const list = ctx.getList(item.listId);
+      return list !== null && isSpaceInAgentScope(list.spaceId, scope);
     })()
-      ? item.projectId
+      ? item.listId
       : null;
 
   return {
     ...item,
     parentId,
     cycleId,
-    projectId,
+    listId,
     blockedByIds: visibleBlockedByIds,
     labelIds: visibleLabelIds,
     meta: nextMeta,
@@ -1942,9 +1941,9 @@ function computeSingleProposalDiff(
   const getItem = (id: string) => readScopedItem(ctx, id, agentSpaceScope);
   const getPage = (id: string) => readScopedPage(ctx, id, agentSpaceScope);
   const getSpace = (id: string) => readScopedSpace(ctx, id, agentSpaceScope);
-  const getProject = (id: string) => {
-    const proj = ctx.getProject(id);
-    return proj && isSpaceInAgentScope(proj.spaceId, agentSpaceScope) ? proj : null;
+  const getList = (id: string) => {
+    const list = ctx.getList(id);
+    return list && isSpaceInAgentScope(list.spaceId, agentSpaceScope) ? list : null;
   };
   const getCycle = (id: string) => {
     const cyc = ctx.getCycle(id);
@@ -1983,8 +1982,8 @@ function computeSingleProposalDiff(
           ? item.spaceId
           : item.parentId
             ? (getItem(item.parentId)?.spaceId ?? null)
-            : item.projectId
-              ? (getProject(item.projectId)?.spaceId ?? null)
+            : item.listId
+              ? (getList(item.listId)?.spaceId ?? null)
               : null;
       distinctSpaces.add(resolvedSpaceId);
       const spaceName = resolvedSpaceId ? nameOf("space", resolvedSpaceId) : null;
@@ -2092,7 +2091,7 @@ function computeSingleProposalDiff(
       "waitingOn",
       "waitingNote",
       "statusId",
-      "projectId",
+      "listId",
       "cycleId",
       "labelIds",
       "blockedByIds",
@@ -3229,9 +3228,6 @@ function computeSingleProposalDiff(
       if (typeof payload.template === "string" && payload.template.trim()) {
         pushChangedField(fields, "template", null, payload.template, nameOf);
       }
-      if (typeof payload.targetDate === "string" && payload.targetDate.trim()) {
-        pushChangedField(fields, "targetDate", null, payload.targetDate, nameOf);
-      }
       if (statuses.length > 0) {
         const namesList = statuses
           .map((s) => (typeof s.name === "string" ? s.name.trim() : ""))
@@ -3338,7 +3334,6 @@ function computeSingleProposalDiff(
         "name",
         "description",
         "template",
-        "targetDate",
         "statuses",
         "fields",
         "labels",
@@ -3438,14 +3433,7 @@ function computeSingleProposalDiff(
         }
         continue;
       }
-      const beforeVal =
-        k === "targetDate"
-          ? existing
-            ? readSpaceTargetDate(existing.settings)
-            : null
-          : existingRec
-            ? existingRec[k]
-            : null;
+      const beforeVal = existingRec ? existingRec[k] : null;
       pushChangedField(fields, k, beforeVal, v, nameOf);
     }
     return {
@@ -3613,9 +3601,9 @@ function computeSingleProposalDiff(
     };
   }
 
-  if (cmd.startsWith("projects.")) {
+  if (cmd.startsWith("lists.")) {
     const id = getStringProp(payload, "id");
-    const existing = id ? getProject(id) : null;
+    const existing = id ? getList(id) : null;
     const action = cmd.endsWith("delete")
       ? "delete"
       : cmd.endsWith("create")
@@ -3650,14 +3638,14 @@ function computeSingleProposalDiff(
         pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
       }
     }
-    const projectSpaceId = existing
+    const listSpaceId = existing
       ? existing.spaceId
       : typeof payload.spaceId === "string"
         ? payload.spaceId
         : null;
-    const entityScope = projectSpaceId ? `in ${nameOf("space", projectSpaceId)}` : undefined;
+    const entityScope = listSpaceId ? `in ${nameOf("space", listSpaceId)}` : undefined;
     return {
-      entityType: "project",
+      entityType: "list",
       entityId: id,
       entityTitle: targetTitle(id, existing?.name, payload, "name"),
       ...(entityScope ? { entityScope } : {}),
@@ -4282,7 +4270,7 @@ export function resolveProposalSpaceIds(
     }
     addFromTable("items", patch.parentId);
     addFromTable("statuses", patch.statusId);
-    addFromTable("projects", patch.projectId);
+    addFromTable("lists", patch.listId);
     addFromTable("cycles", patch.cycleId);
     addFromIds("items", patch.blockedByIds);
     addFromIds("labels", patch.labelIds, true);
@@ -4296,7 +4284,7 @@ export function resolveProposalSpaceIds(
   addFromTable("items", payload.linkedItemId);
   addFromTable("statuses", payload.statusId);
   addFromTable("statuses", payload.fallbackStatusId);
-  addFromTable("projects", payload.projectId);
+  addFromTable("lists", payload.listId);
   addFromTable("cycles", payload.cycleId);
   addFromTable("cycles", payload.moveOpenItemsTo);
   addFromIds("items", payload.ids);
@@ -4323,13 +4311,13 @@ export function resolveProposalSpaceIds(
         touched.add(itemObj.spaceId);
       } else if (typeof itemObj.parentId === "string") {
         addFromTable("items", itemObj.parentId);
-      } else if (typeof itemObj.projectId === "string") {
-        addFromTable("projects", itemObj.projectId);
+      } else if (typeof itemObj.listId === "string") {
+        addFromTable("lists", itemObj.listId);
       } else {
         touched.add(null);
       }
       addFromTable("items", itemObj.parentId);
-      addFromTable("projects", itemObj.projectId);
+      addFromTable("lists", itemObj.listId);
       addFromTable("statuses", itemObj.statusId);
       addFromTable("cycles", itemObj.cycleId);
       addFromIds("labels", itemObj.labelIds, true);
@@ -4338,7 +4326,7 @@ export function resolveProposalSpaceIds(
         for (const rawSub of itemObj.subtasks) {
           if (!rawSub || typeof rawSub !== "object") continue;
           const subObj = rawSub as Record<string, unknown>;
-          addFromTable("projects", subObj.projectId);
+          addFromTable("lists", subObj.listId);
           addFromTable("statuses", subObj.statusId);
           addFromTable("cycles", subObj.cycleId);
           addFromIds("labels", subObj.labelIds, true);
@@ -4351,8 +4339,8 @@ export function resolveProposalSpaceIds(
   if (typeof payload.id === "string" && payload.id) {
     if (cmd === "spaces.update" || cmd === "spaces.delete") {
       touched.add(payload.id);
-    } else if (cmd.startsWith("projects.")) {
-      addFromTable("projects", payload.id);
+    } else if (cmd.startsWith("lists.")) {
+      addFromTable("lists", payload.id);
     } else if (cmd.startsWith("pages.")) {
       addFromTable("pages", payload.id);
     } else if (cmd.startsWith("habits.")) {
@@ -4383,7 +4371,7 @@ export function resolveProposalSpaceIds(
     addFromTable("habits", payload.habitId);
   }
   addFromIds("habits", payload.habitIds);
-  addFromIds("projects", payload.projectIds);
+  addFromIds("lists", payload.listIds);
   if (Array.isArray(payload.spaceIds)) {
     for (const sid of payload.spaceIds) {
       if (typeof sid === "string" && sid) touched.add(sid);

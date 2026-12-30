@@ -1,36 +1,26 @@
 import type {
   BootstrapPayload,
-  BootstrapSpaceProject,
+  BootstrapSpaceList,
   Label,
   PinnedEntry,
-  ProjectStatus,
   SpaceWithMeta,
   Status,
 } from "@b4work/contracts";
-import {
-  describeItemsDueAfterTarget,
-  describeProjectProgress,
-  describeTargetDate,
-  PROJECT_STATUS_LABELS,
-  PROJECT_STATUSES,
-} from "@b4work/contracts/projects";
+import { describeListProgress } from "@b4work/contracts/lists";
 import { countOf } from "@b4work/contracts/words";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Archive,
   ArchiveRestore,
-  Calendar,
   ChevronRight,
-  Flag,
-  FolderKanban,
   Kanban,
   List,
   Pencil,
   Table2,
   Trash2,
 } from "lucide-react";
-import { Suspense, startTransition, useId, useMemo, useRef, useState } from "react";
+import { Suspense, startTransition, useMemo, useState } from "react";
 import { api } from "../lib/api.ts";
 import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
@@ -44,54 +34,48 @@ import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
 import { useSpaceFilters } from "../modules/board/useSpaceFilters.ts";
 import { useSpaceItems } from "../modules/board/useSpaceItems.ts";
 import { Bidi } from "../ui/BidiText.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
-import { DateField } from "../ui/DateField.tsx";
+import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
-import { FIELD } from "../ui/fieldStyles.ts";
 import { Menu } from "../ui/Menu.tsx";
-import { SpaceProjectDialog } from "./SpaceProjectDialog.tsx";
+import { SpaceListDialog } from "./SpaceListDialog.tsx";
 
 const BoardListView = lazyRetry(() => import("../modules/board/BoardListView.tsx"));
 const BoardKanbanView = lazyRetry(() => import("../modules/board/BoardKanbanView.tsx"));
 const BoardTableView = lazyRetry(() => import("../modules/board/BoardTableView.tsx"));
 
-const PROJECT_VIEWS = [
+const LIST_VIEWS = [
   { id: "list", label: "List", icon: List, component: BoardListView },
   { id: "kanban", label: "Board", icon: Kanban, component: BoardKanbanView },
   { id: "table", label: "Table", icon: Table2, component: BoardTableView },
 ] as const;
 
-type ProjectViewId = (typeof PROJECT_VIEWS)[number]["id"];
+type ListViewId = (typeof LIST_VIEWS)[number]["id"];
 
-const lastProjectViewKey = (projectId: string) => `b4work-project-view:${projectId}`;
+const lastListViewKey = (listId: string) => `b4work-list-view:${listId}`;
 
-export function SpaceProjectView(props: {
+export function SpaceListView(props: {
   entry: SpaceWithMeta;
-  project: BootstrapSpaceProject;
+  list: BootstrapSpaceList;
   spaces: SpaceWithMeta[];
   labels: Label[];
   pins?: PinnedEntry[];
   hasActiveFocus?: boolean;
   dailyCapacityMinutes?: number | null;
-  onProjectDeleted: () => void;
-  onProjectRenamed?: (nextSlug: string) => void;
+  onListDeleted: () => void;
+  onListRenamed?: (nextSlug: string) => void;
   onOpenItem: (itemId: string) => void;
 }) {
-  const { entry, project } = props;
+  const { entry, list } = props;
   const { space, statuses, modules } = entry;
   const todayKey = useTodayDateKey();
   const queryClient = useQueryClient();
   const change = useUndoableChange();
-  const targetInputId = useId();
-  const statusSelectId = useId();
 
-  const [viewId, setViewId] = useState<ProjectViewId>(() => {
-    const stored = String(readStored(lastProjectViewKey(project.id)) ?? "list");
-    return PROJECT_VIEWS.some((v) => v.id === stored) ? (stored as ProjectViewId) : "list";
+  const [viewId, setViewId] = useState<ListViewId>(() => {
+    const stored = String(readStored(lastListViewKey(list.id)) ?? "list");
+    return LIST_VIEWS.some((v) => v.id === stored) ? (stored as ListViewId) : "list";
   });
-  const [editingTarget, setEditingTarget] = useState(false);
-  const targetButtonRef = useRef<HTMLButtonElement | null>(null);
   const [editingDialog, setEditingDialog] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [showOlderCompleted, setShowOlderCompleted] = useState(false);
@@ -118,16 +102,15 @@ export function SpaceProjectView(props: {
   const cycles = cyclesEnabled ? (cyclesQuery.data?.cycles ?? []) : [];
   const cyclesLoaded = !cyclesEnabled || cyclesQuery.isSuccess;
 
-  const projectsQuery = useQuery({
-    queryKey: [...queryKeys.spaceProjects(space.id), "with-archived"],
-    queryFn: () => api.listSpaceProjects(space.id, { includeArchived: true, includeClosed: true }),
+  const listsQuery = useQuery({
+    queryKey: [...queryKeys.spaceLists(space.id), "with-archived"],
+    queryFn: () => api.listSpaceLists(space.id, { includeArchived: true }),
   });
-  const liveProgress = projectsQuery.data?.projects.find((p) => p.project.id === project.id);
-  const doneItems = liveProgress?.doneItems ?? project.doneItems;
-  const totalItems = liveProgress?.totalItems ?? project.totalItems;
-  const openItems = liveProgress?.openItems ?? project.openItems;
-  const inProgressItems = liveProgress?.inProgressItems ?? project.inProgressItems;
-  const dueAfterTargetCount = liveProgress?.dueAfterTargetCount ?? 0;
+  const liveProgress = listsQuery.data?.lists.find((entryItem) => entryItem.list.id === list.id);
+  const doneItems = liveProgress?.doneItems ?? list.doneItems;
+  const totalItems = liveProgress?.totalItems ?? list.totalItems;
+  const openItems = liveProgress?.openItems ?? list.openItems;
+  const inProgressItems = liveProgress?.inProgressItems ?? list.inProgressItems;
 
   const closedStatusIds = useMemo(
     () =>
@@ -148,12 +131,12 @@ export function SpaceProjectView(props: {
   const filtering = useSpaceFilters(entry, labels, {
     cycles,
     cyclesLoaded,
-    storageKeyOverride: `b4work-project-filters:${project.id}`,
+    storageKeyOverride: `b4work-list-filters:${list.id}`,
   });
 
   const scopedFilters = useMemo(
-    () => ({ ...filtering.filters, projectIds: [project.id] }),
-    [filtering.filters, project.id],
+    () => ({ ...filtering.filters, listIds: [list.id] }),
+    [filtering.filters, list.id],
   );
   const scopedFiltering = useMemo(
     () => ({ ...filtering, filters: scopedFilters }),
@@ -172,7 +155,7 @@ export function SpaceProjectView(props: {
       doneStatusIds,
       showOlderCompleted,
       cycles: cyclesEnabled && cyclesQuery.isSuccess ? cycles : undefined,
-      queryKeyOverride: queryKeys.projectItems(space.id, project.id),
+      queryKeyOverride: queryKeys.listItems(space.id, list.id),
     },
   );
 
@@ -187,102 +170,46 @@ export function SpaceProjectView(props: {
       ? props.dailyCapacityMinutes
       : (bootstrapCache.data?.dailyCapacityMinutes ?? null);
 
-  function invalidateProjectCaches(): void {
+  function invalidateListCaches(): void {
     void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.spaceProjectsPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.spaceListsPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.todayPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.itemsPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.trashPrefix });
   }
 
-  function updateStatus(nextStatus: ProjectStatus): void {
-    if (nextStatus === project.status) return;
-    change.mutate({
-      topic: `project:${project.id}:status`,
-      run: async (options) => {
-        await api.updateProject(project.id, { status: nextStatus }, options);
-        invalidateProjectCaches();
-        return `Set “${project.name}” to ${PROJECT_STATUS_LABELS[nextStatus]}`;
-      },
-    });
-  }
-
-  function closeTargetEditor(): void {
-    setEditingTarget(false);
-    requestAnimationFrame(() => targetButtonRef.current?.focus());
-  }
-
-  function updateTargetDate(nextDate: string | null): void {
-    closeTargetEditor();
-    if ((nextDate ?? null) === (project.targetDate ?? null)) return;
-    change.mutate({
-      topic: `project:${project.id}:targetDate`,
-      run: async (options) => {
-        await api.updateProject(project.id, { targetDate: nextDate }, options);
-        invalidateProjectCaches();
-        return nextDate
-          ? `Set target date of “${project.name}” to ${formatHumanDateKey(nextDate)}`
-          : `Cleared target date of “${project.name}”`;
-      },
-    });
-  }
-
-  function toggleKind(): void {
-    const nextKind = project.kind === "list" ? "project" : "list";
-    change.mutate({
-      topic: `project:${project.id}:kind`,
-      run: async (options) => {
-        await api.updateProject(project.id, { kind: nextKind }, options);
-        invalidateProjectCaches();
-        return nextKind === "project"
-          ? `Turned “${project.name}” into a project`
-          : `Converted “${project.name}” back to a list`;
-      },
-    });
-  }
-
   function toggleArchive(): void {
-    const nextArchivedAt = project.archivedAt ? null : new Date().toISOString();
-    const noun = project.kind === "list" ? "list" : "project";
+    const nextArchivedAt = list.archivedAt ? null : new Date().toISOString();
     change.mutate({
-      topic: `project:${project.id}:archivedAt`,
+      topic: `list:${list.id}:archivedAt`,
       run: async (options) => {
-        await api.updateProject(project.id, { archivedAt: nextArchivedAt }, options);
-        invalidateProjectCaches();
-        return nextArchivedAt
-          ? `Archived ${noun} “${project.name}”`
-          : `Unarchived ${noun} “${project.name}”`;
+        await api.updateList(list.id, { archivedAt: nextArchivedAt }, options);
+        invalidateListCaches();
+        return nextArchivedAt ? `Archived list “${list.name}”` : `Unarchived list “${list.name}”`;
       },
     });
   }
 
-  function deleteProject(): void {
+  function deleteList(): void {
     setConfirmingDelete(false);
-    const noun = project.kind === "list" ? "list" : "project";
     change.mutate({
-      topic: `project:${project.id}:delete`,
+      topic: `list:${list.id}:delete`,
       run: async (options) => {
-        await api.deleteProject(project.id, options);
-        invalidateProjectCaches();
-        props.onProjectDeleted();
-        return `Deleted ${noun} “${project.name}”`;
+        await api.deleteList(list.id, options);
+        invalidateListCaches();
+        props.onListDeleted();
+        return `Deleted list “${list.name}”`;
       },
     });
   }
 
-  const isProject = project.kind === "project";
-  const noun = isProject ? "project" : "list";
-  const activeListCount = (entry.projects ?? []).filter((p) => p.archivedAt === null).length;
-  const canArchiveOrDelete = project.archivedAt !== null || activeListCount > 1;
-  const activeView = PROJECT_VIEWS.find((v) => v.id === viewId) ?? PROJECT_VIEWS[0];
-  const progressText = describeProjectProgress(doneItems, totalItems);
-  const progressPct = totalItems > 0 ? Math.round((doneItems / totalItems) * 100) : 0;
-  const targetInfo =
-    isProject && project.targetDate ? describeTargetDate(project.targetDate, todayKey) : null;
-  const archivedDay = project.archivedAt
-    ? formatHumanDateKey(getLocalDateKey(new Date(project.archivedAt)))
+  const activeListCount = (entry.lists ?? []).filter((l) => l.archivedAt === null).length;
+  const canArchiveOrDelete = list.archivedAt !== null || activeListCount > 1;
+  const activeView = LIST_VIEWS.find((v) => v.id === viewId) ?? LIST_VIEWS[0];
+  const progressText = describeListProgress(doneItems, totalItems);
+  const archivedDay = list.archivedAt
+    ? formatHumanDateKey(getLocalDateKey(new Date(list.archivedAt)))
     : null;
 
   return (
@@ -304,10 +231,10 @@ export function SpaceProjectView(props: {
             <Bidi className="b4-bidi">{space.name}</Bidi>
           </Link>
           <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" />
-          <span className="b4-bidi truncate font-medium text-ink-primary">{project.name}</span>
+          <span className="b4-bidi truncate font-medium text-ink-primary">{list.name}</span>
         </nav>
 
-        {Boolean(project.archivedAt) && (
+        {Boolean(list.archivedAt) && (
           <div
             role="note"
             className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 text-xs text-ink-secondary"
@@ -329,52 +256,30 @@ export function SpaceProjectView(props: {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-1">
             <h1 className="flex items-center gap-2.5 text-xl font-semibold text-ink-primary">
-              {isProject ? (
-                <FolderKanban
-                  aria-hidden="true"
-                  className="h-5 w-5 shrink-0"
-                  style={{ color: project.color }}
-                />
-              ) : (
-                <List
-                  aria-hidden="true"
-                  className="h-5 w-5 shrink-0"
-                  style={{ color: project.color }}
-                />
-              )}
-              <span className="b4-bidi min-w-0 break-words">{project.name}</span>
+              <List aria-hidden="true" className="h-5 w-5 shrink-0" style={{ color: list.color }} />
+              <span className="b4-bidi min-w-0 break-words">{list.name}</span>
             </h1>
-            {project.description && (
-              <p className="b4-bidi text-xs text-ink-secondary">{project.description}</p>
+            {list.description && (
+              <p className="b4-bidi text-xs text-ink-secondary">{list.description}</p>
             )}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-muted tabular-nums">
+              <span>{progressText ?? "No items yet"}</span>
+              {openItems > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{countOf(openItems, "open item")}</span>
+                </>
+              )}
+              {inProgressItems > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{inProgressItems} in progress</span>
+                </>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {isProject ? (
-              <>
-                <label htmlFor={statusSelectId} className="sr-only">
-                  Project status
-                </label>
-                <select
-                  id={statusSelectId}
-                  aria-label="Project status"
-                  value={project.status}
-                  onChange={(e) => updateStatus(e.target.value as ProjectStatus)}
-                  className="rounded-md border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-primary focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
-                >
-                  {PROJECT_STATUSES.map((value) => (
-                    <option key={value} value={value}>
-                      {PROJECT_STATUS_LABELS[value]}
-                    </option>
-                  ))}
-                </select>
-              </>
-            ) : (
-              <button type="button" onClick={toggleKind} className={SECONDARY_BUTTON}>
-                <FolderKanban className="h-3.5 w-3.5" />
-                Turn into a project
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setEditingDialog(true)}
@@ -383,154 +288,47 @@ export function SpaceProjectView(props: {
               <Pencil className="h-3.5 w-3.5" />
               Edit
             </button>
-            <Menu
-              label={`Options for ${noun} "${project.name}"`}
-              groups={[
-                {
-                  entries: [
-                    {
-                      label: isProject ? "Convert back to list" : "Turn into a project",
-                      icon: isProject ? List : FolderKanban,
-                      onSelect: toggleKind,
-                    },
-                    ...(canArchiveOrDelete
-                      ? [
-                          {
-                            label: project.archivedAt ? "Unarchive" : "Archive",
-                            icon: project.archivedAt ? ArchiveRestore : Archive,
-                            onSelect: toggleArchive,
-                          },
-                        ]
-                      : []),
-                  ],
-                },
-                ...(canArchiveOrDelete
-                  ? [
+            {canArchiveOrDelete && (
+              <Menu
+                label={`Options for list "${list.name}"`}
+                groups={[
+                  {
+                    entries: [
                       {
-                        entries: [
-                          {
-                            label: `Delete ${noun}`,
-                            icon: Trash2,
-                            danger: true,
-                            onSelect: () => setConfirmingDelete(true),
-                          },
-                        ],
+                        label: list.archivedAt ? "Unarchive" : "Archive",
+                        icon: list.archivedAt ? ArchiveRestore : Archive,
+                        onSelect: toggleArchive,
                       },
-                    ]
-                  : []),
-              ]}
-            />
+                    ],
+                  },
+                  {
+                    entries: [
+                      {
+                        label: "Delete list",
+                        icon: Trash2,
+                        danger: true,
+                        onSelect: () => setConfirmingDelete(true),
+                      },
+                    ],
+                  },
+                ]}
+              />
+            )}
           </div>
         </div>
 
-        {isProject && (
-          <section
-            aria-label="Project progress and schedule"
-            className="space-y-2 rounded-lg border border-border-subtle bg-surface-elevated px-3.5 py-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-secondary">
-                <span className="font-medium text-ink-primary tabular-nums">
-                  {progressText ?? "No items yet"}
-                </span>
-                {openItems > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{countOf(openItems, "open item")}</span>
-                  </>
-                )}
-                {inProgressItems > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{inProgressItems} in progress</span>
-                  </>
-                )}
-                {targetInfo && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1.5 text-ink-primary">
-                      <Flag
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0"
-                        style={{ color: project.color }}
-                      />
-                      {targetInfo.label}
-                    </span>
-                    {dueAfterTargetCount > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-warning">
-                          {describeItemsDueAfterTarget(dueAfterTargetCount)}
-                        </span>
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-              {!editingTarget && (
-                <button
-                  ref={targetButtonRef}
-                  type="button"
-                  onClick={() => setEditingTarget(true)}
-                  className={QUIET_BUTTON}
-                >
-                  <Calendar aria-hidden="true" className="h-3.5 w-3.5" />
-                  {project.targetDate ? "Change target date" : "Set target date"}
-                </button>
-              )}
-            </div>
-
-            <div
-              aria-hidden="true"
-              className="h-1.5 w-full overflow-hidden rounded-full bg-surface-card"
-            >
-              <div
-                className="h-full rounded-full transition-[width]"
-                style={{ width: `${progressPct}%`, backgroundColor: project.color }}
-              />
-            </div>
-
-            {editingTarget && (
-              <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2 text-xs text-ink-secondary">
-                <label htmlFor={targetInputId}>Done by</label>
-                <div className="w-44 max-w-full">
-                  <DateField
-                    id={targetInputId}
-                    opensItself
-                    value={project.targetDate ?? ""}
-                    onCommit={updateTargetDate}
-                    className={FIELD}
-                  />
-                </div>
-                {project.targetDate && (
-                  <button
-                    type="button"
-                    onClick={() => updateTargetDate(null)}
-                    className={QUIET_BUTTON}
-                  >
-                    Clear
-                  </button>
-                )}
-                <button type="button" onClick={closeTargetEditor} className={QUIET_BUTTON}>
-                  Done
-                </button>
-              </div>
-            )}
-          </section>
-        )}
-
         <fieldset
-          aria-label={isProject ? "Project views" : "List views"}
+          aria-label="List views"
           className="flex min-w-0 overflow-x-auto border-b border-border-subtle text-xs"
         >
-          {PROJECT_VIEWS.map(({ id, label, icon: Icon }) => (
+          {LIST_VIEWS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               aria-pressed={id === viewId}
               onClick={() => {
                 if (id === viewId) return;
-                writeStored(lastProjectViewKey(project.id), id);
+                writeStored(lastListViewKey(list.id), id);
                 startTransition(() => setViewId(id));
               }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-t border-b-0 px-3 pt-2 pb-[10px] font-medium text-ink-secondary focus-visible:outline-hidden forced-colors:focus-visible:-outline-offset-2 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset aria-pressed:border-b-2 aria-pressed:border-accent aria-pressed:pb-2 aria-pressed:text-ink-primary forced-colors:aria-pressed:border-b-[3px] forced-colors:aria-pressed:border-[Highlight] forced-colors:aria-pressed:pb-[7px] forced-colors:aria-pressed:font-semibold"
@@ -544,7 +342,7 @@ export function SpaceProjectView(props: {
 
       <AddItemForm
         entry={entry}
-        project={{ id: project.id, name: project.name }}
+        list={{ id: list.id, name: list.name }}
         labels={labels}
         templates={itemTemplates}
         agentsEnabled={agentsEnabled}
@@ -555,8 +353,8 @@ export function SpaceProjectView(props: {
         filtering={filtering}
         statuses={statuses}
         labels={labels}
-        projects={entry.projects}
-        hideProjectFilter
+        lists={entry.lists}
+        hideListFilter
         cycles={cycles}
         cyclesEnabled={cyclesEnabled}
         cyclesLoaded={cyclesLoaded}
@@ -589,7 +387,7 @@ export function SpaceProjectView(props: {
 
       {!found.isLoaded && found.retry ? (
         <p className="rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary">
-          Could not load the items of this project.{" "}
+          Could not load the items of this list.{" "}
           <button
             type="button"
             onClick={() => void found.retry?.()}
@@ -650,28 +448,25 @@ export function SpaceProjectView(props: {
         <ArchiveDoneDialog
           entry={entry}
           status={archiveStatus}
-          project={{ id: project.id, name: project.name }}
+          list={{ id: list.id, name: list.name }}
           onClose={() => setArchiveStatus(null)}
         />
       )}
 
       {editingDialog && (
-        <SpaceProjectDialog
+        <SpaceListDialog
           spaceId={space.id}
           spaceName={space.name}
-          project={{
-            id: project.id,
-            name: project.name,
-            description: project.description,
-            color: project.color,
-            kind: project.kind,
-            status: project.status,
-            targetDate: project.targetDate,
-            version: project.version,
+          list={{
+            id: list.id,
+            name: list.name,
+            description: list.description,
+            color: list.color,
+            version: list.version,
           }}
           onSaved={(updated) => {
-            if (updated.slug !== project.slug) {
-              props.onProjectRenamed?.(updated.slug);
+            if (updated.slug !== list.slug) {
+              props.onListRenamed?.(updated.slug);
             }
           }}
           onClose={() => setEditingDialog(false)}
@@ -680,20 +475,20 @@ export function SpaceProjectView(props: {
 
       {confirmingDelete && (
         <Dialog
-          title={`Delete ${noun} “${project.name}”?`}
+          title={`Delete list “${list.name}”?`}
           onClose={() => setConfirmingDelete(false)}
           actions={
             <button
               type="button"
-              onClick={deleteProject}
+              onClick={deleteList}
               className={`${SECONDARY_BUTTON} text-danger`}
             >
-              Delete {noun}
+              Delete list
             </button>
           }
         >
           <p>
-            Moves “<Bidi>{project.name}</Bidi>”
+            Moves “<Bidi>{list.name}</Bidi>”
             {totalItems > 0 ? ` and its ${countOf(totalItems, "item")}` : ""} to the trash. You can
             undo right away or restore {totalItems > 0 ? "them" : "it"} from Trash later.
           </p>

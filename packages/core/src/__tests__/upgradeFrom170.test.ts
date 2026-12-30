@@ -97,18 +97,28 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(41);
-      // Verify core:31 created General lists and attached all Space items cleanly
+      expect(liveMigs).toBe(42);
+      // Verify core:31 + core:32 migrated to pure Space -> Lists and attached all Space items cleanly
       expect(
-        (core.conn.db.prepare("PRAGMA table_info(projects)").all() as Array<{ name: string }>).some(
-          (col) => col.name === "kind",
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lists'")
+          .get(),
+      ).toBeTruthy();
+      expect(
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
+          .get(),
+      ).toBeUndefined();
+      expect(
+        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
+          (col) => col.name === "list_id",
         ),
       ).toBe(true);
       expect(
         (
           core.conn.db
             .prepare(
-              "SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NOT NULL AND project_id IS NULL AND deleted_at IS NULL",
+              "SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NOT NULL AND list_id IS NULL AND deleted_at IS NULL",
             )
             .get() as { cnt: number }
         ).cnt,
@@ -121,17 +131,6 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           )
           .get(),
       ).toBeTruthy();
-      // Verify core:28 added projects table and items.project_id cleanly
-      expect(
-        core.conn.db
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
-          .get(),
-      ).toBeTruthy();
-      expect(
-        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
-          (col) => col.name === "project_id",
-        ),
-      ).toBe(true);
       // Verify core:26 backfilled archived_at and sequential Space positions cleanly
       const upgradedSpaces = core.listSpaces();
       expect(upgradedSpaces.every((s) => s.archivedAt === null)).toBe(true);

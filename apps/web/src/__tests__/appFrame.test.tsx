@@ -45,7 +45,7 @@ describe("the sidebar", () => {
       ["Agents", "/agents"],
       ["Views", "/views"],
       ["Website1", "/s/website"],
-      ["General1", "/s/website/p/general"],
+      ["General1", "/s/website/l/general"],
     ]);
     expect(sidebar().getByRole("link", { name: "Today" }).getAttribute("aria-current")).toBe(
       "page",
@@ -84,7 +84,7 @@ describe("the sidebar", () => {
 
   it("explains Spaces to someone without any, and makes one", async () => {
     const { where } = await openFrame("/today");
-    sidebar().getByText("None yet. Add one for each project or part of your life.");
+    sidebar().getByText("None yet. Add one for each area of your work or life.");
     fireEvent.click(sidebar().getByRole("button", { name: "New Space" }));
     const dialog = within(screen.getByRole("dialog", { name: "New Space" }));
     fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), { target: { value: "Home" } });

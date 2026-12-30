@@ -1,6 +1,5 @@
 import type { BootstrapPayload, Item, SpaceWithMeta } from "@b4work/contracts";
 import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
-import { isOpenProjectStatus } from "@b4work/contracts/projects";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -44,7 +43,7 @@ import { usePopover } from "../../ui/usePopover.ts";
 import { matchesFilters, toListParams } from "../board/spaceFilters.ts";
 import type { SpaceFiltersController } from "../board/useSpaceFilters.ts";
 import { ViewOptions } from "../board/ViewOptions.tsx";
-import { BigCalendar, type ProjectTargetMilestone } from "./BigCalendar.tsx";
+import { BigCalendar } from "./BigCalendar.tsx";
 import { CalendarAppDialog } from "./CalendarAppDialog.tsx";
 import type { CalendarContext, Draft } from "./context.ts";
 import { type Period, periodOf, type Range, stepTo } from "./days.ts";
@@ -183,51 +182,6 @@ export function Calendar(props: {
         shows(cycle.spaceId) && cycle.startDate <= period.to && cycle.endDate >= period.from,
     );
   }, [cyclesEnabled, cyclesQuery.data?.cycles, period.from, period.to, shows]);
-
-  const projectTargetsByDay = useMemo(() => {
-    const map = new Map<string, ProjectTargetMilestone[]>();
-    const addMilestone = (milestone: ProjectTargetMilestone) => {
-      const existing = map.get(milestone.targetDate);
-      if (existing) existing.push(milestone);
-      else map.set(milestone.targetDate, [milestone]);
-    };
-    for (const entry of spaces) {
-      if ((shownSpaceId === null && entry.space.archivedAt !== null) || !shows(entry.space.id)) {
-        continue;
-      }
-      for (const project of entry.projects ?? []) {
-        if (
-          project.archivedAt !== null ||
-          project.kind !== "project" ||
-          !isOpenProjectStatus(project.status) ||
-          !project.targetDate ||
-          project.targetDate < period.from ||
-          project.targetDate > period.to
-        ) {
-          continue;
-        }
-        addMilestone({
-          spaceId: entry.space.id,
-          spaceName: entry.space.name,
-          spaceSlug: entry.space.slug,
-          spaceColor: entry.space.color,
-          projectId: project.id,
-          projectName: project.name,
-          projectSlug: project.slug,
-          projectColor: project.color,
-          targetDate: project.targetDate,
-        });
-      }
-    }
-    for (const list of map.values()) {
-      list.sort((a, b) =>
-        (a.projectName ?? a.spaceName).localeCompare(b.projectName ?? b.spaceName, undefined, {
-          numeric: true,
-        }),
-      );
-    }
-    return map;
-  }, [spaces, shows, period.from, period.to, shownSpaceId]);
 
   const days = entriesByDay({
     items: found.items.filter((item) => isShown(item, activeBlockerCounts)),
@@ -425,7 +379,6 @@ export function Calendar(props: {
           onShowDay={(day) => goTo(() => day)}
           days={days}
           cycles={visibleCycles}
-          projectTargets={projectTargetsByDay}
           context={context}
           activeBlockerCounts={activeBlockerCounts}
           params={params}
@@ -438,7 +391,6 @@ export function Calendar(props: {
           period={period}
           days={days}
           cycles={visibleCycles}
-          projectTargets={projectTargetsByDay}
           context={context}
           around={space ? AROUND.space : AROUND.page}
           onMove={move}

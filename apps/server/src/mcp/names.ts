@@ -1,6 +1,6 @@
 import {
   type BootstrapActiveCycle,
-  type BootstrapSpaceProject,
+  type BootstrapSpaceList,
   cleanLine,
   type FieldDefinition,
   type Label,
@@ -129,44 +129,42 @@ export class Names {
     return this.cycles.find((cycle) => cycle.id === id)?.name;
   }
 
-  projectsFor(space: SpaceWithMeta | undefined): BootstrapSpaceProject[] {
-    if (space) return [...(space.projects ?? [])];
-    return this.spaces.flatMap((entry) => entry.projects ?? []);
+  listsFor(space: SpaceWithMeta | undefined): BootstrapSpaceList[] {
+    if (space) return [...(space.lists ?? [])];
+    return this.spaces.flatMap((entry) => entry.lists ?? []);
   }
 
-  project(id: string | null): BootstrapSpaceProject | undefined {
+  list(id: string | null): BootstrapSpaceList | undefined {
     if (!id) return undefined;
     for (const entry of this.spaces) {
-      const found = entry.projects?.find((project) => project.id === id);
+      const found = entry.lists?.find((list) => list.id === id);
       if (found) return found;
     }
     return undefined;
   }
 
-  projectName(id: string | null): string | undefined {
-    return this.project(id)?.name;
+  listName(id: string | null): string | undefined {
+    return this.list(id)?.name;
   }
 
-  /** Finds a project by ID, slug, or name in `space` (or across accessible Spaces if clear). */
-  findProject(space: SpaceWithMeta | undefined, given: string): BootstrapSpaceProject {
-    const projects = this.projectsFor(space);
-    const byId = projects.filter((project) => isId(project.id, given));
+  /** Finds a list by ID, slug, or name in `space` (or across accessible Spaces if clear). */
+  findList(space: SpaceWithMeta | undefined, given: string): BootstrapSpaceList {
+    const lists = this.listsFor(space);
+    const byId = lists.filter((list) => isId(list.id, given));
     if (byId.length === 1 && byId[0]) return byId[0];
     if (byId.length > 1) {
-      throw new Error(`Several projects match "${given}". Use more characters of the ID.`);
+      throw new Error(`Several lists match "${given}". Use more characters of the ID.`);
     }
-    const matched = projects.filter(
-      (project) => project.slug === given || isNamed(project.name, given),
-    );
-    if (new Set(matched.map((project) => project.spaceId)).size > 1) {
-      throw new Error(`Several Spaces have a project called "${given}". Say which Space you mean.`);
+    const matched = lists.filter((list) => list.slug === given || isNamed(list.name, given));
+    if (new Set(matched.map((list) => list.spaceId)).size > 1) {
+      throw new Error(`Several Spaces have a list called "${given}". Say which Space you mean.`);
     }
-    const found = matched.find((project) => project.archivedAt === null) ?? matched[0];
+    const found = matched.find((list) => list.archivedAt === null) ?? matched[0];
     if (found) return found;
     throw notFound(
-      "project",
+      "list",
       given,
-      projects.filter((project) => project.archivedAt === null).map((project) => project.name),
+      lists.filter((list) => list.archivedAt === null).map((list) => list.name),
       space ? ` in ${space.space.name}` : "",
     );
   }

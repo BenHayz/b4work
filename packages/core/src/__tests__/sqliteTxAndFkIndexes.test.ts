@@ -221,7 +221,7 @@ describe("Foreign-key indexes migration (core:29)", () => {
 
       expect(core.conn.db.prepare("PRAGMA foreign_key_check;").all()).toEqual([]);
 
-      for (const table of ["items", "spaces", "statuses", "cycles", "projects"] as const) {
+      for (const table of ["items", "spaces", "statuses", "cycles", "lists"] as const) {
         const scans = explainDeleteScans(core.conn.db, table);
         expect(scans, `Unexpected SCAN in EXPLAIN QUERY PLAN DELETE FROM ${table}`).toEqual([]);
       }
@@ -237,8 +237,8 @@ describe("Foreign-key indexes migration (core:29)", () => {
 
     const initial = new B4WorkCore(dbPath);
     const { space } = initial.createSpace({ name: "Workshop", template: "project" });
-    const project = initial.createProject({ spaceId: space.id, name: "Bench" });
-    const parent = initial.createItem({ spaceId: space.id, projectId: project.id, title: "Frame" });
+    const list = initial.createList({ spaceId: space.id, name: "Bench" });
+    const parent = initial.createItem({ spaceId: space.id, listId: list.id, title: "Frame" });
     initial.createItem({
       spaceId: space.id,
       parentId: parent.id,
@@ -247,7 +247,7 @@ describe("Foreign-key indexes migration (core:29)", () => {
     initial.createItemComment({ itemId: parent.id, kind: "note", body: "Check oak stock" });
     initial.close();
 
-    // Simulate a pre-core:29 database with the older partial indexes and missing FK indexes
+    // Simulate a pre-core:29 / pre-core:32 index set with older partial indexes and missing FK indexes
     const raw = new DatabaseSync(dbPath);
     try {
       raw.exec(`
@@ -257,8 +257,8 @@ describe("Foreign-key indexes migration (core:29)", () => {
         DROP INDEX IF EXISTS idx_items_status_id;
         DROP INDEX IF EXISTS idx_items_cycle;
         CREATE INDEX idx_items_cycle ON items(cycle_id) WHERE deleted_at IS NULL AND cycle_id IS NOT NULL;
-        DROP INDEX IF EXISTS idx_items_project;
-        CREATE INDEX idx_items_project ON items(project_id) WHERE deleted_at IS NULL;
+        DROP INDEX IF EXISTS idx_items_list;
+        CREATE INDEX idx_items_list ON items(list_id) WHERE deleted_at IS NULL;
         DROP INDEX IF EXISTS idx_items_space_id;
         DROP INDEX IF EXISTS idx_item_comments_item;
         CREATE INDEX idx_item_comments_item ON item_comments(item_id, created_at ASC) WHERE deleted_at IS NULL;
@@ -279,7 +279,7 @@ describe("Foreign-key indexes migration (core:29)", () => {
         DROP INDEX IF EXISTS idx_habits_space;
         DROP INDEX IF EXISTS idx_field_defs_space;
         DROP INDEX IF EXISTS idx_module_configs_space_fk;
-        DROP INDEX IF EXISTS idx_projects_space_fk;
+        DROP INDEX IF EXISTS idx_lists_space_fk;
         PRAGMA wal_checkpoint(TRUNCATE);
       `);
       raw.exec("PRAGMA foreign_keys = ON;");
@@ -294,7 +294,7 @@ describe("Foreign-key indexes migration (core:29)", () => {
     const upgraded = new B4WorkCore(dbPath, { allowMigrate: true, backupBeforeMigrate: false });
     try {
       expect(upgraded.conn.db.prepare("PRAGMA foreign_key_check;").all()).toEqual([]);
-      for (const table of ["items", "spaces", "statuses", "cycles", "projects"] as const) {
+      for (const table of ["items", "spaces", "statuses", "cycles", "lists"] as const) {
         expect(explainDeleteScans(upgraded.conn.db, table)).toEqual([]);
       }
       expect(upgraded.listItems({ spaceId: space.id }).length).toBe(2);

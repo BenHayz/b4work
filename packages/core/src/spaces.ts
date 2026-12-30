@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
-  type BootstrapSpaceProject,
+  type BootstrapSpaceList,
   type CreateFieldDefinitionInput,
   type CreateSpaceInput,
   type CreateSpaceItemTemplateInput,
-  DateKeySchema,
   DEFAULT_LIST_NAME,
   type DeletedFieldDefinitionSummary,
   type FieldDefinition,
   type FieldType,
-  isProjectSpace,
   MAX_SPACE_ITEM_TEMPLATES,
   type ModuleConfigRecord,
   normalizeLabelName,
@@ -43,6 +41,7 @@ import { resolveEntityId } from "./ids.ts";
 import { IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
 import { createLabel, listLabels, validateLabelIdsForSpace } from "./labels.ts";
 import { closeGaps, moveInList, placeInList } from "./listOrder.ts";
+import { createList, listBootstrapListsBySpace } from "./lists.ts";
 import {
   deepEqual,
   deriveFieldKey,
@@ -59,7 +58,6 @@ import {
   safeJsonParse,
 } from "./mappers.ts";
 import { listEffectiveModules, setModuleConfig } from "./modules.ts";
-import { createProject, listBootstrapProjectsBySpace } from "./projects.ts";
 
 // ---------------------------------------------------------------------------
 // Spaces
@@ -154,7 +152,7 @@ export function listSpacesWithMeta(
     .all() as Array<{ space_id: string; open_cnt: number; done_cnt: number }>;
   const openCountBySpace = new Map(itemCountsRows.map((r) => [r.space_id, Number(r.open_cnt)]));
   const doneCountBySpace = new Map(itemCountsRows.map((r) => [r.space_id, Number(r.done_cnt)]));
-  const projectsBySpace = listBootstrapProjectsBySpace(ctx);
+  const listsBySpace = listBootstrapListsBySpace(ctx);
 
   return spaces.map((space) => ({
     space,
@@ -164,7 +162,7 @@ export function listSpacesWithMeta(
       spaceConfigs: configsBySpace.get(space.id) ?? [],
     }),
     fieldDefinitions: fieldDefsBySpace.get(space.id) ?? [],
-    projects: projectsBySpace.get(space.id) ?? [],
+    lists: listsBySpace.get(space.id) ?? [],
     itemCount: openCountBySpace.get(space.id) ?? 0,
     doneItemCount: doneCountBySpace.get(space.id) ?? 0,
   }));
@@ -242,10 +240,6 @@ export function createSpace(
   }
   const templateKey: SpaceTemplate = input.template ?? "project";
   const templateSpec = SPACE_TEMPLATES[templateKey];
-  const targetDate = input.targetDate ?? null;
-  if (targetDate !== null && !isProjectSpace({ template: templateKey })) {
-    throw new B4WorkError("VALIDATION", "Only project Spaces can have a target date.");
-  }
 
   return ctx.conn.transaction(() => {
     const id = resolveEntityId(
@@ -444,12 +438,9 @@ export function createSpace(
       }
     }
 
-    // Validate optional agent instructions & project target date
-    // When targetDate is supplied on Space creation, it promotes the auto-created default list
-    // into a tracked Project instead of storing a duplicate Space-level targetDate.
+    // Validate optional agent instructions & default list
     const shouldCreateDefaultList = options.skipDefaultList !== true;
-    const settings: Record<string, unknown> =
-      targetDate !== null && !shouldCreateDefaultList ? { targetDate } : {};
+    const settings: Record<string, unknown> = {};
     if (input.instructions !== undefined) {
       const checked = SpaceAgentInstructionsSchema.parse(input.instructions);
       const cleaned = checked.replace(/\r\n?/g, "\n").trim();
@@ -535,29 +526,24 @@ export function createSpace(
       patchAfter: space as unknown as Record<string, unknown>,
     });
 
-    const createdProjects: BootstrapSpaceProject[] = [];
+    const createdLists: BootstrapSpaceList[] = [];
     if (shouldCreateDefaultList) {
-      const defaultList = createProject(
+      const defaultList = createList(
         ctx,
         {
           spaceId: id,
           name: DEFAULT_LIST_NAME,
           color: space.color,
-          kind: targetDate !== null ? "project" : "list",
-          ...(targetDate !== null ? { targetDate } : {}),
         },
         { ...batchOpts, humanApproved: true },
       );
-      createdProjects.push({
+      createdLists.push({
         id: defaultList.id,
         spaceId: defaultList.spaceId,
         slug: defaultList.slug,
         name: defaultList.name,
         description: defaultList.description,
         color: defaultList.color,
-        kind: defaultList.kind,
-        status: defaultList.status,
-        targetDate: defaultList.targetDate,
         position: defaultList.position,
         version: defaultList.version,
         archivedAt: defaultList.archivedAt,
@@ -597,7 +583,7 @@ export function createSpace(
       statuses,
       modules: ctx.listEffectiveModules(id),
       fieldDefinitions,
-      projects: createdProjects,
+      lists: createdLists,
       itemCount: 0,
       doneItemCount: 0,
     };
@@ -623,8 +609,6 @@ function readSetting(key: string, value: unknown): unknown {
   if (key === "itemTemplates") return parseSetting(SpaceItemTemplatesArraySchema);
   if (key === "requests") return parseSetting(RequestFieldsSchema);
   if (key === "savedViews") return parseSetting(SpaceSavedViewsArraySchema);
-  if (key === "targetDate") return parseSetting(DateKeySchema);
-  if (key === "leftAsItIsOn") return parseSetting(DateKeySchema);
   if (key === "subtaskStatuses") return parseSetting(SubtaskStatusesModeSchema);
   return value;
 }
@@ -696,8 +680,8 @@ export function updateSpace(
         patchAfter.archivedAt = patch.archivedAt;
       }
     }
-    if (patch.settings !== undefined || patch.targetDate !== undefined) {
-      if (patch.settings !== undefined && options.actor?.type === "agent") {
+    if (patch.settings !== undefined) {
+      if (options.actor?.type === "agent") {
         if (!options.humanApproved) {
           throw new B4WorkError(
             "FORBIDDEN",
@@ -711,26 +695,7 @@ export function updateSpace(
           throw new B4WorkError("FORBIDDEN", "Agents cannot modify these Space settings");
         }
       }
-      if (
-        patch.targetDate !== undefined &&
-        options.actor?.type === "agent" &&
-        !options.humanApproved
-      ) {
-        throw new B4WorkError("FORBIDDEN", "Agents cannot change Space target dates directly");
-      }
-      const mergedSettingsInput: Record<string, unknown> = {
-        ...(patch.settings ?? {}),
-        ...(patch.targetDate !== undefined ? { targetDate: patch.targetDate } : {}),
-      };
-      const parsedSettingsPatch = SpaceSettingsPatchSchema.parse(mergedSettingsInput);
-      if (
-        Object.hasOwn(parsedSettingsPatch, "targetDate") &&
-        parsedSettingsPatch.targetDate !== null &&
-        parsedSettingsPatch.targetDate !== undefined &&
-        !isProjectSpace(existing)
-      ) {
-        throw new B4WorkError("VALIDATION", "Only project Spaces can have a target date.");
-      }
+      const parsedSettingsPatch = SpaceSettingsPatchSchema.parse(patch.settings);
       const next = Object.entries(parsedSettingsPatch).map(([key, value]) => [
         key,
         readSetting(key, value),
@@ -761,25 +726,12 @@ export function updateSpace(
 
     const updated = applySpaceFieldMap(ctx, existing, patchAfter);
     const changedKeys = Object.keys(patchAfter);
-    const settingsAfterRec =
-      changedKeys.length === 1 &&
-      changedKeys[0] === "settings" &&
-      patchAfter.settings &&
-      typeof patchAfter.settings === "object"
-        ? (patchAfter.settings as Record<string, unknown>)
-        : null;
-    const onlyLeftAsItIs =
-      settingsAfterRec !== null &&
-      Object.keys(settingsAfterRec).length === 1 &&
-      typeof settingsAfterRec.leftAsItIsOn === "string";
     const summary =
       changedKeys.length === 1 && changedKeys[0] === "archivedAt"
         ? updated.archivedAt !== null
           ? `Archived the Space "${updated.name}"`
           : `Unarchived the Space "${updated.name}"`
-        : onlyLeftAsItIs
-          ? `Left "${updated.name}" as it is`
-          : `Updated the Space "${updated.name}"`;
+        : `Updated the Space "${updated.name}"`;
 
     ctx.recordEvent({
       options: effectiveOpts,

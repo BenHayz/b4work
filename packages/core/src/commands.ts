@@ -15,8 +15,8 @@ import {
   type CreateItemsPlanInput,
   CreateItemsPlanInputSchema,
   CreateLabelInputSchema,
+  CreateListInputSchema,
   CreatePageInputSchema,
-  CreateProjectInputSchema,
   type CreateSpaceInput,
   CreateSpaceInputSchema,
   CreateSpaceItemTemplateInputSchema,
@@ -25,7 +25,7 @@ import {
   CreateUserPageTemplateInputSchema,
   DateKeySchema,
   DeleteItemCommentInputSchema,
-  DeleteProjectInputSchema,
+  DeleteListInputSchema,
   DeleteSpaceItemTemplateInputSchema,
   DuplicateItemInputSchema,
   ExtendFocusSessionInputSchema,
@@ -41,7 +41,7 @@ import {
   PresetIdSchema,
   ReorderHabitsInputSchema,
   ReorderItemsInputSchema,
-  ReorderProjectsInputSchema,
+  ReorderListsInputSchema,
   ReorderSpacesInputSchema,
   ReplyToItemInputSchema,
   RestoreTrashInputSchema,
@@ -60,8 +60,8 @@ import {
   UpdateItemCommentInputSchema,
   UpdateItemInputSchema,
   UpdateLabelInputSchema,
+  UpdateListInputSchema,
   UpdatePageInputSchema,
-  UpdateProjectInputSchema,
   UpdateSpaceInputSchema,
   UpdateSpaceItemTemplateInputSchema,
   UpdateStandingOrderInputSchema,
@@ -227,7 +227,7 @@ function validateItemsPlanCommand(input: CreateItemsPlanInput, core: B4WorkCore)
     entry: {
       key: string;
       title: string;
-      projectId?: string | null;
+      listId?: string | null;
       cycleId?: string | null;
       labelIds?: string[];
       blockedByIds?: string[];
@@ -252,11 +252,11 @@ function validateItemsPlanCommand(input: CreateItemsPlanInput, core: B4WorkCore)
         { omitNulls: true },
       );
     }
-    if (entry.projectId) {
-      const proj = core.getProject(entry.projectId);
-      if (!proj) throw new B4WorkError("NOT_FOUND", `Project not found: ${entry.projectId}`);
-      if (spaceId === null || proj.spaceId !== spaceId) {
-        throw new B4WorkError("VALIDATION", "Choose a project from the same Space as this item.");
+    if (entry.listId) {
+      const list = core.getList(entry.listId);
+      if (!list) throw new B4WorkError("NOT_FOUND", `List not found: ${entry.listId}`);
+      if (spaceId === null || list.spaceId !== spaceId) {
+        throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
       }
     }
     if (entry.cycleId) {
@@ -299,18 +299,18 @@ function validateItemsPlanCommand(input: CreateItemsPlanInput, core: B4WorkCore)
       }
       existingParentSpaceId = parent.spaceId;
     }
-    let inferredProjectSpaceId: string | null | undefined;
-    if (item.projectId) {
-      const proj = core.getProject(item.projectId);
-      if (!proj) throw new B4WorkError("NOT_FOUND", `Project not found: ${item.projectId}`);
-      inferredProjectSpaceId = proj.spaceId;
+    let inferredListSpaceId: string | null | undefined;
+    if (item.listId) {
+      const list = core.getList(item.listId);
+      if (!list) throw new B4WorkError("NOT_FOUND", `List not found: ${item.listId}`);
+      inferredListSpaceId = list.spaceId;
     }
     const spaceId =
       item.spaceId !== undefined
         ? item.spaceId
         : existingParentSpaceId !== undefined
           ? existingParentSpaceId
-          : (inferredProjectSpaceId ?? null);
+          : (inferredListSpaceId ?? null);
     checkEntry(item, spaceId, null);
     const childSet = new Set<string>();
     subtaskKeysByParent.set(item.key, childSet);
@@ -430,49 +430,48 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     },
   }),
   defineCommand({
-    id: "projects.create",
+    id: "lists.create",
     owner: "core",
-    title: "Create List or Project",
-    description: "Create a list or project inside a Space",
+    title: "Create List",
+    description: "Create a list inside a Space",
     mutation: true,
     undoable: true,
-    inputSchema: CreateProjectInputSchema,
+    inputSchema: CreateListInputSchema,
     resolveSpaceId: (input) => input.spaceId,
-    execute: (core, input, options) => core.createProject(input, options),
+    execute: (core, input, options) => core.createList(input, options),
   }),
   defineCommand({
-    id: "projects.update",
+    id: "lists.update",
     owner: "core",
-    title: "Update List or Project",
-    description:
-      "Update a list or project's name, description, kind, status, target date, color, or archive state",
+    title: "Update List",
+    description: "Update a list's name, description, color, or archive state",
     mutation: true,
     undoable: true,
-    inputSchema: UpdateProjectInputSchema.extend({ id: z.string().min(1) }),
-    resolveSpaceId: (input, core) => core.getProject(input.id)?.spaceId ?? null,
-    execute: (core, { id, ...patch }, options) => core.updateProject(id, patch, options),
+    inputSchema: UpdateListInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => core.getList(input.id)?.spaceId ?? null,
+    execute: (core, { id, ...patch }, options) => core.updateList(id, patch, options),
   }),
   defineCommand({
-    id: "projects.reorder",
+    id: "lists.reorder",
     owner: "core",
     title: "Reorder Lists",
-    description: "Reorder lists and projects inside a Space",
+    description: "Reorder lists inside a Space",
     mutation: true,
     undoable: true,
-    inputSchema: ReorderProjectsInputSchema,
+    inputSchema: ReorderListsInputSchema,
     resolveSpaceId: (input) => input.spaceId,
-    execute: (core, input, options) => ({ projects: core.reorderProjects(input, options) }),
+    execute: (core, input, options) => ({ lists: core.reorderLists(input, options) }),
   }),
   defineCommand({
-    id: "projects.delete",
+    id: "lists.delete",
     owner: "core",
-    title: "Delete List or Project",
-    description: "Soft-delete a list or project and its items in one undoable batch",
+    title: "Delete List",
+    description: "Soft-delete a list and its items in one undoable batch",
     mutation: true,
     undoable: true,
-    inputSchema: DeleteProjectInputSchema,
-    resolveSpaceId: (input, core) => core.getProject(input.id)?.spaceId ?? null,
-    execute: (core, { id }, options) => core.deleteProject(id, options),
+    inputSchema: DeleteListInputSchema,
+    resolveSpaceId: (input, core) => core.getList(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => core.deleteList(id, options),
   }),
   defineCommand({
     id: "labels.create",
@@ -520,8 +519,8 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
         ? input.spaceId
         : input.parentId
           ? (core.getItem(input.parentId)?.spaceId ?? null)
-          : input.projectId
-            ? (core.getProject(input.projectId)?.spaceId ?? null)
+          : input.listId
+            ? (core.getList(input.listId)?.spaceId ?? null)
             : null,
     validate: (input, core) => {
       let parentSpaceId: string | null | undefined;
@@ -540,8 +539,8 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
             ? input.spaceId
             : parentSpaceId !== undefined
               ? parentSpaceId
-              : input.projectId
-                ? (core.getProject(input.projectId)?.spaceId ?? null)
+              : input.listId
+                ? (core.getList(input.listId)?.spaceId ?? null)
                 : null;
         validateCustomFieldValuesForDefinitions(
           destSpaceId !== null ? core.listFieldDefinitions(destSpaceId) : [],
@@ -569,8 +568,8 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
             ? item.spaceId
             : item.parentId
               ? (core.getItem(item.parentId)?.spaceId ?? null)
-              : item.projectId
-                ? (core.getProject(item.projectId)?.spaceId ?? null)
+              : item.listId
+                ? (core.getList(item.listId)?.spaceId ?? null)
                 : null;
         touched.add(sid);
       }
@@ -1778,7 +1777,7 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "focus.delete",
   "trash.restore",
   "spaces.reorder",
-  "projects.reorder",
+  "lists.reorder",
   "items.update_comment",
   "items.delete_comment",
   "items.reply_and_handback",
@@ -2108,10 +2107,10 @@ export class CommandRegistry {
       const cycle = this.core.getCycle(value);
       if (cycle) touched.add(cycle.spaceId);
     };
-    const addProjectSpace = (value: unknown) => {
+    const addListSpace = (value: unknown) => {
       if (typeof value !== "string") return;
-      const project = this.core.getProject(value);
-      if (project) touched.add(project.spaceId);
+      const list = this.core.getList(value);
+      if (list) touched.add(list.spaceId);
     };
     const addLabelSpaces = (value: unknown) => {
       if (!Array.isArray(value)) return;
@@ -2125,14 +2124,14 @@ export class CommandRegistry {
     if (commandId === "items.create_plan" && Array.isArray(parsed.items)) {
       for (const rawItem of parsed.items as Array<{
         spaceId?: unknown;
-        projectId?: unknown;
+        listId?: unknown;
         parentId?: unknown;
         statusId?: unknown;
         cycleId?: unknown;
         labelIds?: unknown;
         blockedByIds?: unknown;
         subtasks?: Array<{
-          projectId?: unknown;
+          listId?: unknown;
           statusId?: unknown;
           labelIds?: unknown;
           blockedByIds?: unknown;
@@ -2143,13 +2142,13 @@ export class CommandRegistry {
           resolvedSpaceId = rawItem.spaceId;
         } else if (typeof rawItem.parentId === "string") {
           resolvedSpaceId = this.core.getItem(rawItem.parentId)?.spaceId ?? null;
-        } else if (typeof rawItem.projectId === "string") {
-          resolvedSpaceId = this.core.getProject(rawItem.projectId)?.spaceId ?? null;
+        } else if (typeof rawItem.listId === "string") {
+          resolvedSpaceId = this.core.getList(rawItem.listId)?.spaceId ?? null;
         }
         touched.add(resolvedSpaceId);
-        if (typeof rawItem.projectId === "string") {
-          const project = this.core.getProject(rawItem.projectId);
-          if (project) touched.add(project.spaceId);
+        if (typeof rawItem.listId === "string") {
+          const list = this.core.getList(rawItem.listId);
+          if (list) touched.add(list.spaceId);
         }
         if (typeof rawItem.parentId === "string") {
           const parent = this.core.getItem(rawItem.parentId);
@@ -2169,7 +2168,7 @@ export class CommandRegistry {
         };
         collectBlockers(rawItem.blockedByIds);
         for (const sub of rawItem.subtasks ?? []) {
-          addProjectSpace(sub.projectId);
+          addListSpace(sub.listId);
           addStatusSpace(sub.statusId);
           addLabelSpaces(sub.labelIds);
           collectBlockers(sub.blockedByIds);
@@ -2179,7 +2178,7 @@ export class CommandRegistry {
     if ("spaceId" in parsed && (typeof parsed.spaceId === "string" || parsed.spaceId === null)) {
       touched.add(parsed.spaceId);
     }
-    addProjectSpace(parsed.projectId);
+    addListSpace(parsed.listId);
     addStatusSpace(parsed.statusId);
     addStatusSpace(parsed.fallbackStatusId);
     addCycleSpace(parsed.cycleId);
@@ -2196,7 +2195,7 @@ export class CommandRegistry {
         const parent = this.core.getItem(patchObj.parentId);
         if (parent) touched.add(parent.spaceId);
       }
-      addProjectSpace(patchObj.projectId);
+      addListSpace(patchObj.listId);
       addStatusSpace(patchObj.statusId);
       addCycleSpace(patchObj.cycleId);
       addLabelSpaces(patchObj.labelIds);
@@ -2209,9 +2208,9 @@ export class CommandRegistry {
         if (commandId === "habits.reorder") {
           const habit = this.core.getHabit(rawId);
           if (habit) touched.add(habit.spaceId);
-        } else if (commandId === "projects.reorder") {
-          const project = this.core.getProject(rawId);
-          if (project) touched.add(project.spaceId);
+        } else if (commandId === "lists.reorder") {
+          const list = this.core.getList(rawId);
+          if (list) touched.add(list.spaceId);
         } else if (commandId === "spaces.reorder") {
           touched.add(rawId);
         } else {

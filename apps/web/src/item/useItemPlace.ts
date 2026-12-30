@@ -1,6 +1,6 @@
 import type {
   BootstrapPayload,
-  BootstrapSpaceProject,
+  BootstrapSpaceList,
   Cycle,
   Item,
   SpaceWithMeta,
@@ -17,8 +17,8 @@ export interface ItemPlace {
   hasAgents: boolean;
   hasPages: boolean;
   hasToday: boolean;
-  /** Projects in this Space that the item can belong to. */
-  projects: readonly BootstrapSpaceProject[];
+  /** Lists in this Space that the item can belong to. */
+  lists: readonly BootstrapSpaceList[];
   /** Those that the item can be in. */
   cycles: readonly Cycle[];
   /** What the code of the Space is on right now, if that says something. */
@@ -49,8 +49,8 @@ export function useItemPlace(item: Item, bootstrap: BootstrapPayload): ItemPlace
     hasAgents: areAgentsOn(bootstrap, spaceId),
     hasPages: isModuleOn(entry ?? bootstrap, "pages"),
     hasToday: isModuleOn(bootstrap, "today"),
-    projects: (entry?.projects ?? []).filter(
-      (project) => project.archivedAt === null || project.id === item.projectId,
+    lists: (entry?.lists ?? []).filter(
+      (list) => list.archivedAt === null || list.id === item.listId,
     ),
     cycles: (withCycles?.cycles ?? [])
       .map(({ cycle }) => cycle)

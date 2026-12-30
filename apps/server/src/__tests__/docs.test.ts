@@ -29,6 +29,7 @@ const VAULT_FRONTMATTER_KEYS = new Set([
   "b4work_id",
   "b4work_labels",
   "b4work_links",
+  "b4work_list",
   "b4work_project",
 ]);
 const RUNTIME_DATA_FILENAMES = new Set([

@@ -64,8 +64,8 @@ describe("What agents ask approval for", () => {
   it("can ask for everything that it lists, by name", async () => {
     core.createLabel({ spaceId, name: "bug", color: "#ef4444" });
     core.createLabel({ spaceId, name: "old", color: "#ef4444" });
-    core.createProject({ spaceId, name: "Redesign", targetDate: "2027-02-01" });
-    core.createProject({ spaceId, name: "Old plan" });
+    core.createList({ spaceId, name: "Redesign" });
+    core.createList({ spaceId, name: "Old plan" });
     core.createCycle({ spaceId, name: "Launch", startDate: TODAY, endDate: "2027-01-03" });
     const party = { name: "Party", startDate: "2027-01-04", endDate: "2027-01-10" };
     core.createCycle({ spaceId, ...party });
@@ -100,19 +100,17 @@ describe("What agents ask approval for", () => {
       update_cycle: { cycle: "Launch", to: "2027-01-02" },
       finish_cycle: { cycle: "Texts", moveOpenItemsTo: "Launch" },
       delete_cycle: { cycle: "Party" },
-      create_project: {
+      create_list: {
         space: "Website",
         name: "Q2 cleanup",
-        status: "planned",
-        targetDate: "2027-04-01",
+        description: "Clean up old endpoints",
       },
-      update_project: {
+      update_list: {
         space: "Website",
-        project: "Redesign",
-        status: "paused",
-        targetDate: "2027-03-15",
+        list: "Redesign",
+        description: "Updated scope",
       },
-      delete_project: { space: "Website", project: "Old plan" },
+      delete_list: { space: "Website", list: "Old plan" },
       log_habit: { habitId: "Read", date: TODAY, done: true },
       create_habit: { title: "Stretch", daysPerWeek: 7 },
       update_habit: { habitId: "Read", daysPerWeek: 4 },
@@ -147,13 +145,13 @@ describe("What agents ask approval for", () => {
 
     expect(
       core
-        .listProjects(spaceId)
-        .map(({ name, kind, status, targetDate }) => [name, kind, status, targetDate])
+        .listLists(spaceId)
+        .map(({ name, description }) => [name, description])
         .sort(([a], [b]) => String(a).localeCompare(String(b))),
     ).toEqual([
-      ["General", "list", "active", null],
-      ["Q2 cleanup", "project", "planned", "2027-04-01"],
-      ["Redesign", "project", "paused", "2027-03-15"],
+      ["General", ""],
+      ["Q2 cleanup", "Clean up old endpoints"],
+      ["Redesign", "Updated scope"],
     ]);
     expect(
       core

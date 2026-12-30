@@ -1,10 +1,9 @@
 import type {
   BootstrapPayload,
-  BootstrapSpaceProject,
+  BootstrapSpaceList,
   PinnedEntry,
   SpaceWithMeta,
 } from "@b4work/contracts";
-import { isOpenProjectStatus } from "@b4work/contracts/projects";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
 import { countOf } from "@b4work/contracts/words";
 import {
@@ -41,7 +40,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  FolderKanban,
   GripVertical,
   Keyboard,
   List,
@@ -66,7 +64,7 @@ import { useAppUpdate, usePostUpdateToast } from "../lib/useAppUpdate.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
 import { useOpenPage } from "../lib/useOpenPage.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
-import { SpaceProjectDialog } from "../projects/SpaceProjectDialog.tsx";
+import { SpaceListDialog } from "../lists/SpaceListDialog.tsx";
 import { spaceSettingsPath } from "../space-settings/sections.ts";
 import { AppName } from "../ui/AppName.tsx";
 import { Bidi } from "../ui/BidiText.tsx";
@@ -334,7 +332,7 @@ export function Sidebar(props: {
           )}
           {openSpaces.length === 0 && putAwaySpaces.length === 0 && (
             <p className="px-2.5 py-1.5 text-xs text-ink-secondary">
-              None yet. Add one for each project or part of your life.
+              None yet. Add one for each area of your work or life.
             </p>
           )}
         </div>
@@ -401,75 +399,53 @@ function SidebarSpacesList(props: {
   const [creatingListInSpace, setCreatingListInSpace] = useState<SpaceWithMeta | null>(null);
   const [editingListTarget, setEditingListTarget] = useState<{
     space: SpaceWithMeta;
-    project: BootstrapSpaceProject;
+    list: BootstrapSpaceList;
   } | null>(null);
   const [deletingListTarget, setDeletingListTarget] = useState<{
     space: SpaceWithMeta;
-    project: BootstrapSpaceProject;
+    list: BootstrapSpaceList;
   } | null>(null);
   const spacesRef = useRef(spaces);
   spacesRef.current = spaces;
 
   function invalidateListCaches(): void {
     void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.spaceProjectsPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.spaceListsPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.todayPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.itemsPrefix });
     void queryClient.invalidateQueries({ queryKey: queryKeys.trashPrefix });
   }
 
-  function toggleListKind(project: BootstrapSpaceProject): void {
-    const nextKind = project.kind === "list" ? "project" : "list";
+  function toggleListArchive(space: SpaceWithMeta, list: BootstrapSpaceList): void {
+    const nextArchivedAt = list.archivedAt ? null : new Date().toISOString();
+    const isViewing = pathname === `/s/${space.space.slug}/l/${list.slug}`;
     change.mutate({
-      topic: `project:${project.id}:kind`,
+      topic: `list:${list.id}:archivedAt`,
       run: async (options) => {
-        await api.updateProject(project.id, { kind: nextKind }, options);
-        invalidateListCaches();
-        return nextKind === "project"
-          ? `Turned “${project.name}” into a project`
-          : `Converted “${project.name}” back to a list`;
-      },
-    });
-  }
-
-  function toggleListArchive(space: SpaceWithMeta, project: BootstrapSpaceProject): void {
-    const nextArchivedAt = project.archivedAt ? null : new Date().toISOString();
-    const noun = project.kind === "list" ? "list" : "project";
-    const isViewing = pathname === `/s/${space.space.slug}/p/${project.slug}`;
-    change.mutate({
-      topic: `project:${project.id}:archivedAt`,
-      run: async (options) => {
-        await api.updateProject(project.id, { archivedAt: nextArchivedAt }, options);
+        await api.updateList(list.id, { archivedAt: nextArchivedAt }, options);
         invalidateListCaches();
         if (isViewing && nextArchivedAt) {
           void navigate({ to: "/s/$slug", params: { slug: space.space.slug } });
         }
-        return nextArchivedAt
-          ? `Archived ${noun} “${project.name}”`
-          : `Unarchived ${noun} “${project.name}”`;
+        return nextArchivedAt ? `Archived list “${list.name}”` : `Unarchived list “${list.name}”`;
       },
     });
   }
 
-  function confirmDeleteList(target: {
-    space: SpaceWithMeta;
-    project: BootstrapSpaceProject;
-  }): void {
-    const { space, project } = target;
-    const noun = project.kind === "list" ? "list" : "project";
-    const isViewing = pathname === `/s/${space.space.slug}/p/${project.slug}`;
+  function confirmDeleteList(target: { space: SpaceWithMeta; list: BootstrapSpaceList }): void {
+    const { space, list } = target;
+    const isViewing = pathname === `/s/${space.space.slug}/l/${list.slug}`;
     setDeletingListTarget(null);
     change.mutate({
-      topic: `project:${project.id}:delete`,
+      topic: `list:${list.id}:delete`,
       run: async (options) => {
-        await api.deleteProject(project.id, options);
+        await api.deleteList(list.id, options);
         invalidateListCaches();
         if (isViewing) {
           void navigate({ to: "/s/$slug", params: { slug: space.space.slug } });
         }
-        return `Deleted ${noun} “${project.name}”`;
+        return `Deleted list “${list.name}”`;
       },
     });
   }
@@ -642,8 +618,8 @@ function SidebarSpacesList(props: {
                 pathname === `/s/${entry.space.slug}` ||
                 pathname.startsWith(`/s/${entry.space.slug}/settings`)
               }
-              projectsExpanded={!collapsedSpaces[entry.space.id]}
-              onToggleProjects={() =>
+              listsExpanded={!collapsedSpaces[entry.space.id]}
+              onToggleLists={() =>
                 setCollapsedSpaces((prev) => ({
                   ...prev,
                   [entry.space.id]: !prev[entry.space.id],
@@ -653,10 +629,9 @@ function SidebarSpacesList(props: {
               onMoveUp={() => moveSpaceBy(entry.space.id, -1)}
               onMoveDown={() => moveSpaceBy(entry.space.id, 1)}
               onNewList={() => setCreatingListInSpace(entry)}
-              onEditList={(project) => setEditingListTarget({ space: entry, project })}
-              onToggleListKind={toggleListKind}
-              onToggleListArchive={(project) => toggleListArchive(entry, project)}
-              onDeleteList={(project) => setDeletingListTarget({ space: entry, project })}
+              onEditList={(list) => setEditingListTarget({ space: entry, list })}
+              onToggleListArchive={(list) => toggleListArchive(entry, list)}
+              onDeleteList={(list) => setDeletingListTarget({ space: entry, list })}
               onOpenSettings={() => {
                 onNavigate();
                 void navigate({ to: spaceSettingsPath(entry.space.slug, "general") });
@@ -667,32 +642,31 @@ function SidebarSpacesList(props: {
         </div>
       </SortableContext>
       {creatingListInSpace && (
-        <SpaceProjectDialog
+        <SpaceListDialog
           spaceId={creatingListInSpace.space.id}
           spaceName={creatingListInSpace.space.name}
           defaultColor={creatingListInSpace.space.color}
-          defaultKind="list"
           onSaved={(created) => {
             onNavigate();
             void navigate({
-              to: "/s/$slug/p/$projectSlug",
-              params: { slug: creatingListInSpace.space.slug, projectSlug: created.slug },
+              to: "/s/$slug/l/$listSlug",
+              params: { slug: creatingListInSpace.space.slug, listSlug: created.slug },
             });
           }}
           onClose={() => setCreatingListInSpace(null)}
         />
       )}
       {editingListTarget && (
-        <SpaceProjectDialog
+        <SpaceListDialog
           spaceId={editingListTarget.space.space.id}
           spaceName={editingListTarget.space.space.name}
-          project={editingListTarget.project}
+          list={editingListTarget.list}
           onClose={() => setEditingListTarget(null)}
         />
       )}
       {deletingListTarget && (
         <Dialog
-          title={`Delete ${deletingListTarget.project.kind === "list" ? "list" : "project"} “${deletingListTarget.project.name}”?`}
+          title={`Delete list “${deletingListTarget.list.name}”?`}
           onClose={() => setDeletingListTarget(null)}
           actions={
             <button
@@ -700,17 +674,17 @@ function SidebarSpacesList(props: {
               onClick={() => confirmDeleteList(deletingListTarget)}
               className={`${SECONDARY_BUTTON} text-danger`}
             >
-              Delete {deletingListTarget.project.kind === "list" ? "list" : "project"}
+              Delete list
             </button>
           }
         >
           <p>
-            Moves “<Bidi>{deletingListTarget.project.name}</Bidi>”
-            {deletingListTarget.project.totalItems > 0
-              ? ` and its ${countOf(deletingListTarget.project.totalItems, "item")}`
+            Moves “<Bidi>{deletingListTarget.list.name}</Bidi>”
+            {deletingListTarget.list.totalItems > 0
+              ? ` and its ${countOf(deletingListTarget.list.totalItems, "item")}`
               : ""}{" "}
             to the trash. You can undo right away or restore{" "}
-            {deletingListTarget.project.totalItems > 0 ? "them" : "it"} from Trash later.
+            {deletingListTarget.list.totalItems > 0 ? "them" : "it"} from Trash later.
           </p>
         </Dialog>
       )}
@@ -741,28 +715,24 @@ function SortableSpaceRow(props: {
   count: number;
   pathname: string;
   active: boolean;
-  projectsExpanded: boolean;
-  onToggleProjects: () => void;
+  listsExpanded: boolean;
+  onToggleLists: () => void;
   onNavigate: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onNewList: () => void;
-  onEditList: (project: BootstrapSpaceProject) => void;
-  onToggleListKind: (project: BootstrapSpaceProject) => void;
-  onToggleListArchive: (project: BootstrapSpaceProject) => void;
-  onDeleteList: (project: BootstrapSpaceProject) => void;
+  onEditList: (list: BootstrapSpaceList) => void;
+  onToggleListArchive: (list: BootstrapSpaceList) => void;
+  onDeleteList: (list: BootstrapSpaceList) => void;
   onOpenSettings: () => void;
   onArchive: () => void;
 }) {
-  const { entry, index, count, pathname, active, projectsExpanded } = props;
+  const { entry, index, count, pathname, active, listsExpanded } = props;
   const { space, itemCount } = entry;
-  const allProjects = entry.projects ?? [];
-  const activeListCount = allProjects.filter((project) => project.archivedAt === null).length;
-  const visibleProjects = allProjects.filter(
-    (project) =>
-      (project.archivedAt === null &&
-        (project.kind === "list" || isOpenProjectStatus(project.status))) ||
-      pathname === `/s/${space.slug}/p/${project.slug}`,
+  const allLists = entry.lists ?? [];
+  const activeListCount = allLists.filter((list) => list.archivedAt === null).length;
+  const visibleLists = allLists.filter(
+    (list) => list.archivedAt === null || pathname === `/s/${space.slug}/l/${list.slug}`,
   );
   const rowRef = useRef<HTMLDivElement | null>(null);
   const {
@@ -849,18 +819,18 @@ function SortableSpaceRow(props: {
             </span>
           )}
         </Link>
-        {visibleProjects.length > 0 && (
+        {visibleLists.length > 0 && (
           <button
             type="button"
             aria-label={
-              projectsExpanded ? `Hide lists in ${space.name}` : `Show lists in ${space.name}`
+              listsExpanded ? `Hide lists in ${space.name}` : `Show lists in ${space.name}`
             }
-            aria-expanded={projectsExpanded}
+            aria-expanded={listsExpanded}
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={props.onToggleProjects}
+            onClick={props.onToggleLists}
             className="shrink-0 rounded p-0.5 text-ink-muted transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
           >
-            {projectsExpanded ? (
+            {listsExpanded ? (
               <ChevronDown className="h-3.5 w-3.5" />
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
@@ -907,53 +877,36 @@ function SortableSpaceRow(props: {
           />
         </div>
       </div>
-      {visibleProjects.length > 0 && projectsExpanded && (
+      {visibleLists.length > 0 && listsExpanded && (
         <ul aria-label={`Lists in ${space.name}`} className="mt-0.5 space-y-0.5 pl-4">
-          {visibleProjects.map((project) => {
-            const projectPath = `/s/${space.slug}/p/${project.slug}`;
-            const isProjectActive = pathname === projectPath;
-            const isProject = project.kind === "project";
-            const canArchiveOrDelete = project.archivedAt !== null || activeListCount > 1;
-            const badge = isProject
-              ? project.totalItems > 0
-                ? `${project.doneItems}/${project.totalItems}`
-                : project.openItems > 0
-                  ? String(project.openItems)
-                  : null
-              : project.openItems > 0
-                ? String(project.openItems)
-                : null;
+          {visibleLists.map((list) => {
+            const listPath = `/s/${space.slug}/l/${list.slug}`;
+            const isListActive = pathname === listPath;
+            const canArchiveOrDelete = list.archivedAt !== null || activeListCount > 1;
+            const badge = list.openItems > 0 ? String(list.openItems) : null;
             return (
               <li
-                key={project.id}
+                key={list.id}
                 className={`group/list flex items-center rounded-md pr-1 text-xs transition-colors ${
-                  isProjectActive
+                  isListActive
                     ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                     : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
                 }`}
               >
                 <Link
-                  to="/s/$slug/p/$projectSlug"
-                  params={{ slug: space.slug, projectSlug: project.slug }}
-                  aria-current={isProjectActive ? "page" : undefined}
+                  to="/s/$slug/l/$listSlug"
+                  params={{ slug: space.slug, listSlug: list.slug }}
+                  aria-current={isListActive ? "page" : undefined}
                   onClick={props.onNavigate}
                   className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md py-1 pr-1.5 pl-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    {isProject ? (
-                      <FolderKanban
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0"
-                        style={{ color: project.color }}
-                      />
-                    ) : (
-                      <List
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0"
-                        style={{ color: project.color }}
-                      />
-                    )}
-                    <span className="b4-bidi truncate">{project.name}</span>
+                    <List
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: list.color }}
+                    />
+                    <span className="b4-bidi truncate">{list.name}</span>
                   </span>
                   {badge && (
                     <span className="shrink-0 rounded bg-surface-card px-1.5 py-0.5 text-2xs tabular-nums text-ink-muted">
@@ -966,26 +919,21 @@ function SortableSpaceRow(props: {
                   onPointerDown={(e) => e.stopPropagation()}
                 >
                   <Menu
-                    label={`Options for ${isProject ? "project" : "list"} "${project.name}"`}
+                    label={`Options for list "${list.name}"`}
                     groups={[
                       {
                         entries: [
                           {
                             label: "Edit",
                             icon: Pencil,
-                            onSelect: () => props.onEditList(project),
-                          },
-                          {
-                            label: isProject ? "Convert back to list" : "Turn into a project",
-                            icon: isProject ? List : FolderKanban,
-                            onSelect: () => props.onToggleListKind(project),
+                            onSelect: () => props.onEditList(list),
                           },
                           ...(canArchiveOrDelete
                             ? [
                                 {
-                                  label: project.archivedAt ? "Unarchive" : "Archive",
-                                  icon: project.archivedAt ? ArchiveRestore : Archive,
-                                  onSelect: () => props.onToggleListArchive(project),
+                                  label: list.archivedAt ? "Unarchive" : "Archive",
+                                  icon: list.archivedAt ? ArchiveRestore : Archive,
+                                  onSelect: () => props.onToggleListArchive(list),
                                 },
                               ]
                             : []),
@@ -996,10 +944,10 @@ function SortableSpaceRow(props: {
                             {
                               entries: [
                                 {
-                                  label: `Delete ${isProject ? "project" : "list"}`,
+                                  label: "Delete list",
                                   icon: Trash2,
                                   danger: true,
-                                  onSelect: () => props.onDeleteList(project),
+                                  onSelect: () => props.onDeleteList(list),
                                 },
                               ],
                             },

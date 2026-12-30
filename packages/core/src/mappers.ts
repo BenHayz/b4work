@@ -24,13 +24,12 @@ import {
   type Page,
   type PageKind,
   type PageRevision,
-  type Project,
-  type ProjectStatus,
   type Proposal,
   type ProposalStatus,
   type RepeatRule,
   readSavedViews,
   type Space,
+  type SpaceList,
   type SpaceTemplate,
   type StandingOrder,
   type StandingOrderCommandId,
@@ -127,16 +126,13 @@ export interface PageRevisionRow {
   created_at: string;
 }
 
-export interface ProjectRow {
+export interface ListRow {
   id: string;
   space_id: string;
   slug: string;
   name: string;
   description: string;
   color: string;
-  kind?: string;
-  status: string;
-  target_date: string | null;
   position: string;
   settings_json: string;
   version: number;
@@ -214,7 +210,7 @@ export interface ItemRow {
   waiting_note: string | null;
   agent_ref: string | null;
   repeat_rule_json: string | null;
-  project_id?: string | null;
+  list_id?: string | null;
   cycle_id: string | null;
   label_ids_json: string;
   blocked_by_ids_json: string;
@@ -311,6 +307,11 @@ export const REVERSIBLE_ACTIONS = new Set([
   "space.updated",
   "space.deleted",
   "space.restored",
+  "list.created",
+  "list.updated",
+  "list.deleted",
+  "list.restored",
+  "lists.reordered",
   "project.created",
   "project.updated",
   "project.deleted",
@@ -366,6 +367,7 @@ export const REVERSIBLE_ACTIONS = new Set([
 const REQUIRES_BEFORE_PATCH_FOR_UNDO = new Set([
   "today.reordered",
   "spaces.reordered",
+  "lists.reordered",
   "projects.reordered",
   "pin.added",
   "pin.removed",
@@ -626,7 +628,7 @@ export function mapItemRow(row: ItemRow): Item {
     repeatRule: row.repeat_rule_json
       ? safeJsonParse<RepeatRule | null>(row.repeat_rule_json, null)
       : null,
-    projectId: row.project_id ?? null,
+    listId: row.list_id ?? null,
     cycleId: row.cycle_id ?? null,
     labelIds: row.label_ids_json ? safeJsonParse<string[]>(row.label_ids_json, []) : [],
     blockedByIds: row.blocked_by_ids_json
@@ -682,7 +684,7 @@ export function mapPageRevisionRow(row: PageRevisionRow): PageRevision {
   };
 }
 
-export function mapProjectRow(row: ProjectRow): Project {
+export function mapListRow(row: ListRow): SpaceList {
   return {
     id: row.id,
     spaceId: row.space_id,
@@ -690,9 +692,6 @@ export function mapProjectRow(row: ProjectRow): Project {
     name: row.name,
     description: row.description,
     color: row.color,
-    kind: row.kind === "list" ? "list" : "project",
-    status: row.status as ProjectStatus,
-    targetDate: row.target_date ?? null,
     position: row.position ?? "aV",
     settings: safeJsonParse<Record<string, unknown>>(row.settings_json, {}),
     version: row.version,

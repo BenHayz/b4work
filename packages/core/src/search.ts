@@ -36,8 +36,8 @@ export interface SearchOptions {
   spaceId?: string | null;
   /** Multi-Space filter (takes precedence over `spaceId` when non-empty). */
   spaceIds?: ReadonlyArray<string | null>;
-  projectId?: string;
-  projectIds?: readonly string[];
+  listId?: string;
+  listIds?: readonly string[];
   agentSpaceScope?: AgentSpaceScope;
   entityType?: SearchEntityFilter;
   status?: SearchStatusFilter;
@@ -88,9 +88,9 @@ function resolveLabelIds(options: SearchOptions): string[] {
   );
 }
 
-function resolveProjectIds(options: SearchOptions): string[] {
+function resolveListIds(options: SearchOptions): string[] {
   return Array.from(
-    new Set([...(options.projectIds ?? []), ...(options.projectId ? [options.projectId] : [])]),
+    new Set([...(options.listIds ?? []), ...(options.listId ? [options.listId] : [])]),
   );
 }
 
@@ -394,7 +394,7 @@ function asksForItems(options: SearchOptions): boolean {
     resolvePriorities(options).length > 0 ||
     resolveWaitingList(options).length > 0 ||
     resolveLabelIds(options).length > 0 ||
-    resolveProjectIds(options).length > 0 ||
+    resolveListIds(options).length > 0 ||
     Boolean(options.noLabel) ||
     (options.planned?.length ?? 0) > 0 ||
     (options.dueWindows?.length ?? 0) > 0 ||
@@ -1121,7 +1121,7 @@ function whereItems(
   const priorities = resolvePriorities(options);
   const waitingList = resolveWaitingList(options);
   const labelIds = resolveLabelIds(options);
-  const projectIds = resolveProjectIds(options);
+  const listIds = resolveListIds(options);
   const { agentSpaceScope, status, statusGroups, noLabel, planned, dueWindows, estimates } =
     options;
 
@@ -1133,19 +1133,19 @@ function whereItems(
   if (!options.includeArchived) add("i.archived_at IS NULL");
   if (!ctx.isModuleEnabled("intake")) add("i.space_id IS NOT NULL OR i.type != 'intake'");
   if (spaceIds !== undefined) conditions.push(spaceListCondition("i.space_id", spaceIds));
-  if (projectIds.length > 0) {
-    const concrete = projectIds.filter((id) => id !== "none" && id !== "null");
-    const wantsNone = projectIds.includes("none") || projectIds.includes("null");
+  if (listIds.length > 0) {
+    const concrete = listIds.filter((id) => id !== "none" && id !== "null");
+    const wantsNone = listIds.includes("none") || listIds.includes("null");
     const orParts: string[] = [];
     const vals: string[] = [];
     if (wantsNone) {
       orParts.push(
-        "NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = COALESCE(i.project_id, parent.project_id) AND p.deleted_at IS NULL)",
+        "NOT EXISTS (SELECT 1 FROM lists l WHERE l.id = COALESCE(i.list_id, parent.list_id) AND l.deleted_at IS NULL)",
       );
     }
     if (concrete.length > 0) {
       orParts.push(
-        `COALESCE(i.project_id, parent.project_id) IN (${concrete.map(() => "?").join(", ")})`,
+        `COALESCE(i.list_id, parent.list_id) IN (${concrete.map(() => "?").join(", ")})`,
       );
       vals.push(...concrete);
     }

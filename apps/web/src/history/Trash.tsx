@@ -24,16 +24,13 @@ const KINDS: ReadonlyArray<{
 }> = [
   { value: "item", name: "Item" },
   { value: "page", name: "Page", module: "pages" },
-  { value: "project", name: "List / Project", plural: "Lists & Projects" },
+  { value: "list", name: "List" },
   { value: "habit", name: "Habit", module: "habits" },
   { value: "cycle", name: "Cycle", module: "cycles" },
   { value: "space", name: "Space" },
 ];
 
 function kindName(entry: TrashEntry): string {
-  if (entry.entityType === "project") {
-    return entry.meta === "List" ? "List" : "Project";
-  }
   return KINDS.find((kind) => kind.value === entry.entityType)?.name ?? entry.entityType;
 }
 
@@ -45,10 +42,8 @@ function purgeExplanation(entry: TrashEntry): string {
       return "This permanently removes this page, all of its versions, its history, and any files that nothing else uses. It can't be undone.";
     case "space":
       return "This permanently removes this Space and everything inside it — its lists, items, pages, habits, cycles, history, and any files that nothing else uses. It can't be undone.";
-    case "project":
-      return entry.meta === "List"
-        ? "This permanently removes this list and its history. Any items deleted with it stay in Trash until restored or permanently deleted. It can't be undone."
-        : "This permanently removes this project and its history. Any items deleted with it stay in Trash until restored or permanently deleted. It can't be undone.";
+    case "list":
+      return "This permanently removes this list and its history. Any items deleted with it stay in Trash until restored or permanently deleted. It can't be undone.";
     case "habit":
       return "This permanently removes this habit, its logged days, and its history. It can't be undone.";
     case "cycle":

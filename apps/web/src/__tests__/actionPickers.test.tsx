@@ -342,7 +342,7 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
           hasAgents: false,
           hasPages: false,
           hasToday: true,
-          projects: [],
+          lists: [],
           cycles: [],
           branch: null,
         }}

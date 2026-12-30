@@ -152,7 +152,6 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         movedPagesCount: res.movedPagesCount ?? 0,
         droppedLabels: res.droppedLabels ?? [],
         droppedCycles: res.droppedCycles ?? [],
-        droppedProjects: res.droppedProjects ?? [],
         detachedParents: res.detachedParents ?? [],
         sourceSpaceName: sharedSpace?.space.name ?? null,
         multipleSpaces: !sharedSpace,
@@ -169,7 +168,6 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         movedPagesCount,
         droppedLabels,
         droppedCycles,
-        droppedProjects,
         detachedParents,
         sourceSpaceName,
         multipleSpaces,
@@ -207,7 +205,6 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
           fullMessage,
           formatStayedBehind(droppedLabels, droppedCycles, sourceSpaceName, {
             multipleSpaces,
-            droppedProjects,
           }),
         );
         let next: { label: string; run: () => void } | undefined;
@@ -248,9 +245,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
   const cycles = (cyclesQuery.data?.cycles ?? []).filter(
     ({ cycle }) => cycle.status !== "completed",
   );
-  const spaceProjects = (sharedSpace?.projects ?? []).filter(
-    (project) => project.archivedAt === null,
-  );
+  const spaceLists = (sharedSpace?.lists ?? []).filter((list) => list.archivedAt === null);
   const allAreSubtasks = selectedItems.every((item) => item.parentId !== null);
   const visibleLabels = (props.labels ?? []).filter(
     (label) => label.spaceId === null || label.spaceId === sharedSpace?.space.id,
@@ -417,27 +412,24 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
               </>
             )}
 
-            {sharedSpace && spaceProjects.length > 1 && (
+            {sharedSpace && spaceLists.length > 1 && (
               <BulkSelect
                 label="Bulk set list"
                 placeholder="List…"
                 disabled={busy}
-                options={spaceProjects.map((project) => ({
-                  value: project.id,
-                  label: project.name,
-                  color: project.color,
+                options={spaceLists.map((list) => ({
+                  value: list.id,
+                  label: list.name,
+                  color: list.color,
                 }))}
-                onPick={(projectId) => {
-                  const project = spaceProjects.find((p) => p.id === projectId);
-                  if (project) {
-                    const noun = project.kind === "list" ? "list" : "project";
+                onPick={(listId) => {
+                  const list = spaceLists.find((l) => l.id === listId);
+                  if (list) {
                     change(
+                      allAreSubtasks ? { parentId: null, listId: list.id } : { listId: list.id },
                       allAreSubtasks
-                        ? { parentId: null, projectId: project.id }
-                        : { projectId: project.id },
-                      allAreSubtasks
-                        ? `Promoted to ${noun} "${project.name}"`
-                        : `Moved to ${noun} "${project.name}"`,
+                        ? `Promoted to list "${list.name}"`
+                        : `Moved to list "${list.name}"`,
                     );
                   }
                 }}

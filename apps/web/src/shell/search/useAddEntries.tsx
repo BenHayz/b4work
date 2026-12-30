@@ -16,7 +16,7 @@ import type { Entry } from "./entries.ts";
 import type { Here } from "./useHere.ts";
 
 /** Where a new item goes. Without a Space and a day, that is Intake. */
-type Target = Pick<Here, "space" | "project" | "dateKey">;
+type Target = Pick<Here, "space" | "list" | "dateKey">;
 
 export interface AddedItemNotice {
   itemId: string;
@@ -77,9 +77,9 @@ export function useAddEntries(props: {
 
   const hereTarget: Target = {
     space: here.space && !here.space.archivedAt ? here.space : undefined,
-    project:
-      here.project && !here.project.archivedAt && here.space && !here.space.archivedAt
-        ? here.project
+    list:
+      here.list && !here.list.archivedAt && here.space && !here.space.archivedAt
+        ? here.list
         : undefined,
     dateKey: here.dateKey,
   };
@@ -92,11 +92,11 @@ export function useAddEntries(props: {
   const targets: Target[] =
     usual.length > 0 ? usual : activeSpaces(bootstrap.spaces).map(({ space }) => ({ space }));
 
-  const describe = ({ space, project, dateKey }: Target): string =>
+  const describe = ({ space, list, dateKey }: Target): string =>
     [
       space
-        ? project
-          ? `to ${space.name} / ${project.name}`
+        ? list
+          ? `to ${space.name} / ${list.name}`
           : `to ${space.name}`
         : !dateKey && "to Intake",
       dateKey && `for ${dayInWords(dateKey, todayKey)}`,
@@ -112,13 +112,13 @@ export function useAddEntries(props: {
     const { scheduledFor = target.dateKey, spaceId } = parsed;
     const inText = bootstrap.spaces.find(({ space }) => space.id === spaceId)?.space;
     const resolvedSpace = options.wordForWord ? target.space : (inText ?? target.space);
-    const resolvedProject =
-      target.project && resolvedSpace && target.project.spaceId === resolvedSpace.id
-        ? target.project
+    const resolvedList =
+      target.list && resolvedSpace && target.list.spaceId === resolvedSpace.id
+        ? target.list
         : undefined;
     const finalTarget: Target = {
       space: resolvedSpace,
-      project: resolvedProject,
+      list: resolvedList,
       dateKey: options.wordForWord ? target.dateKey : scheduledFor,
     };
     const place = describe(finalTarget);
@@ -144,7 +144,7 @@ export function useAddEntries(props: {
         item: {
           ...fields,
           spaceId: finalTarget.space?.id ?? null,
-          ...(finalTarget.project ? { projectId: finalTarget.project.id } : {}),
+          ...(finalTarget.list ? { listId: finalTarget.list.id } : {}),
           scheduledFor: finalTarget.dateKey,
         },
         place,

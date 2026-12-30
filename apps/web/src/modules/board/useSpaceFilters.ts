@@ -1,5 +1,5 @@
 import type {
-  BootstrapSpaceProject,
+  BootstrapSpaceList,
   CycleWithProgress,
   DueWindow,
   EstimateFilter,
@@ -113,7 +113,7 @@ function readShown(key: string): ShownState {
       waitingOn: readStringArray(rawFilters.waitingOn, VALID_WAITING_ON) as WaitingOnFilter[],
       labelIds: readStringArray(rawFilters.labelIds),
       noLabel: rawFilters.noLabel === true,
-      projectIds: readStringArray(rawFilters.projectIds),
+      listIds: readStringArray(rawFilters.listIds ?? rawFilters.projectIds),
       cycleIds: readStringArray(rawFilters.cycleIds),
       planned: readStringArray(rawFilters.planned, VALID_PLANNED) as PlannedWindow[],
       dueWindows,
@@ -147,18 +147,18 @@ export type SaveViewNameResult = { ok: true } | { ok: false; error?: string };
 
 /** Which items of a Space show, in which order, and the views that were saved of that. */
 export function useSpaceFilters(
-  { space, statuses, projects: spaceProjects }: SpaceWithMeta,
+  { space, statuses, lists: spaceLists }: SpaceWithMeta,
   labels: readonly Label[],
   options: {
     cycles?: readonly CycleWithProgress[];
     cyclesLoaded?: boolean;
-    projects?: readonly BootstrapSpaceProject[];
+    lists?: readonly BootstrapSpaceList[];
     storageKeyOverride?: string;
   } = {},
 ) {
   const cycles = options.cycles ?? [];
   const cyclesLoaded = options.cyclesLoaded ?? false;
-  const projects = options.projects ?? spaceProjects ?? [];
+  const lists = options.lists ?? spaceLists ?? [];
   const resolvedStorageKey = options.storageKeyOverride ?? storageKey(space.id);
   const { save, isPending: isSaving } = useSaveSpace(space);
   const [shown, setShown] = useState<ShownState>(() => readShown(resolvedStorageKey));
@@ -169,8 +169,8 @@ export function useSpaceFilters(
 
   const { filters, sort } = shown;
   const missingRefs = useMemo(
-    () => findMissingFilterRefs(filters, statuses, labels, cycles, cyclesLoaded, projects),
-    [filters, statuses, labels, cycles, cyclesLoaded, projects],
+    () => findMissingFilterRefs(filters, statuses, labels, cycles, cyclesLoaded, lists),
+    [filters, statuses, labels, cycles, cyclesLoaded, lists],
   );
   // Upgrades any pre-#98 saved views on read too (Zod-free for strict web CSP)
   const savedViews = useMemo(() => readSpaceSavedViews(space.settings), [space.settings]);
@@ -213,14 +213,14 @@ export function useSpaceFilters(
     missingRefs,
     cycles,
     cyclesLoaded,
-    projects,
+    lists,
     labels,
     setFilters: (change: Partial<SpaceFilters>) =>
       setShown((prev) => ({ ...prev, filters: { ...prev.filters, ...change } })),
     removeMissingFilters: () =>
       setShown((prev) => ({
         ...prev,
-        filters: withoutDeleted(prev.filters, statuses, labels, cycles, cyclesLoaded, projects),
+        filters: withoutDeleted(prev.filters, statuses, labels, cycles, cyclesLoaded, lists),
       })),
     isFiltering: !sameFilters(filters, NO_FILTERS),
     sort,

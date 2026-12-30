@@ -137,7 +137,7 @@ export function registerPrompts(
         `Look back on the week from ${from} to ${to} with me. Read b4work_get_briefing${isOn("today") ? ` with week: "${week}"` : ""}, b4work_list_items with completedFrom ${from} and completedTo ${to}${isOn("habits") ? `, and b4work_list_habits with from ${from} and to ${to}` : ""}.`,
         "",
         "- What got done, and what it adds up to.",
-        "- What is still open: what waits for me, what hasn't moved for long, and any projects that have stood still.",
+        "- What is still open: what waits for me, and what hasn't moved for long.",
         "- One to three results for next week, no more than fits.",
         isOn("pages") && "",
         isOn("pages") &&

@@ -43,6 +43,7 @@ export const FIELD_LABELS: Record<string, string> = {
   waitingOn: "Waiting on",
   waitingNote: "What for",
   agentRef: "Agent",
+  listId: "List",
   projectId: "List",
   cycleId: "Cycle",
   parentId: "Part of",
@@ -132,7 +133,7 @@ export function formatItemLinkDisplay(link: { url: string; title?: string }): st
 
 const NAME_QUERIES = {
   space: "SELECT name, id AS space_id FROM spaces WHERE id = ? AND deleted_at IS NULL",
-  project: "SELECT name, space_id FROM projects WHERE id = ? AND deleted_at IS NULL",
+  list: "SELECT name, space_id FROM lists WHERE id = ? AND deleted_at IS NULL",
   status: "SELECT name, space_id FROM statuses WHERE id = ?",
   label: "SELECT name, space_id FROM labels WHERE id = ? AND deleted_at IS NULL",
   cycle: "SELECT name, space_id FROM cycles WHERE id = ? AND deleted_at IS NULL",
@@ -141,7 +142,7 @@ const NAME_QUERIES = {
 
 const HIDDEN_ENTITY_NAMES: Record<keyof typeof NAME_QUERIES, string> = {
   space: "Another Space",
-  project: "Another project",
+  list: "Another list",
   status: "Another status",
   label: "Another label",
   cycle: "Another cycle",
@@ -229,7 +230,7 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
       if (trimmed === "evening") return "Evening";
     }
     if (key === "template") {
-      if (trimmed === "project") return "Project";
+      if (trimmed === "project") return "Work";
       if (trimmed === "life_area") return "Life area";
       if (trimmed === "habits") return "Routines and habits";
       if (trimmed === "blank") return "Blank";
@@ -244,19 +245,8 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
     if (key === "color") {
       return COLORS.find(({ value }) => value === trimmed.toLowerCase())?.name ?? "Another color";
     }
-    if (key === "projectId") return nameOf("project", trimmed);
+    if (key === "listId" || key === "projectId") return nameOf("list", trimmed);
     if (key === "cycleId") return nameOf("cycle", trimmed);
-    if (key === "kind") {
-      if (trimmed === "list") return "List";
-      if (trimmed === "project") return "Project";
-    }
-    if (key === "status") {
-      if (trimmed === "planned") return "Planned";
-      if (trimmed === "active") return "Active";
-      if (trimmed === "paused") return "Paused";
-      if (trimmed === "done") return "Done";
-      if (trimmed === "canceled") return "Canceled";
-    }
     if (key === "parentId" || key === "linkedItemId" || key === "itemId") {
       return nameOf("item", trimmed);
     }

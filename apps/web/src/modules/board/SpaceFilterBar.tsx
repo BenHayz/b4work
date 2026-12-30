@@ -1,5 +1,5 @@
 import type {
-  BootstrapSpaceProject,
+  BootstrapSpaceList,
   CycleWithProgress,
   Label,
   SpaceSavedView,
@@ -7,7 +7,7 @@ import type {
 } from "@b4work/contracts";
 import { ACTIVE_CYCLE_FILTER, NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
 import { sanitizeLabelColor } from "@b4work/contracts/labels";
-import { NO_PROJECT_FILTER } from "@b4work/contracts/projects";
+import { NO_LIST_FILTER } from "@b4work/contracts/lists";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -63,8 +63,8 @@ export function SpaceFilterBar(props: {
   filtering: SpaceFiltersController;
   statuses: readonly Status[];
   labels: readonly Label[];
-  projects?: readonly BootstrapSpaceProject[];
-  hideProjectFilter?: boolean;
+  lists?: readonly BootstrapSpaceList[];
+  hideListFilter?: boolean;
   cycles?: readonly CycleWithProgress[];
   cyclesEnabled?: boolean;
   cyclesLoaded?: boolean;
@@ -75,8 +75,8 @@ export function SpaceFilterBar(props: {
 }) {
   const {
     filtering,
-    projects = filtering.projects ?? [],
-    hideProjectFilter = false,
+    lists = filtering.lists ?? [],
+    hideListFilter = false,
     cycles = [],
     cyclesEnabled = false,
     cyclesLoaded = false,
@@ -87,8 +87,8 @@ export function SpaceFilterBar(props: {
     props.labels,
     cycles,
     cyclesLoaded,
-    projects,
-  ).filter((entry) => !hideProjectFilter || !entry.key.startsWith("project"));
+    lists,
+  ).filter((entry) => !hideListFilter || !entry.key.startsWith("list"));
   const runningCycle = cyclesEnabled
     ? cycles.find(({ cycle }) => cycle.status === "active")
     : undefined;
@@ -109,7 +109,7 @@ export function SpaceFilterBar(props: {
           filtering={filtering}
           statuses={props.statuses}
           labels={props.labels}
-          projects={hideProjectFilter ? [] : projects}
+          lists={hideListFilter ? [] : lists}
           cycles={cycles}
           cyclesEnabled={cyclesEnabled}
           showAgent={props.showAgent}
@@ -132,12 +132,12 @@ export function SpaceFilterBar(props: {
             </span>
           </Pill>
         )}
-        {!hideProjectFilter && (
+        {!hideListFilter && (
           <SavedViews
             filtering={filtering}
             statuses={props.statuses}
             labels={props.labels}
-            projects={projects}
+            lists={lists}
             cycles={cycles}
             cyclesLoaded={cyclesLoaded}
           />
@@ -203,7 +203,7 @@ function FilterMenu(props: {
   filtering: SpaceFiltersController;
   statuses: readonly Status[];
   labels: readonly Label[];
-  projects: readonly BootstrapSpaceProject[];
+  lists: readonly BootstrapSpaceList[];
   cycles: readonly CycleWithProgress[];
   cyclesEnabled: boolean;
   showAgent: boolean;
@@ -222,19 +222,19 @@ function FilterMenu(props: {
     { value: NO_LABEL_VALUE, label: "No label" },
   ];
   const chosenLabels = [...filters.labelIds, ...(filters.noLabel ? [NO_LABEL_VALUE] : [])];
-  const visibleProjects = props.projects.filter(
-    (project) => project.archivedAt === null || filters.projectIds.includes(project.id),
+  const visibleLists = props.lists.filter(
+    (list) => list.archivedAt === null || filters.listIds.includes(list.id),
   );
-  const projectOptions =
-    visibleProjects.length > 1 || filters.projectIds.length > 0
+  const listOptions =
+    visibleLists.length > 1 || filters.listIds.length > 0
       ? [
-          ...visibleProjects.map((project) => ({
-            value: project.id,
-            label: project.archivedAt ? `${project.name} (archived)` : project.name,
-            color: project.color,
+          ...visibleLists.map((list) => ({
+            value: list.id,
+            label: list.archivedAt ? `${list.name} (archived)` : list.name,
+            color: list.color,
           })),
-          ...(filters.projectIds.includes(NO_PROJECT_FILTER)
-            ? [{ value: NO_PROJECT_FILTER, label: "No list" }]
+          ...(filters.listIds.includes(NO_LIST_FILTER)
+            ? [{ value: NO_LIST_FILTER, label: "No list" }]
             : []),
         ]
       : [];
@@ -326,9 +326,9 @@ function FilterMenu(props: {
             />
             <Choices
               name="List"
-              options={projectOptions}
-              chosen={filters.projectIds}
-              onChange={(projectIds) => setFilters({ projectIds })}
+              options={listOptions}
+              chosen={filters.listIds}
+              onChange={(listIds) => setFilters({ listIds })}
             />
             <Choices
               name="Cycle"
@@ -499,7 +499,7 @@ function SavedViews(props: {
   filtering: SpaceFiltersController;
   statuses: readonly Status[];
   labels: readonly Label[];
-  projects: readonly BootstrapSpaceProject[];
+  lists: readonly BootstrapSpaceList[];
   cycles: readonly CycleWithProgress[];
   cyclesLoaded: boolean;
 }) {
@@ -541,7 +541,7 @@ function SavedViews(props: {
                   props.labels,
                   props.cycles,
                   props.cyclesLoaded,
-                  props.projects,
+                  props.lists,
                 )}
                 canMoveLeft={index > 0}
                 canMoveRight={index < savedViews.length - 1}

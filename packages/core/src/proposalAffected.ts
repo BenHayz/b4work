@@ -578,7 +578,6 @@ export function findSpaceMoveDrops(
   options: {
     explicitLabelIds?: boolean;
     explicitCycleId?: boolean;
-    explicitProjectId?: boolean;
     agentSpaceScope?: AgentSpaceScope;
   } = {},
 ): { hasDrops: boolean; notes: string[] } {
@@ -614,7 +613,6 @@ export function findSpaceMoveDrops(
 
   const droppedLabelsBySpace = new Map<string, Set<string>>();
   const droppedCyclesBySpace = new Map<string, Set<string>>();
-  const droppedProjectsBySpace = new Map<string, Set<string>>();
   const spaceOrder: string[] = [];
   const noteSpace = (spaceId: string) => {
     if (!isSpaceInAgentScope(spaceId, agentSpaceScope)) return;
@@ -659,27 +657,6 @@ export function findSpaceMoveDrops(
         set.add(cycle.name);
       }
     }
-    if (
-      !(isDirect && options.explicitProjectId) &&
-      item.projectId !== null &&
-      item.projectId !== undefined
-    ) {
-      const project = ctx.getProject(item.projectId);
-      if (
-        project &&
-        project.kind === "project" &&
-        project.spaceId !== nextSpaceId &&
-        isSpaceInAgentScope(project.spaceId, agentSpaceScope)
-      ) {
-        noteSpace(project.spaceId);
-        let set = droppedProjectsBySpace.get(project.spaceId);
-        if (!set) {
-          set = new Set();
-          droppedProjectsBySpace.set(project.spaceId, set);
-        }
-        set.add(project.name);
-      }
-    }
   }
 
   const notes: string[] = [];
@@ -688,17 +665,11 @@ export function findSpaceMoveDrops(
     const spaceName = ctx.getSpace(spaceId)?.name ?? "its old Space";
     const labels = [...(droppedLabelsBySpace.get(spaceId) ?? [])];
     const cycles = [...(droppedCyclesBySpace.get(spaceId) ?? [])];
-    const projects = [...(droppedProjectsBySpace.get(spaceId) ?? [])];
     const quote = (name: string) => `“${name}”`;
     const parts: string[] = [];
     if (labels.length > 0) {
       parts.push(
         `the ${labels.length === 1 ? "label" : "labels"} ${joinPhrases(labels.map(quote))}`,
-      );
-    }
-    if (projects.length > 0) {
-      parts.push(
-        `the ${projects.length === 1 ? "project" : "projects"} ${joinPhrases(projects.map(quote))}`,
       );
     }
     if (cycles.length > 0) {
@@ -707,7 +678,7 @@ export function findSpaceMoveDrops(
       );
     }
     if (parts.length > 0) {
-      const total = labels.length + projects.length + cycles.length;
+      const total = labels.length + cycles.length;
       const verb = total === 1 ? "stays" : "stay";
       notes.push(`${capitalize(joinPhrases(parts))} ${verb} in ${spaceName}`);
     }
@@ -1100,7 +1071,6 @@ export function describeProposalNotes(
       const drops = findSpaceMoveDrops(ctx, [existing], payload.spaceId, {
         explicitLabelIds: payload.labelIds !== undefined,
         explicitCycleId: payload.cycleId !== undefined,
-        explicitProjectId: payload.projectId !== undefined,
         agentSpaceScope,
       });
       notes.push(...drops.notes);
@@ -1150,7 +1120,6 @@ export function describeProposalNotes(
     ) {
       const drops = findSpaceMoveDrops(ctx, targets, patch.spaceId, {
         explicitCycleId: patch.cycleId !== undefined,
-        explicitProjectId: patch.projectId !== undefined,
         agentSpaceScope,
       });
       notes.push(...drops.notes);
@@ -1387,19 +1356,18 @@ export function describeAffectedItems(
         agentSpaceScope,
       );
     }
-    case "projects.delete": {
-      const proj = id ? ctx.getProject(id) : null;
+    case "lists.delete": {
+      const list = id ? ctx.getList(id) : null;
       if (agentSpaceScope) {
-        if (!proj || !isSpaceInAgentScope(proj.spaceId, agentSpaceScope)) return undefined;
+        if (!list || !isSpaceInAgentScope(list.spaceId, agentSpaceScope)) return undefined;
       }
-      const noun = proj?.kind === "list" ? "list" : "project";
       return describeReach(
         ctx,
-        liveItems("i.project_id = ?", [id], agentSpaceScope),
+        liveItems("i.list_id = ?", [id], agentSpaceScope),
         (total) =>
           total > 0
-            ? `Moves ${countOf(total, "item")} to the trash with this ${noun}`
-            : `No items are in this ${noun}`,
+            ? `Moves ${countOf(total, "item")} to the trash with this list`
+            : "No items are in this list",
         agentSpaceScope,
       );
     }

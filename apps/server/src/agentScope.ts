@@ -170,10 +170,10 @@ export function canAgentSeeSmartView(
       return false;
     }
   }
-  for (const projectId of view.filter.projectIds ?? []) {
-    if (projectId === "none" || projectId === "null") continue;
-    const project = core.getProject(projectId);
-    if (project && !access.canAccessSpace(project.spaceId)) {
+  for (const listId of view.filter.listIds ?? []) {
+    if (listId === "none" || listId === "null") continue;
+    const list = core.getList(listId);
+    if (list && !access.canAccessSpace(list.spaceId)) {
       return false;
     }
   }
@@ -374,9 +374,6 @@ export function filterTodaySummaryForAgent(
     waitingOnAgentItems.map((item) => item.id),
     { agentKey, includeT3Delivered: true },
   );
-  const upcomingProjects = base.upcomingProjects?.filter((project) =>
-    access.canAccessSpace(project.spaceId),
-  );
   return {
     ...base,
     needsMeItems,
@@ -385,8 +382,6 @@ export function filterTodaySummaryForAgent(
     scheduledItems,
     waitingOnAgentItems,
     unreadAnswerItemIds: unreadAnswerItemIds.length > 0 ? unreadAnswerItemIds : undefined,
-    upcomingProjects:
-      upcomingProjects && upcomingProjects.length > 0 ? upcomingProjects : undefined,
     activeBlockerCounts: pickKeys(base.activeBlockerCounts, visibleIds),
     activeBlockingCounts: pickKeys(base.activeBlockingCounts, visibleIds),
     subtaskCounts: pickKeys(base.subtaskCounts, visibleIds),
@@ -447,9 +442,6 @@ export function filterWeeklyReviewForAgent(
     .filter(({ item }) => access.canAccessSpace(item.spaceId))
     .map((entry) => ({ ...entry, item: sanitizeItemForAgent(core, entry.item, access) }));
   const stuck = { items: stuckItems, total: stuckItems.length };
-  const quietProjects = review.quietProjects.filter((project) =>
-    access.canAccessSpace(project.spaceId),
-  );
   const rawLater = core.listOldLaterItems(effectiveDateKey, { agentSpaceScope: access.scope });
   const later = {
     ...rawLater,
@@ -486,7 +478,6 @@ export function filterWeeklyReviewForAgent(
     ...(review.needsMeTotal !== undefined ? { needsMeTotal } : {}),
     intake,
     stuck,
-    quietProjects,
     later,
     untouchedBacklogCount,
     dueSoon,

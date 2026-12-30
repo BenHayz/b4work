@@ -1,12 +1,9 @@
-import { isProjectSpace, readSpaceTargetDate } from "@b4work/contracts/projects";
 import { useId, useState } from "react";
 import { formatHumanDateKey, getLocalDateKey } from "../lib/date.ts";
 import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ColorChoice } from "../ui/ColorChoice.tsx";
-import { DateField } from "../ui/DateField.tsx";
-import { FIELD } from "../ui/fieldStyles.ts";
 import { SavedInput } from "../ui/SavedInput.tsx";
 import { DeleteSpaceDialog } from "./DeleteSpaceDialog.tsx";
 import { ProjectFolder } from "./ProjectFolder.tsx";
@@ -17,8 +14,6 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
   const id = useId();
   const { save, isPending: isSaving } = useSaveSpace(space);
   const [isDeleting, setIsDeleting] = useState(false);
-  const targetDate = readSpaceTargetDate(space.settings);
-  const showTargetDate = isProjectSpace(space) || targetDate !== null;
   const archivedDay = space.archivedAt
     ? formatHumanDateKey(getLocalDateKey(new Date(space.archivedAt)))
     : null;
@@ -63,46 +58,6 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
               }
             />
           </div>
-          {showTargetDate && (
-            <div className="space-y-1">
-              <label htmlFor={`${id}-target-date`} className="block">
-                Done by
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="w-48 max-w-full">
-                  <DateField
-                    id={`${id}-target-date`}
-                    value={targetDate ?? ""}
-                    onCommit={(nextDate) => {
-                      const label = nextDate
-                        ? `Set target date of “${space.name}” to ${formatHumanDateKey(nextDate)}`
-                        : `Cleared target date of “${space.name}”`;
-                      save({ settings: { targetDate: nextDate } }, label).catch(() => {});
-                    }}
-                    className={FIELD}
-                  />
-                </div>
-                {targetDate && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      save(
-                        { settings: { targetDate: null } },
-                        `Cleared target date of “${space.name}”`,
-                      ).catch(() => {});
-                    }}
-                    className={QUIET_BUTTON}
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              <p className="text-ink-muted">
-                Optional. Shows on this project's Overview, in the calendar, and on Today in the
-                last week before it.
-              </p>
-            </div>
-          )}
           <ColorChoice
             value={space.color}
             onChange={(color) => {
