@@ -114,6 +114,10 @@ import type {
   Proposal,
   ProposalDiffSummary,
   ProposalStatus,
+  PrQueueOpenT3Input,
+  PrQueueSettings,
+  PrQueueSnapshot,
+  PrQueueSnoozeInput,
   PurgeTrashInput,
   PurgeTrashResult,
   RedactEventResult,
@@ -172,6 +176,7 @@ import type {
   UpdateLabelInput,
   UpdatePageInput,
   UpdateProjectInput,
+  UpdatePrQueueSettingsInput,
   UpdateReminderSettingsInput,
   UpdateRoutineInput,
   UpdateSettingsPatch,
@@ -2027,6 +2032,34 @@ export const api = {
   listT3Models: () => apiFetch<{ models: T3Model[] }>("/api/t3/models"),
 
   syncT3: () => apiFetch<{ result: T3SyncResult }>("/api/t3/sync", { method: "POST", body: "{}" }),
+
+  getPrQueue: (params?: { refresh?: boolean; dateKey?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.refresh) qs.set("refresh", "1");
+    if (params?.dateKey) qs.set("date", params.dateKey);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ settings: PrQueueSettings; queue: PrQueueSnapshot | null }>(
+      `/api/pr-queue${suffix}`,
+    );
+  },
+
+  updatePrQueueSettings: (input: UpdatePrQueueSettingsInput) =>
+    apiFetch<{ settings: PrQueueSettings }>("/api/pr-queue/settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+
+  snoozePrInQueue: (input: PrQueueSnoozeInput) =>
+    apiFetch<{ snooze: { canonicalUrl: string; until: string | null } }>("/api/pr-queue/snooze", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  openPrQueueT3: (input: PrQueueOpenT3Input) =>
+    apiFetch<{ opened: boolean }>("/api/pr-queue/open-t3", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
 
   // Calm Metrics & Two-Way Markdown Vault Mirror
   getMetrics: (

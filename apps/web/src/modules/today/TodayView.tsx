@@ -35,6 +35,7 @@ import { FocusLog } from "./FocusLog.tsx";
 import { FocusMenu } from "./FocusMenu.tsx";
 import { ItemsToPlan, LeftoversMenu } from "./ItemsToPlan.tsx";
 import { ProjectsComingUp } from "./ProjectsComingUp.tsx";
+import { PrReviewSummaryCard } from "./PrReviewSummaryCard.tsx";
 import { TodayHeader } from "./TodayHeader.tsx";
 
 /** One day: what needs a decision first, then the plan, then habits and the daily log. */
@@ -307,6 +308,10 @@ export default function TodayView(props: ModuleRouteProps) {
                   refetch: today.refetch,
                 }}
                 onOpenItem={onOpenItem}
+              />
+              <PrReviewSummaryCard
+                enabled={Boolean(bootstrap.prReviewQueueEnabled)}
+                todayKey={todayKey}
               />
               <CyclesToFinish bootstrap={bootstrap} />
               <ProjectsComingUp

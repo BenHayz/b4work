@@ -40,6 +40,8 @@ import {
   PromoteLabelInputSchema,
   type ProposalDiffSummary,
   ProposalStatusSchema,
+  PrQueueOpenT3InputSchema,
+  PrQueueSnoozeInputSchema,
   PurgeTrashInputSchema,
   type ReplyToItemResult,
   RestoreBackupInputSchema,
@@ -54,6 +56,7 @@ import {
   UpdateBrowserAccessSettingsInputSchema,
   UpdateDailyCapacityInputSchema,
   UpdatePageInputSchema,
+  UpdatePrQueueSettingsInputSchema,
   UpdateReminderSettingsInputSchema,
   UpdateRoutineInputSchema,
   UpdateSmartViewInputSchema,
@@ -139,6 +142,7 @@ import {
 import type { EmailWatcher } from "./emailWatcher.ts";
 import { isId } from "./mcp/ids.ts";
 import { isNamed } from "./mcp/names.ts";
+import { createPrReviewQueueService, type PrQueueT3OverlayProvider } from "./prReviewQueue.ts";
 import {
   assertDistinctTokens,
   buildAppContentSecurityPolicy,
@@ -213,6 +217,10 @@ export interface CreateAppOptions {
   agentConnector?: AgentConnector;
   /** Optional injectable GitHub CLI query runner for testing connectors offline */
   githubRunner?: GithubQueryRunner;
+  /** Optional injectable GitHub GraphQL runner for testing the live PR review queue offline */
+  prQueueRunner?: GithubQueryRunner;
+  /** Optional injectable T3 overlay provider for testing the live PR review queue offline */
+  prQueueT3Overlay?: PrQueueT3OverlayProvider;
   /** Optional injectable local Git runner for testing Space repo status offline */
   gitRunner?: GitCommandRunner;
   /** Optional injectable native folder picker for testing off-site backup selection */
@@ -3864,6 +3872,48 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/t3/sync", async (c) => {
     const result = await getT3Work().syncNow(resolveMutationOptions(c.req.raw));
     return c.json({ result });
+  });
+
+  // -------------------------------------------------------------------------
+  // Live Read-Only PR Review Queue (off by default, human-only, zero DB copies)
+  // -------------------------------------------------------------------------
+
+  const prQueueService = createPrReviewQueueService(core, {
+    runner: options.prQueueRunner ?? options.githubRunner,
+    gitRunner: options.gitRunner,
+    t3Work: options.t3Work,
+    t3OverlayProvider: options.prQueueT3Overlay,
+    nowMs: options.nowMs,
+  });
+
+  app.get("/api/pr-queue", async (c) => {
+    const refresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
+    const rawDate = c.req.query("date");
+    const dateKey = rawDate ? DateKeySchema.parse(rawDate) : undefined;
+    const payload = await prQueueService.getQueue({
+      refresh,
+      dateKey,
+      signal: options.shutdownSignal,
+    });
+    return c.json(payload);
+  });
+
+  app.put("/api/pr-queue/settings", async (c) => {
+    const input = UpdatePrQueueSettingsInputSchema.parse(await readJsonBody(c.req.raw));
+    const settings = prQueueService.updateSettings(input, resolveMutationOptions(c.req.raw));
+    return c.json({ settings });
+  });
+
+  app.post("/api/pr-queue/snooze", async (c) => {
+    const input = PrQueueSnoozeInputSchema.parse(await readJsonBody(c.req.raw));
+    const snooze = prQueueService.setSnooze(input, resolveMutationOptions(c.req.raw));
+    return c.json({ snooze });
+  });
+
+  app.post("/api/pr-queue/open-t3", async (c) => {
+    const input = PrQueueOpenT3InputSchema.parse(await readJsonBody(c.req.raw));
+    await getT3Work().openThread(input.threadId, input.environmentId);
+    return c.json({ opened: true });
   });
 
   // -------------------------------------------------------------------------

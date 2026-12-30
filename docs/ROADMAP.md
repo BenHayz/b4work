@@ -34,7 +34,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 - **Visual day timeline and time-blocking:** dragging tasks into open time slots between calendar events on Today and Calendar
 - **Scheduled and on-demand Agent Routines:** opt-in local agent routines (such as weekly-review prep or morning Intake triage) run via T3 Code or a local CLI, whose output lands only in **Needs me** or Approvals
 - **Simple per-Space automations (no AI):** deterministic, undoable rules such as auto-archiving old finished items, setting *Waiting on* on a status change or applying defaults on capture
-- **Local connector interface and more Git forges:** an opt-in local script/JSON intake contract (for ActivityWatch, finance, Linear, Jira and custom tools without bloating core) plus native GitLab, Forgejo and Gitea sync alongside GitHub
+- **Local connector interface and more Git forges:** an opt-in local script/JSON intake contract (for ActivityWatch, finance, Linear, Jira and custom tools without bloating core) plus native GitLab, Forgejo and Gitea support alongside GitHub's live PR review queue and sync
 - **Windows and Linux desktop apps:** packaged desktop apps with tray icon, global capture shortcut and background notifications matching the Mac app
 - **Encrypted solo multi-device sync:** syncing your own computers cleanly before tackling multi-user sync
 - **Phone app:** comes after the desktop apps, and connects to the B4Work on your own computer. Until then, nothing new is built for phones

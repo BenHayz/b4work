@@ -30,6 +30,7 @@ import { applyPreset } from "./modules.ts";
 import { countPages } from "./pages.ts";
 import { listHydratedPins } from "./pins.ts";
 import { countWaitingProposals } from "./proposals.ts";
+import { getPrQueueSettings } from "./prReviewQueue.ts";
 import { getReminderSettings } from "./reminders.ts";
 import { GITHUB_SYNC_FAILING_SINCE_KEY } from "./routines.ts";
 import { addSample, getSample } from "./sample.ts";
@@ -290,6 +291,7 @@ export function getBootstrap(
     githubSyncProblem,
     requireBrowserToken: readAppState<boolean>(ctx, REQUIRE_BROWSER_TOKEN_KEY) === true,
     reminderSettings: getReminderSettings(ctx),
+    prReviewQueueEnabled: getPrQueueSettings(ctx).enabled,
     dailyCapacityMinutes: readDailyCapacityMinutes(ctx),
     counts: {
       intake: intakeCount,

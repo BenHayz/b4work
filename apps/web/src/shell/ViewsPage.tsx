@@ -50,11 +50,13 @@ import { PinButton } from "../ui/PinButton.tsx";
 import { SearchField } from "../ui/SearchField.tsx";
 import { SelectToggle } from "../ui/SelectToggle.tsx";
 import { ProjectsOverviewPanel } from "./ProjectsOverviewPanel.tsx";
+import { PrReviewQueuePanel } from "./PrReviewQueuePanel.tsx";
 import { SmartViewEditor } from "./SmartViewEditor.tsx";
 import { UniversalBulkBar } from "./UniversalBulkBar.tsx";
 
 const FIRST_VIEW_ID = "builtin:high_priority";
 const PROJECTS_VIEW_ID = "projects";
+const PR_REVIEW_VIEW_ID = "pr_review";
 
 const GROUPINGS = {
   none: "None",
@@ -165,6 +167,7 @@ export function ViewsPage(props: {
   const isKnownView = useCallback(
     (id: string | undefined): id is string =>
       id === PROJECTS_VIEW_ID ||
+      id === PR_REVIEW_VIEW_ID ||
       builtinViews.some((view) => view.id === id) ||
       savedViews.some((view) => view.id === id),
     [builtinViews, savedViews],
@@ -193,9 +196,15 @@ export function ViewsPage(props: {
   }
 
   const isProjectsView = viewId === PROJECTS_VIEW_ID;
+  const isPrReviewView = viewId === PR_REVIEW_VIEW_ID;
+  const isCustomPanelView = isProjectsView || isPrReviewView;
   const savedView = savedViews.find((view) => view.id === viewId);
   const builtinView = builtinViews.find((view) => view.id === viewId);
-  const title = isProjectsView ? "Projects" : (savedView?.name ?? builtinView?.name ?? "");
+  const title = isProjectsView
+    ? "Projects"
+    : isPrReviewView
+      ? "PR review queue"
+      : (savedView?.name ?? builtinView?.name ?? "");
   const filter = useMemo(
     () =>
       savedView
@@ -206,7 +215,7 @@ export function ViewsPage(props: {
   const isArchive = Boolean(builtinView?.archivedOnly);
   const isWaitingOtherView =
     !isArchive &&
-    !isProjectsView &&
+    !isCustomPanelView &&
     filter.waitingOn.length === 1 &&
     filter.waitingOn[0] === "other";
   const isSpaceDeleted = Boolean(savedView?.missingSpace);
@@ -327,7 +336,7 @@ export function ViewsPage(props: {
   const found = useItemPages({
     queryKey: queryKeys.smartViewItems(viewId, todayKey),
     params: resolveSmartViewFilterToListQuery(filter, todayKey, isArchive),
-    enabled: !isSpaceDeleted && !isProjectsView,
+    enabled: !isSpaceDeleted && !isCustomPanelView,
   });
   const spaceById = useMemo(
     () => new Map(bootstrap.spaces.map((entry) => [entry.space.id, entry])),
@@ -399,7 +408,7 @@ export function ViewsPage(props: {
   const { onToggleDone, onSetPriority, ...planningKeys } = itemActionKeys(actions);
   const { focusedId } = useListKeyboardNav({
     items: visibleItems,
-    enabled: !editor && !isProjectsView,
+    enabled: !editor && !isCustomPanelView,
     onOpen: (item) => props.onOpenItem(item.id),
     onToggleSelect: (item, shiftKey) => selection.toggleItem(item.id, shiftKey),
     onToggleDone,
@@ -441,6 +450,11 @@ export function ViewsPage(props: {
         <Pill pressed={isProjectsView} onClick={() => showView(PROJECTS_VIEW_ID)}>
           Projects
         </Pill>
+        {(bootstrap.prReviewQueueEnabled || isPrReviewView) && (
+          <Pill pressed={isPrReviewView} onClick={() => showView(PR_REVIEW_VIEW_ID)}>
+            PR review queue
+          </Pill>
+        )}
         {[...builtinViews, ...savedViews].map((view) => (
           <Pill key={view.id} pressed={view.id === viewId} onClick={() => showView(view.id)}>
             <span className="b4-bidi truncate">{view.name}</span>
@@ -473,6 +487,8 @@ export function ViewsPage(props: {
           todayKey={todayKey}
           onOpenItem={props.onOpenItem}
         />
+      ) : isPrReviewView ? (
+        <PrReviewQueuePanel bootstrap={bootstrap} todayKey={todayKey} />
       ) : (
         <section className="rounded-lg border border-border-subtle bg-surface-elevated">
           <header className="space-y-3 border-b border-border-subtle p-3">
@@ -721,7 +737,7 @@ export function ViewsPage(props: {
         </section>
       )}
 
-      {!isProjectsView && (
+      {!isCustomPanelView && (
         <UniversalBulkBar
           selectedItems={selection.selectedItems}
           selectableCount={selection.selectableCount}

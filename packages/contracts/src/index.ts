@@ -3579,6 +3579,8 @@ export const BootstrapPayloadSchema = z.object({
   requireBrowserToken: z.boolean().optional(),
   /** Human-only: opt-in morning reminder and calendar feed deadline alarm settings. Omitted for agents. */
   reminderSettings: ReminderSettingsSchema.optional(),
+  /** Human-only: whether the live read-only PR review queue is switched on. Omitted for agents. */
+  prReviewQueueEnabled: z.boolean().optional(),
   /** Optional planned daily capacity in minutes (e.g. 360 for 6h), or null when unset. */
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
@@ -4677,6 +4679,7 @@ export const RunSmartViewQuerySchema = z.object({
 });
 export type RunSmartViewQuery = z.infer<typeof RunSmartViewQuerySchema>;
 
+export * from "./prReviewQueue.ts";
 export type {
   AboutPayload,
   ChangelogEntry,

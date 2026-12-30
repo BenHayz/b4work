@@ -241,6 +241,7 @@ export function filterBootstrapForAgent(
   const {
     requireBrowserToken: _requireBrowserToken,
     reminderSettings: _reminderSettings,
+    prReviewQueueEnabled: _prReviewQueueEnabled,
     ...publicPayload
   } = payload;
   const answeredByUser = core.listAnsweredByUser({

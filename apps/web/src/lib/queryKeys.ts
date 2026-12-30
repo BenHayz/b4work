@@ -107,6 +107,8 @@ export const queryKeys = {
   t3: () => ["t3"] as const,
   t3Models: () => ["t3", "models"] as const,
   t3Projects: (itemId: string) => ["t3", "projects", itemId] as const,
+  prQueuePrefix: ["pr_queue"] as const,
+  prQueue: (dateKey: string) => ["pr_queue", dateKey] as const,
   metricsPrefix: ["metrics"] as const,
   metrics: (days: number, dateKey: string) => ["metrics", days, dateKey] as const,
   metricsRange: (from: string, to: string, dateKey: string, spaceId?: string | null) =>

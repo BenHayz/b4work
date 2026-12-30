@@ -1,6 +1,7 @@
 import { basename, resolve, sep } from "node:path";
 import type {
   Item,
+  PrQueueT3Overlay,
   T3Delivery,
   T3Model,
   T3Project,
@@ -11,6 +12,7 @@ import type {
   WorkOnItemInput,
   WorkOnItemResult,
 } from "@b4work/contracts";
+import { normalizePrQueueUrl } from "@b4work/contracts";
 import {
   type B4WorkCore,
   B4WorkError,
@@ -73,6 +75,16 @@ export interface T3Work {
   ): Promise<T3Delivery | null>;
   /** Shows the item's chat to the user. */
   open(itemId: string): Promise<void>;
+  /** Shows a specific T3 Code chat to the user by thread ID (used by the live PR review queue). */
+  openThread(threadId: string, environmentId?: string | null): Promise<void>;
+  /**
+   * Returns a best-effort live map of canonical PR URL -> active T3 Code thread overlay.
+   * Never mutates items and degrades cleanly to `{ connected: false, byPrUrl: new Map() }`
+   * when T3 Code is off or closed.
+   */
+  getPrThreadOverlay(options?: {
+    refresh?: boolean;
+  }): Promise<{ connected: boolean; byPrUrl: Map<string, PrQueueT3Overlay> }>;
   /** Syncs open pull requests, waiting chats, and merged/settled completions with T3 Code now. */
   syncNow(options?: MutationOptions): Promise<T3SyncResult>;
   /** Wakes polling immediately (e.g. when a browser/app page opens `/api/stream`). */
@@ -98,6 +110,9 @@ const MAX_LOOK_PAUSE_MS = 10 * 60_000;
 const MAX_MODELS = 6;
 /** Each question to T3 Code starts a program. */
 const MAX_QUESTIONS_AT_ONCE = 4;
+const PR_OVERLAY_CACHE_MS = 30_000;
+const WORKING_CHAT_STATUSES = new Set(["preparing", "queued", "starting", "running"]);
+const THREAD_ID_RE = /^[A-Za-z0-9][\w:.-]*$/;
 
 export function createT3Work(
   core: B4WorkCore,
@@ -126,6 +141,11 @@ export function createT3Work(
   let lastSnapshotDigest: string | null = null;
   let lastNewsAt: number | null = null;
   let nextSyncAt = 0;
+  let prOverlayCache: {
+    at: number;
+    connected: boolean;
+    byPrUrl: Map<string, PrQueueT3Overlay>;
+  } | null = null;
 
   const nowMs = () => Date.parse(core.nowIso());
   /** The user or an agent may have done something with it while T3 Code took its time to answer. */
@@ -360,13 +380,88 @@ export function createT3Work(
     const item = core.getItem(itemId);
     const chatId = item && getItemChats(core, [item]).get(item.id);
     if (!chatId) throw new B4WorkError("NOT_FOUND", "This item has no chat in T3 Code.");
-    let { environmentId } = getT3Memory(core);
-    if (!environmentId) {
-      ({ environmentId } = await t3.look(chatId));
-      rememberEnvironment(environmentId);
+    await openThread(chatId);
+  }
+
+  async function openThread(threadId: string, environmentId?: string | null): Promise<void> {
+    if (!THREAD_ID_RE.test(threadId)) {
+      throw new B4WorkError("VALIDATION", "This does not look like a T3 Code chat.");
     }
-    if (!environmentId) throw new T3Error("away", "Open T3 Code to see this chat.");
-    await t3.open(chatId, environmentId);
+    let resolvedEnv = environmentId?.trim() || getT3Memory(core).environmentId;
+    if (!resolvedEnv) {
+      ({ environmentId: resolvedEnv } = await t3.look(threadId));
+      rememberEnvironment(resolvedEnv);
+    }
+    if (!resolvedEnv) throw new T3Error("away", "Open T3 Code to see this chat.");
+    await t3.open(threadId, resolvedEnv);
+  }
+
+  async function getPrThreadOverlay(opts?: {
+    refresh?: boolean;
+  }): Promise<{ connected: boolean; byPrUrl: Map<string, PrQueueT3Overlay> }> {
+    if (stopped || !getT3Settings(core).enabled) {
+      return { connected: false, byPrUrl: new Map() };
+    }
+    const now = nowMs();
+    if (!opts?.refresh && prOverlayCache && now - prOverlayCache.at < PR_OVERLAY_CACHE_MS) {
+      return {
+        connected: prOverlayCache.connected,
+        byPrUrl: new Map(prOverlayCache.byPrUrl),
+      };
+    }
+    try {
+      const projects = getInUse(await t3.listProjects());
+      if (stopped) return { connected: false, byPrUrl: new Map() };
+      const chats = (await inTurn(projects, ({ id }) => t3.listChats(id))).flat();
+      if (stopped) return { connected: false, byPrUrl: new Map() };
+      rememberEnvironment(chats.find(({ environmentId }) => environmentId)?.environmentId);
+
+      const byPrUrl = new Map<
+        string,
+        { overlay: PrQueueT3Overlay; rank: number; sortKey: string }
+      >();
+      for (const chat of chats) {
+        if (chat.isSubagent || chat.settled || chat.snoozed) continue;
+        const waitingForInput = chat.waitingForInput || chat.status === "waiting";
+        const isWorking = WORKING_CHAT_STATUSES.has(chat.status) || chat.willGoOn;
+        const rank = waitingForInput ? 3 : isWorking ? 2 : 1;
+        const sortKey = chat.updatedAt ?? chat.createdAt;
+        for (const pr of chat.pullRequests) {
+          if (pr.state && pr.state !== "open") continue;
+          const canonical = normalizePrQueueUrl(pr.url);
+          if (!canonical) continue;
+          const existing = byPrUrl.get(canonical);
+          if (
+            !existing ||
+            rank > existing.rank ||
+            (rank === existing.rank && sortKey > existing.sortKey)
+          ) {
+            byPrUrl.set(canonical, {
+              rank,
+              sortKey,
+              overlay: {
+                threadId: chat.id,
+                environmentId: chat.environmentId,
+                title: chat.title.trim() || "T3 Code chat",
+                link: chat.link,
+                status: chat.status,
+                isWorking,
+                waitingForInput,
+              },
+            });
+          }
+        }
+      }
+      const flat = new Map<string, PrQueueT3Overlay>();
+      for (const [url, entry] of byPrUrl) flat.set(url, entry.overlay);
+      prOverlayCache = { at: nowMs(), connected: true, byPrUrl: flat };
+      return { connected: true, byPrUrl: new Map(flat) };
+    } catch (err) {
+      if (err instanceof T3Error && (err.reason === "away" || err.reason === "unclear")) {
+        return { connected: false, byPrUrl: new Map() };
+      }
+      return { connected: false, byPrUrl: new Map() };
+    }
   }
 
   /** Nobody else would tell the user that an agent has stopped without a word in B4Work. */
@@ -626,6 +721,8 @@ export function createT3Work(
     workOn,
     deliver,
     open,
+    openThread,
+    getPrThreadOverlay,
     syncNow,
     wake,
     start,

@@ -1,7 +1,9 @@
 import type {
   BootstrapPayload,
+  PrQueueScope,
   SpaceWithMeta,
   UpdateBrowserAccessSettingsInput,
+  UpdatePrQueueSettingsInput,
 } from "@b4work/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -20,7 +22,7 @@ import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { EmailCard } from "./EmailCard.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
-import { SpaceSelect } from "./selects.tsx";
+import { LabeledSelect, SpaceSelect } from "./selects.tsx";
 import { T3Card } from "./T3Card.tsx";
 import { useRoutine } from "./useRoutine.ts";
 
@@ -54,7 +56,10 @@ export function ConnectionsSettings(props: { bootstrap: BootstrapPayload }) {
       >
         {!enabled.has("calendar") && <TurnOn module="Calendar" />}
       </SettingsCard>
-      <GithubCard spaces={props.bootstrap.spaces} />
+      <GithubCard
+        spaces={props.bootstrap.spaces}
+        prReviewQueueEnabled={Boolean(props.bootstrap.prReviewQueueEnabled)}
+      />
       <EmailCard spaces={props.bootstrap.spaces} />
       <BrowserBookmarkCard />
       <BrowserAccessCard />
@@ -217,22 +222,44 @@ function TurnOn(props: { module: string }) {
   );
 }
 
-function GithubCard(props: { spaces: SpaceWithMeta[] }) {
+function GithubCard(props: { spaces: SpaceWithMeta[]; prReviewQueueEnabled: boolean }) {
+  const queryClient = useQueryClient();
   const { routine, update } = useRoutine("github_sync");
   const sync = useRunRoutine();
   const { data, refetch, isFetching } = useQuery({
     queryKey: queryKeys.connectorsStatus(),
     queryFn: () => api.getConnectorsStatus(),
   });
+  const prQueue = useQuery({
+    queryKey: queryKeys.prQueue("settings"),
+    queryFn: () => api.getPrQueue(),
+    enabled: props.prReviewQueueEnabled,
+  });
+  const savePrQueue = useMutation({
+    mutationFn: (input: UpdatePrQueueSettingsInput) => api.updatePrQueueSettings(input),
+    onSuccess: ({ settings }) => {
+      queryClient.setQueryData(queryKeys.prQueue("settings"), (prev: unknown) => {
+        const current =
+          prev && typeof prev === "object" ? (prev as { queue?: unknown }) : { queue: null };
+        return { settings, queue: settings.enabled ? (current.queue ?? null) : null };
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.prQueuePrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    },
+    meta: { showsOwnError: true },
+  });
   const github = data?.github;
   if (!routine || !github) return null;
 
+  const prQueueSettings = prQueue.data?.settings;
+  const prQueueEnabled = prQueueSettings?.enabled ?? props.prReviewQueueEnabled;
   const spaceId = typeof routine.config.spaceId === "string" ? routine.config.spaceId : "";
   const showSwitch = github.authenticated || github.available || routine.enabled;
+  const showPrQueueSwitch = github.authenticated || github.available || prQueueEnabled;
   return (
     <SettingsCard
       title="GitHub"
-      description="Brings in pull requests that wait for your review and issues assigned to you, every hour. Nothing is changed on GitHub."
+      description="Read-only connection through the GitHub command line tool. Nothing is changed on GitHub."
       action={
         showSwitch && (
           <Switch
@@ -246,28 +273,77 @@ function GithubCard(props: { spaces: SpaceWithMeta[] }) {
     >
       {github.authenticated ? (
         <>
-          <SpaceSelect
-            label="Add to"
-            spaces={props.spaces}
-            value={spaceId}
-            onChange={(next) =>
-              update.mutate({ id: routine.id, config: { spaceId: next || null } })
-            }
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <p className={routine.lastStatus === "error" ? "text-danger" : "text-ink-secondary"}>
-              {routine.lastRunAt
-                ? `${formatMoment(routine.lastRunAt)}: ${routine.lastSummary}`
-                : "Not synced yet."}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 basis-56 space-y-0.5 text-xs">
+                <p className="font-medium text-ink-primary">Live PR review queue</p>
+                <p className="text-ink-secondary">
+                  Shows a prioritized list of open pull requests in Views without copying them into
+                  your items. Stack blockers and urgent PRs come first; drafts and failing checks
+                  stay tucked away.
+                </p>
+              </div>
+              {showPrQueueSwitch && (
+                <Switch
+                  checked={prQueueEnabled}
+                  disabled={savePrQueue.isPending}
+                  label="Live PR review queue"
+                  onChange={(enabled) => savePrQueue.mutate({ enabled })}
+                />
+              )}
+            </div>
+            {savePrQueue.error && (
+              <p role="alert" className="text-xs text-danger">
+                {savePrQueue.error.message}
+              </p>
+            )}
+            {prQueueEnabled && (
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <LabeledSelect
+                  label="Include"
+                  value={prQueueSettings?.scope ?? "both"}
+                  onChange={(value) => savePrQueue.mutate({ scope: value as PrQueueScope })}
+                >
+                  <option value="both">Review requests & my PRs</option>
+                  <option value="review_requested">Review requests only</option>
+                  <option value="authored">My open PRs only</option>
+                </LabeledSelect>
+                <Link to="/views" search={{ view: "pr_review" }} className={SECONDARY_BUTTON}>
+                  Open PR review queue
+                </Link>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 border-t border-border-subtle pt-3">
+            <p className="text-xs font-medium text-ink-primary">Copy into items every hour</p>
+            <p className="text-xs text-ink-secondary">
+              Brings in pull requests waiting for your review and issues assigned to you as B4Work
+              items. Leave off if you prefer the live PR review queue above.
             </p>
-            <button
-              type="button"
-              disabled={sync.isPending}
-              onClick={() => sync.mutate(routine)}
-              className={SECONDARY_BUTTON}
-            >
-              {sync.isPending ? "Syncing…" : "Sync now"}
-            </button>
+            <SpaceSelect
+              label="Add to"
+              spaces={props.spaces}
+              value={spaceId}
+              onChange={(next) =>
+                update.mutate({ id: routine.id, config: { spaceId: next || null } })
+              }
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <p className={routine.lastStatus === "error" ? "text-danger" : "text-ink-secondary"}>
+                {routine.lastRunAt
+                  ? `${formatMoment(routine.lastRunAt)}: ${routine.lastSummary}`
+                  : "Not synced yet."}
+              </p>
+              <button
+                type="button"
+                disabled={sync.isPending}
+                onClick={() => sync.mutate(routine)}
+                className={SECONDARY_BUTTON}
+              >
+                {sync.isPending ? "Syncing…" : "Sync now"}
+              </button>
+            </div>
           </div>
         </>
       ) : (
@@ -303,6 +379,17 @@ function GithubCard(props: { spaces: SpaceWithMeta[] }) {
               {isFetching ? "Checking…" : "Check again"}
             </button>
           </div>
+          {prQueueEnabled && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-2">
+              <span className="text-ink-primary">Live PR review queue is switched on.</span>
+              <Switch
+                checked={prQueueEnabled}
+                disabled={savePrQueue.isPending}
+                label="Live PR review queue"
+                onChange={(enabled) => savePrQueue.mutate({ enabled })}
+              />
+            </div>
+          )}
           {routine.lastRunAt && (
             <p className={routine.lastStatus === "error" ? "text-danger" : "text-ink-muted"}>
               {`${formatMoment(routine.lastRunAt)}: ${routine.lastSummary}`}

@@ -246,6 +246,15 @@ export {
 export type { MarkdownToPlainTextOptions } from "./plainText.ts";
 export { markdownToPlainText, toMarkdown } from "./plainText.ts";
 export {
+  getPrQueueSettings,
+  getPrQueueSnoozes,
+  PR_REVIEW_QUEUE_SETTINGS_KEY,
+  PR_REVIEW_QUEUE_SNOOZES_KEY,
+  prunePrQueueSnoozes,
+  setPrQueueSnooze,
+  updatePrQueueSettings,
+} from "./prReviewQueue.ts";
+export {
   computeNextOccurrenceDate,
   diffDateKeys,
   effectiveMonthlyAnchorDay,
