@@ -2161,7 +2161,7 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     expect(scopedEntries[0]?.changes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ field: "spaceId", before: "Another Space", after: "Open" }),
-        expect.objectContaining({ field: "projectId", before: "Another project", after: null }),
+        expect.objectContaining({ field: "listId", before: "Another list", after: null }),
         expect.objectContaining({ field: "statusId", before: "Another status", after: null }),
         expect.objectContaining({
           field: "labelIds",

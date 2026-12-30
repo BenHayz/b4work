@@ -92,7 +92,7 @@ describe("What agents read in B4Work", () => {
         id: shortIdOf(menu),
         title: "Fix the menu",
         space: "Website",
-        project: "General",
+        list: "General",
         status: "In Progress",
         priority: "high",
         waitingOn: "user",
@@ -140,11 +140,10 @@ describe("What agents read in B4Work", () => {
         labels: ["bug"],
         templates: ["Release"],
         cycles: ["Launch"],
-        projects: [
+        lists: [
           {
             id: expect.stringMatching(/^[0-9a-f]{8}$/),
             name: "General",
-            kind: "list",
             openItems: 1,
           },
         ],

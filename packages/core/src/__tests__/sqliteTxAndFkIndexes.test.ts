@@ -221,7 +221,7 @@ describe("Foreign-key indexes migration (core:29)", () => {
 
       expect(core.conn.db.prepare("PRAGMA foreign_key_check;").all()).toEqual([]);
 
-      for (const table of ["items", "spaces", "statuses", "cycles", "projects"] as const) {
+      for (const table of ["items", "spaces", "statuses", "cycles", "lists"] as const) {
         const scans = explainDeleteScans(core.conn.db, table);
         expect(scans, `Unexpected SCAN in EXPLAIN QUERY PLAN DELETE FROM ${table}`).toEqual([]);
       }

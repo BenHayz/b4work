@@ -120,7 +120,7 @@ describe("How agents connect to B4Work", () => {
       expect(title, name).toBeTruthy();
       expect(description, name).toBeTruthy();
       expect(annotations, name).toMatchObject({
-        readOnlyHint: /_(get|list|search)/.test(name),
+        readOnlyHint: /^b4work_(get|list|search)(_|$)/.test(name),
         openWorldHint: false,
       });
       expect(inputSchema.additionalProperties, name).toBe(false);
