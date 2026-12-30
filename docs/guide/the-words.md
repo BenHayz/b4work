@@ -8,11 +8,9 @@ A **Space** is a container for one area of your work or life — such as *Work*,
 
 You can switch modules on or off per Space, and decide which Spaces AI agents are allowed to see.
 
-## List and Project
+## List
 
-A **List** organizes related items inside a Space — every item in a Space belongs to one of its lists (defaulting to the Space's first list, such as *General*). Lists stay lightweight and appear nested under their Space in the sidebar and on Space Overview.
-
-When a list represents a finite goal with a finish line, click **Turn into a project** to promote it into a **Project** right in place (without moving any items). Promoted projects gain a status, progress bar, and optional target date, and appear in **Views → Projects**, Calendar milestones, Today's upcoming targets, and Weekly review. You can convert a project back to a plain list at any time, and deleting any list or project moves it and its items to Trash with full Undo.
+A **List** organizes related items inside a Space — every item in a Space belongs to one of its lists (defaulting to the Space's first active list, such as *General*). Lists stay lightweight, appear nested under their Space in the sidebar and on Space Overview, and can be renamed, reordered, archived, or deleted (moving the list and its items to Trash with full Undo) while every Space keeps at least one active list.
 
 ## Item
 

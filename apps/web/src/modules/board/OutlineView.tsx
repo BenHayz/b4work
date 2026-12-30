@@ -124,9 +124,9 @@ export function OutlineView(props: {
   const offerUndo = useOfferUndo();
   const isFiltering = view.filtering?.isFiltering ?? false;
   const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(space);
-  const lockedSingleProjectId =
-    view.filtering?.filters.projectIds.length === 1
-      ? (view.filtering.filters.projectIds[0] ?? null)
+  const lockedSingleListId =
+    view.filtering?.filters.listIds.length === 1
+      ? (view.filtering.filters.listIds[0] ?? null)
       : null;
 
   const bootstrapCache = useQuery<BootstrapPayload>({
@@ -738,7 +738,7 @@ export function OutlineView(props: {
                           shared={list.shared}
                           statuses={statuses}
                           fullSubtaskStatuses={fullSubtaskStatuses}
-                          lockedSingleProjectId={lockedSingleProjectId}
+                          lockedSingleListId={lockedSingleListId}
                           subtaskCount={mergedSubtaskCounts[node.item.id]}
                           blockerCount={mergedBlockerCounts[node.item.id]}
                           blockingCount={mergedBlockingCounts[node.item.id]}
@@ -977,7 +977,7 @@ const OutlineRow = memo(function OutlineRow(props: {
   shared: SpaceListShared;
   statuses: readonly Status[];
   fullSubtaskStatuses: boolean;
-  lockedSingleProjectId: string | null;
+  lockedSingleListId: string | null;
   subtaskCount?: SubtaskCount;
   blockerCount?: number;
   blockingCount?: number;
@@ -1007,7 +1007,7 @@ const OutlineRow = memo(function OutlineRow(props: {
     shared,
     statuses,
     fullSubtaskStatuses,
-    lockedSingleProjectId,
+    lockedSingleListId,
     subtaskCount,
     blockerCount,
     blockingCount,
@@ -1029,9 +1029,9 @@ const OutlineRow = memo(function OutlineRow(props: {
   const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, shared.todayKey) : null;
   const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
   const cycleName = item.cycleId ? shared.cycleNameById.get(item.cycleId) : undefined;
-  const projectBadge =
-    item.projectId && item.projectId !== lockedSingleProjectId
-      ? shared.projectById.get(item.projectId)
+  const listBadge =
+    shared.listById.size > 1 && item.listId && item.listId !== lockedSingleListId
+      ? shared.listById.get(item.listId)
       : undefined;
 
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition } =
@@ -1228,9 +1228,7 @@ const OutlineRow = memo(function OutlineRow(props: {
             closed={isClosed}
             todayKey={shared.todayKey}
             labelById={shared.labelById}
-            project={
-              projectBadge ? { name: projectBadge.name, color: projectBadge.color } : undefined
-            }
+            list={listBadge ? { name: listBadge.name, color: listBadge.color } : undefined}
             cycleName={cycleName}
             fullSubtaskStatuses={fullSubtaskStatuses}
             hideParent={depth > 0 || isInFocusedBranch}

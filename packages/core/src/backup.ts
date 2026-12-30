@@ -33,13 +33,11 @@ import {
   type DetectedBackupDestination,
   type FocusSession,
   type ItemComment,
-  isProjectSpace,
   type Label,
   type Proposal,
   readItemLinks,
   readItemStartTime,
   readSpaceAgentInstructions,
-  readSpaceTargetDate,
   type ScheduledRoutine,
   type SmartView,
   type StandingOrder,
@@ -1586,7 +1584,12 @@ export function verifySqliteBackup(
 
     counts = {
       spaces: safeTableCount(db, tables, "spaces", "deleted_at IS NULL"),
-      projects: safeTableCount(db, tables, "projects", "deleted_at IS NULL"),
+      lists: safeTableCount(
+        db,
+        tables,
+        tables.has("lists") ? "lists" : "projects",
+        "deleted_at IS NULL",
+      ),
       items: safeTableCount(db, tables, "items", "deleted_at IS NULL"),
       pages: safeTableCount(db, tables, "pages", "deleted_at IS NULL"),
       habits: safeTableCount(db, tables, "habits", "deleted_at IS NULL"),
@@ -1632,7 +1635,7 @@ export interface WorkspaceJsonExport {
   pageTemplates: UserPageTemplate[];
   modules: ReturnType<B4WorkCore["listEffectiveModules"]>;
   spaces: ExportedSpace[];
-  projects?: ReturnType<B4WorkCore["listAllProjectsForExport"]>;
+  lists?: ReturnType<B4WorkCore["listAllListsForExport"]>;
   labels: Label[];
   cycles: ReturnType<B4WorkCore["listAllCyclesForExport"]>;
   items: ReturnType<B4WorkCore["listItems"]>;
@@ -1669,7 +1672,7 @@ export function buildWorkspaceJsonExport(
   const spaces: ExportedSpace[] = core
     .listSpacesWithMeta()
     .map(({ modules: _modules, ...rest }) => rest);
-  const projects = core.listAllProjectsForExport();
+  const lists = core.listAllListsForExport();
   const labels = core.listAllLabelsForExport();
   const cycles = core.listAllCyclesForExport();
   const items = core
@@ -1692,7 +1695,7 @@ export function buildWorkspaceJsonExport(
     pageTemplates,
     modules: core.listEffectiveModules(),
     spaces,
-    projects,
+    lists,
     labels,
     cycles,
     items,
@@ -1740,19 +1743,11 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
         `### ${entry.space.name} (${entry.space.template}${entry.space.archivedAt ? ", archived" : ""})`,
       );
       if (entry.space.description) lines.push(entry.space.description);
-      const targetDate = isProjectSpace(entry.space)
-        ? readSpaceTargetDate(entry.space.settings)
-        : null;
-      if (targetDate) lines.push(`- Target date: ${targetDate}`);
-      if (entry.projects && entry.projects.length > 0) {
-        const projList = entry.projects
-          .map((p) =>
-            p.kind === "list"
-              ? `${p.name} (list${p.archivedAt ? ", archived" : ""})`
-              : `${p.name} (${p.status}${p.targetDate ? `, target ${p.targetDate}` : ""}${p.archivedAt ? ", archived" : ""})`,
-          )
+      if (entry.lists && entry.lists.length > 0) {
+        const listSummary = entry.lists
+          .map((l) => `${l.name}${l.archivedAt ? " (archived)" : ""}`)
           .join(", ");
-        lines.push(`- Lists: ${projList}`);
+        lines.push(`- Lists: ${listSummary}`);
       }
       if (entry.space.repoPath) lines.push(`- Repo: \`${entry.space.repoPath}\``);
       const instr = readSpaceAgentInstructions(entry.space.settings);

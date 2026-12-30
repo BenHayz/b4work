@@ -2,7 +2,7 @@ import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
 import { formatDateRange, formatMultiDayTitle } from "@b4work/contracts/date";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ChevronRight, Flag, Plus, Repeat } from "lucide-react";
+import { AlertTriangle, ChevronRight, Plus, Repeat } from "lucide-react";
 import { useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { dayInWords, formatHumanDateKey } from "../../lib/date.ts";
@@ -16,7 +16,6 @@ import { ItemPicker } from "../../ui/ItemPicker.tsx";
 import { ItemRow } from "../../ui/ItemRow.tsx";
 import { LIST_CARD } from "../../ui/listStyles.ts";
 import { AddOnDay } from "./AddOnDay.tsx";
-import type { ProjectTargetMilestone } from "./BigCalendar.tsx";
 import { type CalendarContext, spaceOf } from "./context.ts";
 import type { Period } from "./days.ts";
 import { type Entry, effortOfEntries } from "./entries.ts";
@@ -25,7 +24,6 @@ import { type Entry, effortOfEntries } from "./entries.ts";
 interface DayProps {
   days: ReadonlyMap<string, Entry[]>;
   cycles?: readonly BootstrapActiveCycle[];
-  projectTargets?: ReadonlyMap<string, readonly ProjectTargetMilestone[]>;
   context: CalendarContext;
   activeBlockerCounts: Record<string, number>;
   /** Items without a day, to pick from. */
@@ -62,7 +60,6 @@ export function SmallCalendar(
       <SmallMonth
         period={period}
         days={day.days}
-        projectTargets={day.projectTargets}
         context={day.context}
         shownDay={dateKey}
         onShowDay={onShowDay}
@@ -78,12 +75,11 @@ const MOST_DOTS = 4;
 function SmallMonth(props: {
   period: Period;
   days: ReadonlyMap<string, Entry[]>;
-  projectTargets?: ReadonlyMap<string, readonly ProjectTargetMilestone[]>;
   context: CalendarContext;
   shownDay: string;
   onShowDay: (dateKey: string) => void;
 }) {
-  const { period, days, projectTargets, context, shownDay } = props;
+  const { period, days, context, shownDay } = props;
   return (
     <div className="rounded-lg border border-border-subtle bg-surface-elevated">
       <table aria-label={period.name} className="w-full table-fixed">
@@ -105,7 +101,6 @@ function SmallMonth(props: {
             <tr key={week[0]}>
               {week.map((dateKey) => {
                 const entries = days.get(dateKey) ?? [];
-                const dayTargets = projectTargets?.get(dateKey) ?? [];
                 const open = entries.filter(({ isClosed }) => !isClosed);
                 const isShown = dateKey === shownDay;
                 const isToday = dateKey === context.todayKey;
@@ -120,7 +115,6 @@ function SmallMonth(props: {
                 const ariaParts = [
                   day,
                   entries.length > 0 && countOf(entries.length, "item"),
-                  dayTargets.length > 0 && countOf(dayTargets.length, "project target"),
                 ].filter(Boolean);
                 return (
                   <td key={dateKey} className="p-0.5">
@@ -159,15 +153,8 @@ function SmallMonth(props: {
                         </span>
                       ) : (
                         <span aria-hidden="true" className="flex gap-0.5">
-                          {dayTargets.slice(0, MOST_DOTS).map((target) => (
-                            <span
-                              key={target.spaceId}
-                              className="h-1.5 w-1.5 rounded-full"
-                              style={{ backgroundColor: target.spaceColor }}
-                            />
-                          ))}
                           {(open.length > 0 ? open : entries.slice(0, 1))
-                            .slice(0, Math.max(0, MOST_DOTS - dayTargets.length))
+                            .slice(0, MOST_DOTS)
                             .map((entry) => (
                               <span
                                 key={entry.key}
@@ -207,7 +194,6 @@ function DayList(props: DayProps & { dateKey: string }) {
   const dayCycles = (props.cycles ?? []).filter(
     (c) => c.startDate <= dateKey && c.endDate >= dateKey,
   );
-  const dayTargets = props.projectTargets?.get(dateKey) ?? [];
   const isAdding = adding.draft?.dateKey === dateKey;
 
   return (
@@ -276,49 +262,8 @@ function DayList(props: DayProps & { dateKey: string }) {
           Add
         </button>
       </div>
-      {(dayCycles.length > 0 || dayTargets.length > 0) && (
+      {dayCycles.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {dayTargets.map((target) => {
-            const key = target.projectId
-              ? `project:${target.projectId}`
-              : `space:${target.spaceId}`;
-            const color = target.projectColor ?? target.spaceColor;
-            const title = target.projectName ?? target.spaceName;
-            const chipClass =
-              "inline-flex items-center gap-1.5 rounded border border-border-subtle bg-surface-elevated px-2 py-1 text-xs text-ink-secondary hover:bg-surface-hover hover:text-ink-primary";
-            const inner = (
-              <>
-                <Flag aria-hidden="true" className="h-3 w-3 shrink-0" style={{ color }} />
-                <span className="b4-bidi font-medium text-ink-primary">{title}</span>
-                {target.projectName && (
-                  <span className="b4-bidi text-ink-muted">({target.spaceName})</span>
-                )}
-                <span className="text-ink-muted">target day</span>
-              </>
-            );
-            return target.projectSlug ? (
-              <Link
-                key={key}
-                to="/s/$slug/p/$projectSlug"
-                params={{ slug: target.spaceSlug, projectSlug: target.projectSlug }}
-                data-project-target={target.projectId ?? target.spaceId}
-                className={chipClass}
-              >
-                {inner}
-              </Link>
-            ) : (
-              <Link
-                key={key}
-                to="/s/$slug"
-                params={{ slug: target.spaceSlug }}
-                search={{ view: "overview" }}
-                data-project-target={target.spaceId}
-                className={chipClass}
-              >
-                {inner}
-              </Link>
-            );
-          })}
           {dayCycles.map((cycle) => (
             <Link
               key={cycle.id}

@@ -61,7 +61,6 @@ function action<Shape extends ToolShape>(
 
 const spaceIdOf = async (names: Names, given: string) => (await names.findSpace(given)).space.id;
 const color = () => z.string().regex(/^#[0-9a-f]{6}$/i, "Use a color such as #4f46e5");
-const projectStatus = () => z.enum(["planned", "active", "paused", "done", "canceled"]);
 const cycleStatus = () => z.enum(["upcoming", "active", "completed"]);
 const daysPerWeek = () => z.number().int().min(1).max(7);
 const fieldType = () => z.enum(["text", "number", "select", "date", "checkbox", "url", "rating"]);
@@ -103,13 +102,8 @@ async function findCycleId(
   return names.findCycle(space === undefined ? undefined : await names.findSpace(space), given).id;
 }
 
-async function findProjectId(
-  names: Names,
-  space: string | undefined,
-  given: string,
-): Promise<string> {
-  return names.findProject(space === undefined ? undefined : await names.findSpace(space), given)
-    .id;
+async function findListId(names: Names, space: string | undefined, given: string): Promise<string> {
+  return names.findList(space === undefined ? undefined : await names.findSpace(space), given).id;
 }
 
 async function findFieldId(names: Names, space: string, given: string): Promise<string> {
@@ -254,49 +248,43 @@ const ACTIONS: Record<string, Action> = {
     }),
     { moduleId: "cycles" },
   ),
-  create_project: action(
+  create_list: action(
     {
       space: name(),
       name: line(100),
-      kind: z.enum(["list", "project"]).optional(),
       description: text(2000).optional(),
-      status: projectStatus().optional(),
-      targetDate: day().optional().describe("Optional target date, YYYY-MM-DD"),
       color: color().optional(),
     },
     async ({ space, ...values }, names) => ({
-      commandId: "projects.create",
+      commandId: "lists.create",
       payload: { ...values, spaceId: await spaceIdOf(names, space) },
     }),
   ),
-  update_project: action(
+  update_list: action(
     {
-      project: name(),
+      list: name(),
       space: name().optional(),
       name: line(100).optional(),
-      kind: z.enum(["list", "project"]).optional(),
       description: z.string().max(2000).transform(cleanText).optional(),
-      status: projectStatus().optional(),
-      targetDate: day().nullable().optional().describe("Optional target date, YYYY-MM-DD, or null"),
       color: color().optional(),
       archived: z.boolean().optional(),
     },
-    async ({ project, space, archived, ...values }, names) => ({
-      commandId: "projects.update",
+    async ({ list, space, archived, ...values }, names) => ({
+      commandId: "lists.update",
       payload: {
         ...values,
         ...(archived !== undefined
           ? { archivedAt: archived ? new Date().toISOString() : null }
           : {}),
-        id: await findProjectId(names, space, project),
+        id: await findListId(names, space, list),
       },
     }),
   ),
-  delete_project: action(
-    { project: name(), space: name().optional() },
-    async ({ project, space }, names) => ({
-      commandId: "projects.delete",
-      payload: { id: await findProjectId(names, space, project) },
+  delete_list: action(
+    { list: name(), space: name().optional() },
+    async ({ list, space }, names) => ({
+      commandId: "lists.delete",
+      payload: { id: await findListId(names, space, list) },
     }),
   ),
   log_habit: action(logHabitInput, toLogHabitCommand, { moduleId: "habits", likeTool: true }),
@@ -463,7 +451,6 @@ const ACTIONS: Record<string, Action> = {
       name: line(80),
       description: text(500).optional(),
       template: spaceTemplate().optional(),
-      targetDate: day().optional().describe("Optional target date for a project Space, YYYY-MM-DD"),
       statuses: z
         .array(
           z
@@ -559,10 +546,6 @@ const ACTIONS: Record<string, Action> = {
       space: name(),
       name: line(80).optional(),
       description: text(500).optional(),
-      targetDate: day()
-        .nullable()
-        .optional()
-        .describe("Optional target date for a project Space (YYYY-MM-DD), or null to clear"),
       archived: z.boolean().optional(),
       instructions: text(4000)
         .nullable()

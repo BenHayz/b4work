@@ -1,4 +1,4 @@
-import type { BootstrapSpaceProject, Item, Label, Status } from "@b4work/contracts";
+import type { BootstrapSpaceList, Item, Label, Status } from "@b4work/contracts";
 import { useMemo, useRef } from "react";
 import { type ItemActions, itemActionKeys, useItemActions } from "../../lib/useItemActions.ts";
 import { useItemSelection } from "../../lib/useItemSelection.ts";
@@ -19,7 +19,7 @@ export interface SpaceListShared {
   labelById: ReadonlyMap<string, Label>;
   statusById: ReadonlyMap<string, Status>;
   cycleNameById: ReadonlyMap<string, string>;
-  projectById: ReadonlyMap<string, BootstrapSpaceProject>;
+  listById: ReadonlyMap<string, BootstrapSpaceList>;
 }
 
 /**
@@ -80,12 +80,10 @@ export function useSpaceList(view: SpaceViewProps, items: readonly Item[]) {
     () => new Map<string, string>((view.cycles ?? []).map(({ cycle }) => [cycle.id, cycle.name])),
     [view.cycles],
   );
-  const projectById = useMemo(
+  const listById = useMemo(
     () =>
-      new Map<string, BootstrapSpaceProject>(
-        (view.space.projects ?? []).map((project) => [project.id, project]),
-      ),
-    [view.space.projects],
+      new Map<string, BootstrapSpaceList>((view.space.lists ?? []).map((list) => [list.id, list])),
+    [view.space.lists],
   );
   const places = useMemo(() => placesInLongList(items), [items]);
   const shared = useMemo<SpaceListShared>(
@@ -98,7 +96,7 @@ export function useSpaceList(view: SpaceViewProps, items: readonly Item[]) {
       labelById,
       statusById,
       cycleNameById,
-      projectById,
+      listById,
     }),
     [
       stableActions,
@@ -109,7 +107,7 @@ export function useSpaceList(view: SpaceViewProps, items: readonly Item[]) {
       labelById,
       statusById,
       cycleNameById,
-      projectById,
+      listById,
     ],
   );
   return {
@@ -121,7 +119,7 @@ export function useSpaceList(view: SpaceViewProps, items: readonly Item[]) {
     labelById,
     statusById,
     cycleNameById,
-    projectById,
+    listById,
     places,
     shared,
   };

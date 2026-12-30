@@ -625,7 +625,7 @@ describe("Synchronous double-submit and approval race guards", () => {
           hasAgents: false,
           hasPages: false,
           hasToday: true,
-          projects: [],
+          lists: [],
           cycles: [],
           branch: null,
         }}

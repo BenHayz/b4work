@@ -82,16 +82,16 @@ export function listSmartViews(ctx: CoreContext): SmartView[] {
       }>
     ).map((r) => r.id),
   );
-  const activeProjectIds = new Set(
+  const activeListIds = new Set(
     (
-      ctx.conn.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL").all() as Array<{
+      ctx.conn.db.prepare("SELECT id FROM lists WHERE deleted_at IS NULL").all() as Array<{
         id: string;
       }>
     ).map((r) => r.id),
   );
 
   // Flag deleted spaceIds via `missingSpace: true` when no active Space remains (never silently widen
-  // to all Spaces!), while gracefully pruning deleted labelIds and projectIds on read.
+  // to all Spaces!), while gracefully pruning deleted labelIds and listIds on read.
   return raw.map((v) => {
     const requestedSpaces = v.filter.spaceIds;
     const activeSpaces = requestedSpaces.filter((sid) => sid === null || activeSpaceIds.has(sid));
@@ -102,13 +102,13 @@ export function listSmartViews(ctx: CoreContext): SmartView[] {
       activeSpaces.length < requestedSpaces.length;
     const activeLabels = v.filter.labelIds.filter((lid) => activeLabelIds.has(lid));
     const droppedLabels = activeLabels.length !== v.filter.labelIds.length;
-    const requestedProjects = v.filter.projectIds ?? [];
-    const activeProjects = requestedProjects.filter(
-      (pid) => pid === "none" || pid === "null" || activeProjectIds.has(pid),
+    const requestedLists = v.filter.listIds ?? [];
+    const activeLists = requestedLists.filter(
+      (lid) => lid === "none" || lid === "null" || activeListIds.has(lid),
     );
-    const droppedProjects = activeProjects.length !== requestedProjects.length;
+    const droppedLists = activeLists.length !== requestedLists.length;
 
-    if (!isMissingSpace && !prunedSpaces && !droppedLabels && !droppedProjects) {
+    if (!isMissingSpace && !prunedSpaces && !droppedLabels && !droppedLists) {
       if (!v.missingSpace) return v;
       const { missingSpace: _m, ...clean } = v;
       return clean;
@@ -120,7 +120,7 @@ export function listSmartViews(ctx: CoreContext): SmartView[] {
         ...v.filter,
         ...(prunedSpaces ? { spaceIds: activeSpaces } : {}),
         ...(droppedLabels ? { labelIds: activeLabels } : {}),
-        ...(droppedProjects ? { projectIds: activeProjects } : {}),
+        ...(droppedLists ? { listIds: activeLists } : {}),
       },
     };
   });
@@ -212,14 +212,14 @@ export function runSmartView(
       }
     }
   }
-  if (options.agentSpaceScope && (filter.projectIds?.length ?? 0) > 0) {
-    for (const projectId of filter.projectIds ?? []) {
-      if (projectId === "none" || projectId === "null") continue;
-      const projectRow = ctx.conn.db
-        .prepare("SELECT space_id FROM projects WHERE id = ? AND deleted_at IS NULL")
-        .get(projectId) as { space_id: string } | undefined;
-      if (projectRow) {
-        ctx.assertAgentsAllowedForAgent(projectRow.space_id);
+  if (options.agentSpaceScope && (filter.listIds?.length ?? 0) > 0) {
+    for (const listId of filter.listIds ?? []) {
+      if (listId === "none" || listId === "null") continue;
+      const listRow = ctx.conn.db
+        .prepare("SELECT space_id FROM lists WHERE id = ? AND deleted_at IS NULL")
+        .get(listId) as { space_id: string } | undefined;
+      if (listRow) {
+        ctx.assertAgentsAllowedForAgent(listRow.space_id);
       }
     }
   }

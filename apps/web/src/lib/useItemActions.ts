@@ -204,8 +204,6 @@ export function useItemActions() {
         droppedLabels: res.droppedLabels,
         droppedCycleName: res.droppedCycleName,
         droppedCycles: res.droppedCycles,
-        droppedProjectName: res.droppedProjectName,
-        droppedProjects: res.droppedProjects,
         detachedFromParentTitle: res.detachedFromParentTitle,
         archivedBecauseNoCanceledStatus: res.archivedBecauseNoCanceledStatus,
         endedRepeat: res.endedRepeat,

@@ -309,7 +309,7 @@ export function SpaceView(props: {
           filtering={filtering}
           statuses={statuses}
           labels={labels}
-          projects={props.entry.projects}
+          lists={props.entry.lists}
           cycles={cycles}
           cyclesEnabled={cyclesEnabled}
           cyclesLoaded={cyclesLoaded}

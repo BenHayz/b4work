@@ -4,7 +4,7 @@ import {
   agentName,
   cleanLine,
   cleanText,
-  describeProjectProgress,
+  describeListProgress,
   extractItemMentions,
   type FieldChange,
   formatItemMention,
@@ -15,15 +15,12 @@ import {
   type ItemBacklink,
   type ItemComment,
   type ItemTimelineEntry,
-  isOpenProjectStatus,
-  isProjectSpace,
   type LinkedPageSummary,
   type RepeatRule,
   readItemLinks,
   readItemStartTime,
   readOpenQuestions,
   readSpaceAgentInstructions,
-  readSpaceTargetDate,
   rewriteItemMentions,
   type SpaceWithMeta,
   type SubtaskCount,
@@ -249,7 +246,7 @@ export function describeItem(
     fromOutside: item.source === "sense" || undefined,
     email: describeEmailProvenance(item, Boolean(options.includeEmailText)),
     space: cleanOptionalLine(names.spaceName(item.spaceId)),
-    project: cleanOptionalLine(names.projectName(item.projectId ?? null)),
+    list: cleanOptionalLine(names.listName(item.listId ?? null)),
     status: cleanOptionalLine(
       itemStatusName(item, names.status(item.statusId), {
         fullSubtaskStatuses: usesSpaceStatusesForSubtasks(names.space(item.spaceId)?.space),
@@ -428,13 +425,10 @@ export function describeSpace(entry: SpaceWithMeta, names: Names) {
   const { space, statuses } = entry;
   const agentsMod = entry.modules.find((mod) => mod.manifest.id === "agents");
   const access = agentAccessLevel(agentsMod);
-  const targetDate = isProjectSpace(space) ? readSpaceTargetDate(space.settings) : null;
   const doneItems = entry.doneItemCount ?? 0;
   const totalItems = entry.itemCount + doneItems;
   const progress =
-    targetDate !== null || doneItems > 0
-      ? (describeProjectProgress(doneItems, totalItems) ?? undefined)
-      : undefined;
+    doneItems > 0 ? (describeListProgress(doneItems, totalItems) ?? undefined) : undefined;
   return {
     name: cleanOptionalLine(names.spaceName(space.id)),
     description: cleanText(space.description),
@@ -442,7 +436,6 @@ export function describeSpace(entry: SpaceWithMeta, names: Names) {
     archivedAt: toLocalTime(space.archivedAt),
     access: access === "ask" ? ASK_FIRST_SPACE_ACCESS_MESSAGE : undefined,
     instructions: isOn(entry, "agents") ? readSpaceAgentInstructions(space.settings) : null,
-    targetDate: targetDate ?? undefined,
     progress,
     openItems: entry.itemCount,
     statuses: statuses.map(({ name }) => cleanLine(name)),
@@ -453,24 +446,12 @@ export function describeSpace(entry: SpaceWithMeta, names: Names) {
     cycles: names.cycles
       .filter(({ spaceId, status }) => spaceId === space.id && status !== "completed")
       .map(({ name }) => cleanLine(name)),
-    projects: (entry.projects ?? [])
-      .filter(
-        (project) =>
-          project.archivedAt === null &&
-          (project.kind === "list" || isOpenProjectStatus(project.status)),
-      )
-      .map((project) => ({
-        id: shortId(project.id),
-        name: cleanLine(project.name),
-        kind: project.kind,
-        ...(project.kind === "project"
-          ? {
-              status: project.status,
-              targetDate: project.targetDate ?? undefined,
-              progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
-            }
-          : {}),
-        openItems: project.openItems,
+    lists: (entry.lists ?? [])
+      .filter((list) => list.archivedAt === null)
+      .map((list) => ({
+        id: shortId(list.id),
+        name: cleanLine(list.name),
+        openItems: list.openItems,
       })),
     hasRepository: entry.hasRepo || undefined,
   };

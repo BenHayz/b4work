@@ -19,7 +19,6 @@ import {
 } from "@b4work/contracts";
 import { agentName } from "@b4work/contracts/agents";
 import { describeWork } from "@b4work/contracts/metrics";
-import { describeQuietProject } from "@b4work/contracts/projects";
 import { diffDateKeys } from "@b4work/contracts/recurrence";
 import { daysOfWeek, daysOfWeekContaining, weeklyPageTitle } from "@b4work/contracts/weeklyReview";
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
@@ -33,7 +32,6 @@ import { summarizeDays } from "./metrics.ts";
 import { isModuleEnabledForScope } from "./modules.ts";
 import { assertPagesEnabledForScope, createPage, updatePage } from "./pages.ts";
 import { toMarkdown } from "./plainText.ts";
-import { listQuietProjects } from "./projects.ts";
 import { listSpaces } from "./spaces.ts";
 
 /** An item is stuck when nothing has happened to it for this many days. */
@@ -97,7 +95,6 @@ export function getWeeklyReview(
         }
       : { items: [], total: 0 };
   const stuck = listStuckItems(ctx, todayKey, agentSpaceScope);
-  const quietProjects = listQuietProjects(ctx, todayKey, { agentSpaceScope });
   const later = listOldLaterItems(ctx, todayKey, { agentSpaceScope });
   const untouchedBacklogCount = countUntouchedBacklogItems(ctx, todayKey, { agentSpaceScope });
 
@@ -121,7 +118,6 @@ export function getWeeklyReview(
     needsMeTotal,
     intake,
     stuck,
-    quietProjects,
     later,
     untouchedBacklogCount,
     dueSoon,
@@ -449,7 +445,6 @@ function describeWeek(ctx: CoreContext, week: Week): string[] {
   const cycles = listCycles(ctx, { dateKey: week.to, includeCompleted: true }).filter(
     ({ startDate, endDate }) => startDate <= week.to && endDate >= week.from,
   );
-  const quietProjects = listQuietProjects(ctx, ctx.todayDateKey());
   const section = (heading: string, lines: string[]) =>
     lines.length > 0 ? ["", `## ${heading}`, ...lines] : [];
   return [
@@ -487,13 +482,6 @@ function describeWeek(ctx: CoreContext, week: Week): string[] {
           }
           return `- **${toMarkdown(`${spaceName} · ${name}`)}:** ${parts.join(" · ")}`;
         },
-      ),
-    ),
-    ...section(
-      "Projects standing still",
-      quietProjects.map(
-        (project) =>
-          `- **${toMarkdown(project.spaceName)}:** ${describeQuietProject(project, ctx.todayDateKey())}`,
       ),
     ),
   ];

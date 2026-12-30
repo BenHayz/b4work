@@ -56,7 +56,7 @@ interface MirrorManifestEntry {
   entityType: "page" | "item";
   dbVersion: number;
   sha256: string;
-  /** v2 adds due_at & waiting_note; v3 adds estimate_min & day_slot; v4 adds b4work_links; v5 adds b4work_project; v6 adds start_time; omitted on older manifests so upgrades never wipe newer fields! */
+  /** v2 adds due_at & waiting_note; v3 adds estimate_min & day_slot; v4 adds b4work_links; v5 adds b4work_list (legacy b4work_project); v6 adds start_time; omitted on older manifests so upgrades never wipe newer fields! */
   fmVersion?: 2 | 3 | 4 | 5 | 6;
 }
 
@@ -507,6 +507,7 @@ const MANAGED_FM_KEYS = new Set([
   "waiting_on",
   "waiting_note",
   "completed",
+  "b4work_list",
   "b4work_project",
   "b4work_labels",
   "b4work_links",
@@ -520,6 +521,7 @@ const NULLABLE_SCALAR_FM_KEYS = new Set([
   "day_slot",
   "waiting_on",
   "waiting_note",
+  "b4work_list",
   "b4work_project",
 ]);
 
@@ -700,7 +702,7 @@ function renderItemMarkdown(
   statusName: string | null,
   labelNames: readonly string[] = [],
   extraFmLines: readonly string[] = [],
-  projectName: string | null = null,
+  listName: string | null = null,
 ): string {
   const linkLines = formatMirrorItemLinks(item);
   const fm = formatFrontmatter(
@@ -710,7 +712,7 @@ function renderItemMarkdown(
       b4work_version: item.version,
       type: item.type,
       space: spaceSlug ?? NO_SPACE_LABEL,
-      b4work_project: projectName,
+      b4work_list: listName,
       status: statusName,
       priority: item.priority,
       scheduled_for: item.scheduledFor,
@@ -1939,7 +1941,7 @@ export function exportVaultMirror(
   // Export ALL non-archived Items (uncapped!)
   const allLabels = core.listLabels();
   const labelNameById = new Map(allLabels.map((l) => [l.id, l.name]));
-  const projectNameById = new Map(core.listAllProjectsForExport().map((p) => [p.id, p.name]));
+  const listNameById = new Map(core.listAllListsForExport().map((l) => [l.id, l.name]));
   const items = core.listAllItemsForExport({ includeArchived: false });
   for (const item of items) {
     const spaceSlug = item.spaceId ? (slugBySpaceId.get(item.spaceId) ?? "space") : null;
@@ -1951,7 +1953,7 @@ export function exportVaultMirror(
     const legacyInboxRel = spaceSlug ? undefined : join(LEGACY_INBOX_DIR, filename);
 
     const statusName = item.statusId ? (statusById.get(item.statusId) ?? null) : null;
-    const projectName = item.projectId ? (projectNameById.get(item.projectId) ?? null) : null;
+    const listName = item.listId ? (listNameById.get(item.listId) ?? null) : null;
     const labelNames = item.labelIds
       .map((lid) => labelNameById.get(lid))
       .filter((n): n is string => Boolean(n))
@@ -1970,7 +1972,7 @@ export function exportVaultMirror(
             statusName,
             labelNames,
             extra,
-            projectName,
+            listName,
           ),
         legacyInboxRel,
       )
@@ -2036,26 +2038,8 @@ export function exportVaultMirror(
     }
   }
 
-  // Write B4Work-owned index file (NEVER overwrites a project's README.md!)
+  // Write B4Work-owned index file (NEVER overwrites a repo's README.md!)
   if (!dryRun && !onlySet) {
-    const projectTargets = spaces
-      .filter((entry) => entry.space.archivedAt === null)
-      .flatMap((entry) => {
-        const spaceDir = `Spaces/${slugifyFileSegment(entry.space.slug, "space")}/`;
-        return (entry.projects ?? [])
-          .filter(
-            (proj) =>
-              proj.archivedAt === null &&
-              proj.kind === "project" &&
-              proj.targetDate !== null &&
-              proj.status !== "done" &&
-              proj.status !== "canceled",
-          )
-          .map(
-            (proj) =>
-              `- **${proj.name}** (${entry.space.name}, \`${spaceDir}\`) — Target date: ${proj.targetDate}`,
-          );
-      });
     const indexLines = [
       "# B4Work",
       "",
@@ -2064,7 +2048,6 @@ export function exportVaultMirror(
       "You can change them with any editor: their text, and at the top of each file its `title`, `priority`, `status`, `scheduled_for`, `start_time`, `due_at`, `estimate_min`, `day_slot`, `waiting_on`, `waiting_note` and `completed`. To bring your changes into B4Work, open Settings > Import & export > Markdown folder there, or run `b4work mirror import <this folder>`. Until then, B4Work leaves the files alone that you changed.",
       "",
       `Pictures and other files that are part of a text are in the folder \`${COPIES}\`.`,
-      ...(projectTargets.length > 0 ? ["", "## Projects", "", ...projectTargets] : []),
       "",
     ];
     writeMirrorFileAtomic(root, INDEX_FILENAME, indexLines.join("\n"));
@@ -2789,41 +2772,43 @@ export function importVaultMirror(
         }
       }
 
-      if (!metaError && "b4work_project" in parsed.meta && existing.spaceId) {
-        const rawProj = parsed.meta.b4work_project;
-        const projVal = typeof rawProj === "string" ? rawProj.trim() : "";
-        const spaceProjects = core.listProjects(existing.spaceId, { includeArchived: true });
-        if (!projVal) {
-          const defaultList = spaceProjects.find((p) => p.archivedAt === null) ?? spaceProjects[0];
-          if (defaultList && defaultList.id !== (existing.projectId ?? null)) {
-            itemPatch.projectId = defaultList.id;
+      const hasListFm = "b4work_list" in parsed.meta || "b4work_project" in parsed.meta;
+      if (!metaError && hasListFm && existing.spaceId) {
+        const rawList =
+          "b4work_list" in parsed.meta ? parsed.meta.b4work_list : parsed.meta.b4work_project;
+        const listVal = typeof rawList === "string" ? rawList.trim() : "";
+        const spaceLists = core.listLists(existing.spaceId, { includeArchived: true });
+        if (!listVal) {
+          const defaultList = spaceLists.find((l) => l.archivedAt === null) ?? spaceLists[0];
+          if (defaultList && defaultList.id !== (existing.listId ?? null)) {
+            itemPatch.listId = defaultList.id;
             metaChanged = true;
           }
         } else {
-          const lowerProj = projVal.toLowerCase();
-          const matchedProject = spaceProjects.find(
-            (p) =>
-              p.name.trim().toLowerCase() === lowerProj ||
-              p.slug.toLowerCase() === lowerProj ||
-              p.id === projVal,
+          const lowerList = listVal.toLowerCase();
+          const matchedList = spaceLists.find(
+            (l) =>
+              l.name.trim().toLowerCase() === lowerList ||
+              l.slug.toLowerCase() === lowerList ||
+              l.id === listVal,
           );
-          if (!matchedProject) {
-            metaError = `Unknown list or project "${projVal}" for this Space`;
-          } else if (matchedProject.id !== (existing.projectId ?? null)) {
-            itemPatch.projectId = matchedProject.id;
+          if (!matchedList) {
+            metaError = `Unknown list "${listVal}" for this Space`;
+          } else if (matchedList.id !== (existing.listId ?? null)) {
+            itemPatch.listId = matchedList.id;
             metaChanged = true;
           }
         }
       } else if (
         !metaError &&
-        !("b4work_project" in parsed.meta) &&
+        !hasListFm &&
         existing.spaceId &&
         (prevManifestEntry?.fmVersion ?? 0) >= 5
       ) {
-        const spaceProjects = core.listProjects(existing.spaceId, { includeArchived: true });
-        const defaultList = spaceProjects.find((p) => p.archivedAt === null) ?? spaceProjects[0];
-        if (defaultList && defaultList.id !== (existing.projectId ?? null)) {
-          itemPatch.projectId = defaultList.id;
+        const spaceLists = core.listLists(existing.spaceId, { includeArchived: true });
+        const defaultList = spaceLists.find((l) => l.archivedAt === null) ?? spaceLists[0];
+        if (defaultList && defaultList.id !== (existing.listId ?? null)) {
+          itemPatch.listId = defaultList.id;
           metaChanged = true;
         }
       }
@@ -3254,9 +3239,7 @@ export function importVaultMirror(
       }
       const slug = rec.item.spaceId ? (slugBySpaceId.get(rec.item.spaceId) ?? "space") : null;
       const statusName = rec.item.statusId ? (statusById.get(rec.item.statusId) ?? null) : null;
-      const projectName = rec.item.projectId
-        ? (core.getProject(rec.item.projectId)?.name ?? null)
-        : null;
+      const listName = rec.item.listId ? (core.getList(rec.item.listId)?.name ?? null) : null;
       const labelNames = rec.item.labelIds
         .map((lid) => latestLabelNameById.get(lid))
         .filter((n): n is string => Boolean(n))
@@ -3269,7 +3252,7 @@ export function importVaultMirror(
         statusName,
         labelNames,
         rec.extraFmLines,
-        projectName,
+        listName,
       );
       files.copyFilesOf(rec.item.description);
       writeMirrorFileAtomic(root, rec.rel, content);

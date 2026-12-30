@@ -3,20 +3,19 @@ import {
   type BootstrapPayload,
   cleanLine,
   cleanText,
-  describeProjectProgress,
-  describeQuietProject,
+  describeListProgress,
   getLocalDateKey,
   type HabitEntry,
   type HabitWithProgress,
   type Item,
   isSameItemAgent,
   isSilentAgentReturn,
-  type Project,
-  type ProjectWithProgress,
   type Proposal,
   readAgentLastSignAt,
   readAgentStartedAt,
   type SpaceGitStatus,
+  type SpaceList,
+  type SpaceListWithCounts,
   type SpaceOverview,
   shiftDateKey,
   type TodaySummary,
@@ -139,17 +138,6 @@ function describeWeeklyReview(review: WeeklyReview, names: Names) {
       })),
       review.stuck.total,
     ),
-    quietProjects: review.quietProjects.map((project) => ({
-      ...(project.projectId ? { projectId: shortId(project.projectId) } : {}),
-      ...(project.projectName ? { project: cleanLine(project.projectName) } : {}),
-      space: cleanLine(project.spaceName),
-      openItems: project.openItems,
-      progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
-      targetDate: project.targetDate ?? undefined,
-      lastDoneAt: toLocalTime(project.lastDoneAt),
-      lastActivityAt: toLocalTime(project.lastActivityAt),
-      status: cleanLine(describeQuietProject(project, review.to)),
-    })),
     later: atMost(
       MAX_IN_BRIEFING,
       review.later.items.map(({ item, since }) => ({
@@ -326,16 +314,6 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
     today: list(summary.scheduledItems, summary.scheduledTotal),
     fromEarlier: list(summary.rolloverItems, summary.rolloverTotal),
     withAgents: listWithAgents(summary.waitingOnAgentItems, summary.waitingOnAgentTotal),
-    upcomingProjects: (summary.upcomingProjects ?? []).map((project) => ({
-      ...(project.projectId ? { projectId: shortId(project.projectId) } : {}),
-      ...(project.projectName ? { project: cleanLine(project.projectName) } : {}),
-      ...(project.projectStatus ? { status: project.projectStatus } : {}),
-      space: cleanLine(project.spaceName),
-      targetDate: project.targetDate,
-      progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
-      openItems: project.openItems,
-      dueAfterTarget: project.dueAfterTargetCount || undefined,
-    })),
     weeklyReview: weekly && describeWeeklyReview(weekly.review, names),
     approvedWithChanges: atMost(MAX_RECENT_DECLINED_REQUESTS, recentApprovedWithChanges),
     rejectedOrFailedRequests: atMost(MAX_RECENT_DECLINED_REQUESTS, recentDeclined),
@@ -378,7 +356,7 @@ export const getBriefing = defineTool({
   name: "b4work_get_briefing",
   title: "See what is going on",
   about:
-    "What matters today, upcoming project target dates, unread user answers/change requests/approvals (answeredByUser), any requests that were rejected or failed recently, every Space with its instructions, target date, progress, statuses, labels, templates and cycles, and optionally a Monday–Sunday weekly review (done items, focus time by Space, habits, and projects standing still).",
+    "What matters today, unread user answers/change requests/approvals (answeredByUser), any requests that were rejected or failed recently, every Space with its instructions, lists, statuses, labels, templates and cycles, and optionally a Monday–Sunday weekly review (done items, focus time by Space, and habits).",
   effect: "reads",
   input: {
     week: z
@@ -428,9 +406,7 @@ export async function readSpace(api: AgentApi, given: string, agentId?: string) 
   const started = overview.statuses.filter(({ group }) => group === "in_progress");
   return {
     ...describeSpace(entry, names),
-    targetDate: overview.targetDate ?? undefined,
-    progress: describeProjectProgress(overview.progress.done, overview.progress.total) ?? undefined,
-    dueAfterTarget: overview.dueAfterTargetCount || undefined,
+    progress: describeListProgress(overview.progress.done, overview.progress.total) ?? undefined,
     labels: names.labelsFor(entry).map((label) => cleanLine(label.name)),
     statuses: overview.statuses.map(({ name, group, items }) => ({
       name: cleanLine(name),
@@ -455,19 +431,10 @@ export async function readSpace(api: AgentApi, given: string, agentId?: string) 
       done: completedItems,
       total: totalItems,
     })),
-    projects: (overview.projects ?? []).map((entry) => ({
-      id: shortId(entry.project.id),
-      name: cleanLine(entry.project.name),
-      kind: entry.project.kind,
-      ...(entry.project.kind === "project" ? { status: entry.project.status } : {}),
-      description: cleanText(entry.project.description),
-      ...(entry.project.kind === "project"
-        ? {
-            targetDate: entry.project.targetDate ?? undefined,
-            progress: describeProjectProgress(entry.doneItems, entry.totalItems) ?? undefined,
-            dueAfterTarget: entry.dueAfterTargetCount || undefined,
-          }
-        : {}),
+    lists: (overview.lists ?? []).map((entry) => ({
+      id: shortId(entry.list.id),
+      name: cleanLine(entry.list.name),
+      description: cleanText(entry.list.description),
       openItems: entry.openItems,
       inProgress: entry.inProgressItems || undefined,
     })),
@@ -518,7 +485,7 @@ export const getSpaceContext = defineTool({
   name: "b4work_get_space_context",
   title: "Read about a Space",
   about:
-    "Everything to know before you work in a Space: the user's instructions, its target date and progress, statuses, labels, fields, templates and cycles, its open items, pages and repository.",
+    "Everything to know before you work in a Space: the user's instructions, its lists, statuses, labels, fields, templates and cycles, its open items, pages and repository.",
   effect: "reads",
   input: { space: name() },
   run: ({ space }, { api, getAgentId }) => readSpace(api, space, getAgentId()),
@@ -738,153 +705,122 @@ export const logHabit = defineTool({
   },
 });
 
-const projectKind = () => z.enum(["list", "project"]);
-const projectStatus = () => z.enum(["planned", "active", "paused", "done", "canceled"]);
-const projectColor = () => z.string().regex(/^#[0-9a-f]{6}$/i, "Use a color such as #6366f1");
+const listColor = () => z.string().regex(/^#[0-9a-f]{6}$/i, "Use a color such as #6366f1");
 
-function describeProjectRecord(project: Project, names: Names) {
-  const spaceName = names.spaceName(project.spaceId);
+function describeListRecord(list: SpaceList, names: Names) {
+  const spaceName = names.spaceName(list.spaceId);
   return {
-    id: shortId(project.id),
-    name: cleanLine(project.name),
-    slug: project.slug,
+    id: shortId(list.id),
+    name: cleanLine(list.name),
+    slug: list.slug,
     space: spaceName ? cleanLine(spaceName) : undefined,
-    kind: project.kind,
-    ...(project.kind === "project" ? { status: project.status } : {}),
-    description: cleanText(project.description),
-    color: project.color,
-    ...(project.kind === "project" ? { targetDate: project.targetDate ?? undefined } : {}),
-    archived: project.archivedAt !== null || undefined,
-    archivedAt: toLocalTime(project.archivedAt),
-    version: project.version,
+    description: cleanText(list.description),
+    color: list.color,
+    archived: list.archivedAt !== null || undefined,
+    archivedAt: toLocalTime(list.archivedAt),
+    version: list.version,
   };
 }
 
-function describeProjectEntry(entry: ProjectWithProgress, names: Names) {
+function describeListEntry(entry: SpaceListWithCounts, names: Names) {
   return {
-    ...describeProjectRecord(entry.project, names),
-    ...(entry.project.kind === "project"
-      ? {
-          progress: describeProjectProgress(entry.doneItems, entry.totalItems) ?? undefined,
-          dueAfterTarget: entry.dueAfterTargetCount || undefined,
-        }
-      : {}),
+    ...describeListRecord(entry.list, names),
     openItems: entry.openItems,
     inProgress: entry.inProgressItems || undefined,
+    doneItems: entry.doneItems || undefined,
   };
 }
 
-export const listProjects = defineTool({
-  name: "b4work_list_projects",
-  title: "List lists and projects",
+export const listLists = defineTool({
+  name: "b4work_list_lists",
+  title: "List Space lists",
   about:
-    "Lists lists and tracked projects inside a Space (or across all Spaces you can see), with their kind ('list' or 'project'), status, target date, and progress.",
+    "Lists lists inside a Space (or across all Spaces you can see), with their open and done item counts.",
   effect: "reads",
   input: {
-    space: name().optional().describe("Only lists and projects in this Space"),
-    kind: projectKind().optional().describe("Filter by 'list' or 'project'"),
-    includeArchived: z.boolean().optional().describe("Also archived lists and projects"),
-    includeClosed: z
-      .boolean()
-      .optional()
-      .describe("Include done and canceled projects (true by default)"),
+    space: name().optional().describe("Only lists in this Space"),
+    includeArchived: z.boolean().optional().describe("Also archived lists"),
   },
-  async run({ space, kind, includeArchived, includeClosed }, { api }) {
+  async run({ space, includeArchived }, { api }) {
     const names = await Names.load(api);
     const targets = space
       ? [await names.findSpace(space)]
       : names.spaces.filter((entry) => entry.space.archivedAt === null);
     const query = {
-      kind,
       includeArchived: includeArchived ? true : undefined,
-      includeClosed: includeClosed === false ? false : undefined,
     };
     const pages = await Promise.all(
       targets.map((entry) =>
-        api.get<{ projects: ProjectWithProgress[] }>(
-          path`/api/spaces/${entry.space.id}/projects`,
-          query,
-        ),
+        api.get<{ lists: SpaceListWithCounts[] }>(path`/api/spaces/${entry.space.id}/lists`, query),
       ),
     );
-    const projects = pages.flatMap((page) =>
-      page.projects.map((entry) => {
-        const described = describeProjectEntry(entry, names);
+    const lists = pages.flatMap((page) =>
+      page.lists.map((entry) => {
+        const described = describeListEntry(entry, names);
         return space ? { ...described, space: undefined } : described;
       }),
     );
     return {
-      total: projects.length,
-      projects,
+      total: lists.length,
+      lists,
     };
   },
 });
 
-export const createProject = defineTool({
-  name: "b4work_create_project",
-  title: "Add a list or project",
-  about:
-    "Adds a list or tracked project inside a Space. Pass kind: 'list' for a lightweight list or kind: 'project' (default) for a tracked project.",
+export const createList = defineTool({
+  name: "b4work_create_list",
+  title: "Add a list",
+  about: "Adds a list inside a Space.",
   effect: "adds",
   input: {
-    space: name().describe("Space that owns the list or project"),
+    space: name().describe("Space that owns the list"),
     name: line(100),
-    kind: projectKind().optional().describe("'list' or 'project' (defaults to 'project')"),
     description: z.string().max(2000).transform(cleanText).optional(),
-    status: projectStatus().optional(),
-    targetDate: day().optional().describe("Optional target date, YYYY-MM-DD"),
-    color: projectColor().optional(),
+    color: listColor().optional(),
   },
   async run({ space, ...values }, { api, changes }) {
     const names = await Names.load(api);
     const entry = await names.findSpace(space);
-    const change = await changes.run<Project>({
-      commandId: "projects.create",
+    const change = await changes.run<SpaceList>({
+      commandId: "lists.create",
       payload: { ...values, spaceId: entry.space.id },
     });
     if (change.queued) {
       return { id: change.requestId, status: change.status, message: "Waits for approval." };
     }
     return {
-      ...describeProjectRecord(change.result, names),
+      ...describeListRecord(change.result, names),
       batchId: change.batchId,
     };
   },
 });
 
-export const updateProject = defineTool({
-  name: "b4work_update_project",
-  title: "Change a list or project",
+export const updateList = defineTool({
+  name: "b4work_update_list",
+  title: "Change a list",
   about:
-    "Updates a list or project's name, kind ('list' or 'project' to promote/demote), description, status, target date, color, or archive state. Leave out what stays as it is; null clears targetDate.",
+    "Updates a list's name, description, color, or archive state. Leave out what stays as it is.",
   effect: "changes",
   input: {
-    project: name().describe("List or project name, slug, or ID"),
-    space: name()
-      .optional()
-      .describe("Space name when several Spaces have a list or project with this name"),
+    list: name().describe("List name, slug, or ID"),
+    space: name().optional().describe("Space name when several Spaces have a list with this name"),
     name: line(100).optional(),
-    kind: projectKind()
-      .optional()
-      .describe("'project' to promote a list, or 'list' to convert back"),
     description: z.string().max(2000).transform(cleanText).optional(),
-    status: projectStatus().optional(),
-    targetDate: day().nullable().optional().describe("Target date (YYYY-MM-DD), or null to clear"),
-    color: projectColor().optional(),
+    color: listColor().optional(),
     archived: z.boolean().optional(),
     expectedVersion: version().optional(),
   },
-  async run({ project, space, archived, ...values }, { api, changes }) {
+  async run({ list, space, archived, ...values }, { api, changes }) {
     const names = await Names.load(api);
     const spaceEntry = space ? await names.findSpace(space) : undefined;
-    const found = names.findProject(spaceEntry, project);
+    const found = names.findList(spaceEntry, list);
     const hasUpdate =
       archived !== undefined || Object.values(values).some((value) => value !== undefined);
     if (!hasUpdate) {
-      throw new Error("Say what to change on the project.");
+      throw new Error("Say what to change on the list.");
     }
-    const change = await changes.run<Project>({
-      commandId: "projects.update",
+    const change = await changes.run<SpaceList>({
+      commandId: "lists.update",
       payload: {
         ...values,
         ...(archived !== undefined
@@ -897,7 +833,7 @@ export const updateProject = defineTool({
       return { id: change.requestId, status: change.status, message: "Waits for approval." };
     }
     return {
-      ...describeProjectRecord(change.result, names),
+      ...describeListRecord(change.result, names),
       batchId: change.batchId,
     };
   },

@@ -33,7 +33,6 @@ import {
   type ItemType,
   inferItemLinkKind,
   isDateKey,
-  isOpenProjectStatus,
   isSameItemAgent,
   isSilentAgentReturn,
   itemAgentId,
@@ -41,12 +40,11 @@ import {
   MAX_DUPLICATE_SUBTASKS,
   MAX_ITEM_LINKS,
   NO_CYCLE_FILTER,
-  NO_PROJECT_FILTER,
+  NO_LIST_FILTER,
   nextRequestDates,
   normalizeDueAtToDayIso,
   normalizeItemLinkKey,
   normalizeStartTime,
-  type Project,
   parseScheduledForInput,
   plannedBoundsOf,
   type ReorderItemsInput,
@@ -58,6 +56,7 @@ import {
   readItemStartTime,
   readRequestFields,
   reconcileScheduleAndWaiting,
+  type SpaceList,
   type Status,
   type StatusGroup,
   type SubtaskCount,
@@ -446,21 +445,21 @@ function buildItemFilterClauses(
       params.push(...allowedSpaceIds);
     }
   }
-  if (filter.projectId !== undefined) {
-    const effectiveProjectSql =
-      "CASE WHEN parent.id IS NOT NULL AND parent.deleted_at IS NULL THEN COALESCE(i.project_id, parent.project_id) ELSE i.project_id END";
-    if (filter.projectId === null) {
+  if (filter.listId !== undefined) {
+    const effectiveListSql =
+      "CASE WHEN parent.id IS NOT NULL AND parent.deleted_at IS NULL THEN COALESCE(i.list_id, parent.list_id) ELSE i.list_id END";
+    if (filter.listId === null) {
       clauses.push(
-        `NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = ${effectiveProjectSql} AND p.deleted_at IS NULL)`,
+        `NOT EXISTS (SELECT 1 FROM lists l WHERE l.id = ${effectiveListSql} AND l.deleted_at IS NULL)`,
       );
     } else {
-      const projectChoices = toDistinctList(filter.projectId);
-      if (projectChoices.length > 0) {
+      const listChoices = toDistinctList(filter.listId);
+      if (listChoices.length > 0) {
         const orParts: string[] = [];
         const concreteIds: string[] = [];
         let wantsNone = false;
-        for (const choice of projectChoices) {
-          if (choice === NO_PROJECT_FILTER || choice === "null") {
+        for (const choice of listChoices) {
+          if (choice === NO_LIST_FILTER || choice === "null") {
             wantsNone = true;
           } else {
             concreteIds.push(choice);
@@ -468,11 +467,11 @@ function buildItemFilterClauses(
         }
         if (wantsNone) {
           orParts.push(
-            `NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = ${effectiveProjectSql} AND p.deleted_at IS NULL)`,
+            `NOT EXISTS (SELECT 1 FROM lists l WHERE l.id = ${effectiveListSql} AND l.deleted_at IS NULL)`,
           );
         }
         if (concreteIds.length > 0) {
-          orParts.push(`${effectiveProjectSql} IN (${placeholders(concreteIds)})`);
+          orParts.push(`${effectiveListSql} IN (${placeholders(concreteIds)})`);
           params.push(...concreteIds);
         }
         if (orParts.length > 0) {
@@ -932,9 +931,9 @@ export function countItemGroups(
          CASE
            WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
            WHEN st."group" = 'canceled' THEN 'canceled'
-           WHEN proj.id IS NOT NULL THEN proj.id
+           WHEN lst.id IS NOT NULL THEN lst.id
            ELSE 'none'
-         END AS projectKey,
+         END AS listKey,
          CASE
            WHEN ${IS_OPEN_SQL} THEN 'open'
            WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
@@ -946,7 +945,7 @@ export function countItemGroups(
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN items parent ON parent.id = i.parent_id
        LEFT JOIN cycles cyc ON cyc.id = i.cycle_id AND cyc.deleted_at IS NULL
-       LEFT JOIN projects proj ON proj.id = (CASE WHEN parent.id IS NOT NULL AND parent.deleted_at IS NULL THEN COALESCE(i.project_id, parent.project_id) ELSE i.project_id END) AND proj.deleted_at IS NULL
+       LEFT JOIN lists lst ON lst.id = (CASE WHEN parent.id IS NOT NULL AND parent.deleted_at IS NULL THEN COALESCE(i.list_id, parent.list_id) ELSE i.list_id END) AND lst.deleted_at IS NULL
        ${where}
        GROUP BY 1, 2, 3, 4, 5, 6, 7`,
     )
@@ -956,20 +955,20 @@ export function countItemGroups(
     waitingOnKey: string;
     scheduleKey: string;
     cycleKey: string;
-    projectKey: string;
+    listKey: string;
     stateKey: "open" | "done" | "canceled";
     cnt: number;
   }>;
 
   const cycleCounts: Record<string, number> = {};
-  const projectCounts: Record<string, number> = {};
+  const listCounts: Record<string, number> = {};
   const groupCounts: ItemGroupCounts = {
     status: {},
     priority: {},
     waitingOn: {},
     schedule: {},
     cycle: cycleCounts,
-    project: projectCounts,
+    list: listCounts,
   };
   let total = 0;
   let openCount = 0;
@@ -986,7 +985,7 @@ export function countItemGroups(
       (groupCounts.waitingOn[row.waitingOnKey] ?? 0) + row.cnt;
     groupCounts.schedule[row.scheduleKey] = (groupCounts.schedule[row.scheduleKey] ?? 0) + row.cnt;
     cycleCounts[row.cycleKey] = (cycleCounts[row.cycleKey] ?? 0) + row.cnt;
-    projectCounts[row.projectKey] = (projectCounts[row.projectKey] ?? 0) + row.cnt;
+    listCounts[row.listKey] = (listCounts[row.listKey] ?? 0) + row.cnt;
   }
   return { total, openCount, doneCount, canceledCount, groupCounts };
 }
@@ -1338,7 +1337,7 @@ function assertAgentCanReferenceItemFields(
   ctx: CoreContext,
   refs: {
     statusId?: string | null;
-    projectId?: string | null;
+    listId?: string | null;
     cycleId?: string | null;
     labelIds?: readonly string[];
     addLabelIds?: readonly string[];
@@ -1352,9 +1351,9 @@ function assertAgentCanReferenceItemFields(
       .get(refs.statusId) as { space_id: string } | undefined;
     if (row) ctx.assertAgentsAllowedForAgent(row.space_id);
   }
-  if (refs.projectId) {
-    const proj = ctx.getProject(refs.projectId);
-    if (proj) ctx.assertAgentsAllowedForAgent(proj.spaceId);
+  if (refs.listId) {
+    const list = ctx.getList(refs.listId);
+    if (list) ctx.assertAgentsAllowedForAgent(list.spaceId);
   }
   if (refs.cycleId) {
     const cyc = ctx.getCycle(refs.cycleId);
@@ -1420,16 +1419,16 @@ function createItemInternal(
     if (input.parentId) {
       parentForSpace = getItem(ctx, input.parentId);
     }
-    let resolvedProject: Project | null = null;
-    if (input.projectId !== undefined && input.projectId !== null) {
-      resolvedProject = ctx.getProject(input.projectId);
-      if (resolvedProject && options.actor?.type === "agent" && !options.humanApproved) {
-        ctx.assertAgentsAllowedForAgent(resolvedProject.spaceId);
+    let resolvedList: SpaceList | null = null;
+    if (input.listId !== undefined && input.listId !== null) {
+      resolvedList = ctx.getList(input.listId);
+      if (resolvedList && options.actor?.type === "agent" && !options.humanApproved) {
+        ctx.assertAgentsAllowedForAgent(resolvedList.spaceId);
       }
-    } else if (input.projectId === undefined && parentForSpace?.projectId) {
-      const inheritedProject = ctx.getProject(parentForSpace.projectId);
-      if (inheritedProject && inheritedProject.spaceId === parentForSpace.spaceId) {
-        resolvedProject = inheritedProject;
+    } else if (input.listId === undefined && parentForSpace?.listId) {
+      const inheritedList = ctx.getList(parentForSpace.listId);
+      if (inheritedList && inheritedList.spaceId === parentForSpace.spaceId) {
+        resolvedList = inheritedList;
       }
     }
     const spaceId =
@@ -1437,14 +1436,14 @@ function createItemInternal(
         ? input.spaceId
         : parentForSpace
           ? parentForSpace.spaceId
-          : (resolvedProject?.spaceId ?? null);
+          : (resolvedList?.spaceId ?? null);
 
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(spaceId);
       if (parentForSpace) ctx.assertAgentsAllowedForAgent(parentForSpace.spaceId);
       assertAgentCanReferenceItemFields(ctx, {
         statusId: input.statusId,
-        projectId: input.projectId,
+        listId: input.listId,
         cycleId: input.cycleId,
         labelIds: input.labelIds,
         blockedByIds: input.blockedByIds,
@@ -1452,8 +1451,8 @@ function createItemInternal(
       assertSpaceNotArchivedForAgent(ctx, spaceId, options);
     }
 
-    if (input.projectId !== undefined && input.projectId !== null && !resolvedProject) {
-      throw new B4WorkError("NOT_FOUND", `Project not found: ${input.projectId}`);
+    if (input.listId !== undefined && input.listId !== null && !resolvedList) {
+      throw new B4WorkError("NOT_FOUND", `List not found: ${input.listId}`);
     }
 
     if (input.parentId) {
@@ -1466,19 +1465,19 @@ function createItemInternal(
     if (spaceId !== null && !ctx.getSpace(spaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
-    if (spaceId !== null && input.projectId === null) {
+    if (spaceId !== null && input.listId === null) {
       throw new B4WorkError("VALIDATION", "Every item in a Space belongs to a list.");
     }
-    if (resolvedProject && (spaceId === null || resolvedProject.spaceId !== spaceId)) {
+    if (resolvedList && (spaceId === null || resolvedList.spaceId !== spaceId)) {
       throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
     }
-    if (spaceId !== null && !resolvedProject) {
-      resolvedProject = ctx.getDefaultListForSpace(spaceId);
-      if (!resolvedProject) {
+    if (spaceId !== null && !resolvedList) {
+      resolvedList = ctx.getDefaultListForSpace(spaceId);
+      if (!resolvedList) {
         throw new B4WorkError("VALIDATION", "This Space has no list yet.");
       }
     }
-    const projectId = spaceId !== null ? (resolvedProject?.id ?? null) : null;
+    const listId = spaceId !== null ? (resolvedList?.id ?? null) : null;
 
     let parsedScheduledFor: string | null = null;
     let parsedInlineStartTime: string | null = null;
@@ -1646,7 +1645,7 @@ function createItemInternal(
       waitingNote,
       agentRef: input.agentRef ?? null,
       repeatRule,
-      projectId,
+      listId,
       cycleId,
       labelIds,
       blockedByIds,
@@ -1673,7 +1672,7 @@ function createItemInternal(
       .prepare(
         `INSERT INTO items
           (id, space_id, type, title, description, status_id, priority,
-           waiting_on, waiting_note, agent_ref, repeat_rule_json, project_id, cycle_id, label_ids_json,
+           waiting_on, waiting_note, agent_ref, repeat_rule_json, list_id, cycle_id, label_ids_json,
            blocked_by_ids_json, scheduled_for, due_at, estimated_minutes, day_slot,
            parent_id, position, sibling_position, fields_json, meta_json,
            source, external_ref, version, completed_at, archived_at, deleted_at,
@@ -1692,7 +1691,7 @@ function createItemInternal(
         item.waitingNote,
         item.agentRef,
         item.repeatRule ? JSON.stringify(item.repeatRule) : null,
-        item.projectId ?? null,
+        item.listId ?? null,
         item.cycleId,
         JSON.stringify(item.labelIds),
         JSON.stringify(item.blockedByIds),
@@ -1829,7 +1828,6 @@ function mergeItemMoveEffects(
     movedPagesCount?: number;
     droppedLabels?: readonly string[];
     droppedCycles?: readonly string[];
-    droppedProjects?: readonly string[];
   },
 ): void {
   if (delta.movedPagesCount && delta.movedPagesCount > 0) {
@@ -1848,15 +1846,6 @@ function mergeItemMoveEffects(
     }
     if (!target.droppedCycleName) {
       target.droppedCycleName = target.droppedCycles[0] ?? null;
-    }
-  }
-  if (delta.droppedProjects && delta.droppedProjects.length > 0) {
-    if (!target.droppedProjects) target.droppedProjects = [];
-    for (const name of delta.droppedProjects) {
-      if (!target.droppedProjects.includes(name)) target.droppedProjects.push(name);
-    }
-    if (!target.droppedProjectName) {
-      target.droppedProjectName = target.droppedProjects[0] ?? null;
     }
   }
 }
@@ -2388,49 +2377,49 @@ function updateItemInternal(
 
     // Strict Space -> List hierarchy: every item in a Space always belongs to a list.
     // Moving to another Space defaults to the destination Space's default list unless explicitly set;
-    // moving out of a Space clears projectId; re-parenting inherits the new parent's list.
-    const existingProjectId = existing.projectId ?? null;
-    let nextProjectId: string | null;
+    // moving out of a Space clears listId; re-parenting inherits the new parent's list.
+    const existingListId = existing.listId ?? null;
+    let nextListId: string | null;
     if (nextSpaceId === null) {
-      if (patch.projectId !== undefined && patch.projectId !== null) {
+      if (patch.listId !== undefined && patch.listId !== null) {
         throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
       }
-      nextProjectId = null;
-    } else if (patch.projectId === null) {
+      nextListId = null;
+    } else if (patch.listId === null) {
       throw new B4WorkError(
         "VALIDATION",
         "Every item in a Space belongs to a list. Move it to another list or remove it from the Space instead.",
       );
-    } else if (patch.projectId !== undefined) {
-      nextProjectId = patch.projectId;
+    } else if (patch.listId !== undefined) {
+      nextListId = patch.listId;
     } else if (spaceChanged) {
-      nextProjectId = ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
+      nextListId = ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
     } else {
-      nextProjectId = existingProjectId ?? ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
+      nextListId = existingListId ?? ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
     }
     if (
       !cascade.fromParent &&
-      patch.projectId === undefined &&
+      patch.listId === undefined &&
       patch.parentId !== undefined &&
       patch.parentId !== null &&
       patch.parentId !== existing.parentId
     ) {
       const nextParent = getItem(ctx, patch.parentId);
-      if (nextParent && nextParent.spaceId === nextSpaceId && nextParent.projectId) {
-        nextProjectId = nextParent.projectId;
+      if (nextParent && nextParent.spaceId === nextSpaceId && nextParent.listId) {
+        nextListId = nextParent.listId;
       }
     }
     if (
-      patch.projectId !== undefined &&
-      nextProjectId !== null &&
-      (nextProjectId !== existingProjectId || spaceChanged)
+      patch.listId !== undefined &&
+      nextListId !== null &&
+      (nextListId !== existingListId || spaceChanged)
     ) {
-      const proj = ctx.getProject(nextProjectId);
-      if (!proj) throw new B4WorkError("NOT_FOUND", `List not found: ${nextProjectId}`);
+      const list = ctx.getList(nextListId);
+      if (!list) throw new B4WorkError("NOT_FOUND", `List not found: ${nextListId}`);
       if (options.actor?.type === "agent" && !options.humanApproved) {
-        ctx.assertAgentsAllowedForAgent(proj.spaceId);
+        ctx.assertAgentsAllowedForAgent(list.spaceId);
       }
-      if (proj.spaceId !== nextSpaceId) {
+      if (list.spaceId !== nextSpaceId) {
         throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
       }
     }
@@ -2494,16 +2483,6 @@ function updateItemInternal(
       nextCycleId === null
         ? (ctx.getCycle(existing.cycleId)?.name ?? null)
         : null;
-
-    const droppedProjectName = (() => {
-      if (!spaceChanged || patch.projectId !== undefined || existingProjectId === null) {
-        return null;
-      }
-      const existingProj = ctx.getProject(existingProjectId);
-      if (!existingProj) return null;
-      // Only mention a promoted Project staying behind (plain lists automatically map to the destination's default list).
-      return existingProj.kind === "project" ? existingProj.name : null;
-    })();
 
     const droppedLabelNames = spaceMoveRemap ? spaceMoveRemap.droppedLabelNames : [];
 
@@ -2802,7 +2781,7 @@ function updateItemInternal(
       waitingNote: nextWaitingNote,
       agentRef: nextAgentRef,
       repeatRule: nextRepeatRule,
-      projectId: nextProjectId,
+      listId: nextListId,
       cycleId: nextCycleId,
       labelIds: nextLabelIds,
       blockedByIds: nextBlockedByIds,
@@ -2874,11 +2853,11 @@ function updateItemInternal(
     }
 
     // Identify subtask cascades BEFORE recording parent event so parent + subtasks share one undoable batchId
-    const projectChanged = nextProjectId !== existingProjectId;
+    const listChanged = nextListId !== existingListId;
     const needsDescendants =
       !cascade.fromParent &&
       (spaceChanged ||
-        projectChanged ||
+        listChanged ||
         transitionedToArchived ||
         transitionedToUnarchived ||
         transitionedToCanceled ||
@@ -2887,9 +2866,9 @@ function updateItemInternal(
     const moveSubtasks = spaceChanged
       ? descendants.filter((sub) => sub.spaceId !== nextSpaceId)
       : [];
-    const syncProjectSubtasks =
-      !spaceChanged && projectChanged
-        ? descendants.filter((sub) => (sub.projectId ?? null) !== nextProjectId)
+    const syncListSubtasks =
+      !spaceChanged && listChanged
+        ? descendants.filter((sub) => (sub.listId ?? null) !== nextListId)
         : [];
     const archiveSubtasks = transitionedToArchived
       ? descendants.filter((sub) => sub.archivedAt === null)
@@ -2916,7 +2895,7 @@ function updateItemInternal(
 
     const willCascadeSubtasks =
       moveSubtasks.length > 0 ||
-      syncProjectSubtasks.length > 0 ||
+      syncListSubtasks.length > 0 ||
       archiveSubtasks.length > 0 ||
       unarchiveSubtasks.length > 0 ||
       cancelSubtasks.length > 0;
@@ -3008,7 +2987,6 @@ function updateItemInternal(
         movedPagesCount,
         droppedLabels: droppedLabelNames,
         droppedCycles: droppedCycleName ? [droppedCycleName] : [],
-        droppedProjects: droppedProjectName ? [droppedProjectName] : [],
       });
     }
 
@@ -3029,8 +3007,6 @@ function updateItemInternal(
             droppedLabels: [],
             droppedCycleName: null,
             droppedCycles: [],
-            droppedProjectName: null,
-            droppedProjects: [],
             archivedBecauseNoCanceledStatus: false,
             openSubtaskIds: [],
           };
@@ -3039,7 +3015,7 @@ function updateItemInternal(
             sub.id,
             {
               spaceId: nextSpaceId,
-              ...(nextProjectId !== null ? { projectId: nextProjectId } : {}),
+              ...(nextListId !== null ? { listId: nextListId } : {}),
             },
             { ...childOpts, itemEffects: subEffects },
             { fromParent: true },
@@ -3051,12 +3027,12 @@ function updateItemInternal(
         }
       }
 
-      if (syncProjectSubtasks.length > 0) {
-        for (const sub of syncProjectSubtasks) {
+      if (syncListSubtasks.length > 0) {
+        for (const sub of syncListSubtasks) {
           const curSub = getItem(ctx, sub.id);
-          if (!curSub || (curSub.projectId ?? null) === nextProjectId) continue;
+          if (!curSub || (curSub.listId ?? null) === nextListId) continue;
           const prevVersion = curSub.version;
-          const res = updateItemInternal(ctx, curSub.id, { projectId: nextProjectId }, childOpts, {
+          const res = updateItemInternal(ctx, curSub.id, { listId: nextListId }, childOpts, {
             fromParent: true,
           });
           if (res.version !== prevVersion) changedSubtaskIds.add(curSub.id);
@@ -3325,25 +3301,20 @@ function resolveCarriedCycleId(
 }
 
 /**
- * Carries a list/project forward to a spawned occurrence while it still exists in the same Space,
- * is not archived, and (for tracked projects) has an open status (`planned`, `active`, or `paused`).
- * Otherwise falls back to the Space's active default list so Space items never lose their list.
+ * Carries a list forward to a spawned occurrence while it still exists in the same Space
+ * and is not archived. Otherwise falls back to the Space's active default list so Space items
+ * never lose their list.
  */
-function resolveCarriedProjectId(
+function resolveCarriedListId(
   ctx: CoreContext,
   spaceId: string | null,
-  projectId: string | null | undefined,
+  listId: string | null | undefined,
 ): string | null {
   if (!spaceId) return null;
-  if (projectId) {
-    const project = ctx.getProject(projectId);
-    if (
-      project &&
-      project.spaceId === spaceId &&
-      project.archivedAt === null &&
-      (project.kind === "list" || isOpenProjectStatus(project.status))
-    ) {
-      return project.id;
+  if (listId) {
+    const list = ctx.getList(listId);
+    if (list && list.spaceId === spaceId && list.archivedAt === null) {
+      return list.id;
     }
   }
   return ctx.getDefaultListForSpace(spaceId)?.id ?? null;
@@ -3816,11 +3787,7 @@ function spawnNextRecurringOccurrence(
 
   const targetParentDateKey =
     nextInput.scheduledFor ?? nextInput.dueAt?.slice(0, 10) ?? nextDateKey;
-  nextInput.projectId = resolveCarriedProjectId(
-    ctx,
-    completedItem.spaceId,
-    completedItem.projectId,
-  );
+  nextInput.listId = resolveCarriedListId(ctx, completedItem.spaceId, completedItem.listId);
   nextInput.cycleId = resolveCarriedCycleId(
     ctx,
     completedItem.spaceId,
@@ -3886,10 +3853,10 @@ function spawnNextRecurringOccurrence(
       const nextSubScheduledFor =
         sub.scheduledFor !== null ? shiftDateKey(sub.scheduledFor, deltaDays) : null;
       const nextSubDueAt = sub.dueAt !== null ? shiftIsoByDays(sub.dueAt, deltaDays) : null;
-      const nextSubProjectId = resolveCarriedProjectId(
+      const nextSubListId = resolveCarriedListId(
         ctx,
         completedItem.spaceId,
-        sub.projectId ?? completedItem.projectId,
+        sub.listId ?? completedItem.listId,
       );
       const nextSubCycleId = resolveCarriedCycleId(
         ctx,
@@ -3923,7 +3890,7 @@ function spawnNextRecurringOccurrence(
           description: uncheckChecklistBoxes(sub.description),
           priority: sub.priority,
           statusId: defaultSubtaskStatusId,
-          projectId: nextSubProjectId,
+          listId: nextSubListId,
           cycleId: nextSubCycleId,
           labelIds: filterValidLabelsForSpaceMove(ctx, sub.labelIds, completedItem.spaceId),
           blockedByIds: inlineBlockedByIds,
@@ -4329,7 +4296,6 @@ export function bulkUpdateItems(
     const openSubtaskIdSet = new Set<string>();
     const droppedLabels: string[] = [];
     const droppedCycles: string[] = [];
-    const droppedProjects: string[] = [];
     const detachedParents: string[] = [];
     let movedPagesCount = 0;
     let archivedCanceledCount = 0;
@@ -4370,8 +4336,6 @@ export function bulkUpdateItems(
         droppedLabels: [...bulkRemapDropped],
         droppedCycleName: null,
         droppedCycles: [],
-        droppedProjectName: null,
-        droppedProjects: [],
         detachedFromParentTitle: null,
         archivedBecauseNoCanceledStatus: false,
         endedRepeatCount: 0,
@@ -4392,9 +4356,6 @@ export function bulkUpdateItems(
       }
       for (const cycle of perItemEffects.droppedCycles ?? []) {
         if (!droppedCycles.includes(cycle)) droppedCycles.push(cycle);
-      }
-      for (const proj of perItemEffects.droppedProjects ?? []) {
-        if (!droppedProjects.includes(proj)) droppedProjects.push(proj);
       }
       if (
         perItemEffects.detachedFromParentTitle &&
@@ -4430,7 +4391,6 @@ export function bulkUpdateItems(
       ...(movedPagesCount > 0 ? { movedPagesCount } : {}),
       ...(droppedLabels.length > 0 ? { droppedLabels } : {}),
       ...(droppedCycles.length > 0 ? { droppedCycles } : {}),
-      ...(droppedProjects.length > 0 ? { droppedProjects } : {}),
       ...(detachedParents.length > 0 ? { detachedParents } : {}),
       ...(archivedCanceledCount > 0 ? { archivedCanceledCount } : {}),
       ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
@@ -4467,27 +4427,27 @@ function archiveDoneCutoffs(dateKey: string) {
 
 export function previewArchiveDoneItems(
   ctx: CoreContext,
-  input: { spaceId: string; statusId: string; projectId?: string; dateKey?: string },
+  input: { spaceId: string; statusId: string; listId?: string; dateKey?: string },
 ): ArchiveDoneItemsPreview {
   const status = assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
-  let scopedProjectId: string | null = null;
-  if (input.projectId) {
-    const project = ctx.getProject(input.projectId);
-    if (!project || project.spaceId !== input.spaceId) {
-      throw new B4WorkError("NOT_FOUND", `Project not found in Space: ${input.projectId}`);
+  let scopedListId: string | null = null;
+  if (input.listId) {
+    const list = ctx.getList(input.listId);
+    if (!list || list.spaceId !== input.spaceId) {
+      throw new B4WorkError("NOT_FOUND", `List not found in Space: ${input.listId}`);
     }
-    scopedProjectId = project.id;
+    scopedListId = list.id;
   }
   const dateKey = input.dateKey ?? ctx.todayDateKey();
   const cutoffs = archiveDoneCutoffs(dateKey);
-  const projectClause = scopedProjectId ? "AND i.project_id = ?" : "";
+  const listClause = scopedListId ? "AND i.list_id = ?" : "";
   const queryParams: string[] = [
     startOfDay(cutoffs.week),
     startOfDay(cutoffs.month),
     startOfDay(cutoffs.three_months),
     input.spaceId,
     input.statusId,
-    ...(scopedProjectId ? [scopedProjectId] : []),
+    ...(scopedListId ? [scopedListId] : []),
   ];
   const row = ctx.conn.db
     .prepare(
@@ -4502,7 +4462,7 @@ export function previewArchiveDoneItems(
          AND i.archived_at IS NULL
          AND i.space_id = ?
          AND i.status_id = ?
-         ${projectClause}
+         ${listClause}
          AND ${IS_TOP_LEVEL_SQL}`,
     )
     .get(...queryParams) as {
@@ -4516,7 +4476,7 @@ export function previewArchiveDoneItems(
     spaceId: input.spaceId,
     statusId: status.id,
     statusName: status.name,
-    ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+    ...(scopedListId ? { listId: scopedListId } : {}),
     dateKey,
     counts: {
       week: row.weekCount,
@@ -4539,23 +4499,23 @@ export function archiveDoneItems(
   }
   return ctx.conn.transaction(() => {
     assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
-    let scopedProjectId: string | null = null;
-    if (input.projectId) {
-      const project = ctx.getProject(input.projectId);
-      if (!project || project.spaceId !== input.spaceId) {
-        throw new B4WorkError("NOT_FOUND", `Project not found in Space: ${input.projectId}`);
+    let scopedListId: string | null = null;
+    if (input.listId) {
+      const list = ctx.getList(input.listId);
+      if (!list || list.spaceId !== input.spaceId) {
+        throw new B4WorkError("NOT_FOUND", `List not found in Space: ${input.listId}`);
       }
-      scopedProjectId = project.id;
+      scopedListId = list.id;
     }
     const dateKey = input.dateKey ?? ctx.todayDateKey();
     const cutoffs = archiveDoneCutoffs(dateKey);
     const cutoffDateKey = input.olderThan === "all" ? null : cutoffs[input.olderThan];
     const cutoffIso = cutoffDateKey ? startOfDay(cutoffDateKey) : null;
-    const projectClause = scopedProjectId ? "AND i.project_id = ?" : "";
+    const listClause = scopedListId ? "AND i.list_id = ?" : "";
     const queryParams: string[] = [
       input.spaceId,
       input.statusId,
-      ...(scopedProjectId ? [scopedProjectId] : []),
+      ...(scopedListId ? [scopedListId] : []),
       ...(cutoffIso ? [cutoffIso] : []),
     ];
 
@@ -4568,7 +4528,7 @@ export function archiveDoneItems(
            AND i.archived_at IS NULL
            AND i.space_id = ?
            AND i.status_id = ?
-           ${projectClause}
+           ${listClause}
            AND ${IS_TOP_LEVEL_SQL}
            ${cutoffIso ? "AND i.completed_at IS NOT NULL AND i.completed_at < ?" : ""}
          ORDER BY i.completed_at ASC, i.id ASC`,
@@ -4832,7 +4792,7 @@ export function instantiateItemTemplate(
         statusId: resolvedStatusId,
         priority: template.priority,
         labelIds: validLabelIds,
-        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+        ...(input.listId !== undefined ? { listId: input.listId } : {}),
         cycleId: input.cycleId ?? null,
         scheduledFor: input.scheduledFor ?? null,
         dueAt: input.dueAt ?? null,
@@ -4943,8 +4903,8 @@ export function duplicateItem(
           : defaultOpen.id;
     }
 
-    // Carry projectId when the project is still active and open in the same Space
-    const targetProjectId = resolveCarriedProjectId(ctx, source.spaceId, source.projectId);
+    // Carry listId when the list is still active in the same Space
+    const targetListId = resolveCarriedListId(ctx, source.spaceId, source.listId);
 
     // Carry cycleId only when cycles module is enabled for the Space and the cycle is still active in that Space
     let targetCycleId: string | null = null;
@@ -5000,7 +4960,7 @@ export function duplicateItem(
         description: source.description,
         statusId: targetParentStatusId,
         priority: source.priority,
-        projectId: targetProjectId,
+        listId: targetListId,
         cycleId: targetCycleId,
         labelIds: parentLabels,
         blockedByIds: [],
@@ -5582,7 +5542,7 @@ export function applyItemFieldMap(
     .prepare(
       `UPDATE items
        SET space_id = ?, type = ?, title = ?, description = ?, status_id = ?, priority = ?,
-           waiting_on = ?, waiting_note = ?, agent_ref = ?, repeat_rule_json = ?, project_id = ?, cycle_id = ?,
+           waiting_on = ?, waiting_note = ?, agent_ref = ?, repeat_rule_json = ?, list_id = ?, cycle_id = ?,
            label_ids_json = ?, blocked_by_ids_json = ?, scheduled_for = ?, due_at = ?,
            estimated_minutes = ?, day_slot = ?, parent_id = ?, position = ?, sibling_position = ?,
            fields_json = ?, meta_json = ?, completed_at = ?, archived_at = ?, deleted_at = ?,
@@ -5600,7 +5560,7 @@ export function applyItemFieldMap(
       updated.waitingNote,
       updated.agentRef,
       updated.repeatRule ? JSON.stringify(updated.repeatRule) : null,
-      updated.projectId ?? null,
+      updated.listId ?? null,
       updated.cycleId,
       JSON.stringify(updated.labelIds),
       JSON.stringify(updated.blockedByIds),
@@ -5942,7 +5902,7 @@ export function createItemsPlan(
     waitingNote?: CreateItemInput["waitingNote"];
     agentRef?: CreateItemInput["agentRef"];
     repeatRule?: CreateItemInput["repeatRule"];
-    projectId?: CreateItemInput["projectId"];
+    listId?: CreateItemInput["listId"];
     cycleId?: CreateItemInput["cycleId"];
     labelIds?: string[];
     blockedByIds?: string[];
@@ -5973,18 +5933,18 @@ export function createItemsPlan(
           throw crossSpaceSubtaskError(ctx, existingParent.spaceId);
         }
       }
-      let inferredProjectSpaceId: string | null | undefined;
-      if (rawItem.projectId) {
-        const proj = ctx.getProject(rawItem.projectId);
-        if (!proj) throw new B4WorkError("NOT_FOUND", `Project not found: ${rawItem.projectId}`);
-        inferredProjectSpaceId = proj.spaceId;
+      let inferredListSpaceId: string | null | undefined;
+      if (rawItem.listId) {
+        const list = ctx.getList(rawItem.listId);
+        if (!list) throw new B4WorkError("NOT_FOUND", `List not found: ${rawItem.listId}`);
+        inferredListSpaceId = list.spaceId;
       }
       const spaceId =
         rawItem.spaceId !== undefined
           ? rawItem.spaceId
           : existingParent
             ? existingParent.spaceId
-            : (inferredProjectSpaceId ?? null);
+            : (inferredListSpaceId ?? null);
 
       const parentNode: PlanNode = {
         key: rawItem.key,
@@ -6001,7 +5961,7 @@ export function createItemsPlan(
         waitingNote: rawItem.waitingNote,
         agentRef: rawItem.agentRef,
         repeatRule: rawItem.repeatRule,
-        projectId: rawItem.projectId,
+        listId: rawItem.listId,
         cycleId: rawItem.cycleId,
         labelIds: rawItem.labelIds,
         blockedByIds: rawItem.blockedByIds,
@@ -6036,7 +5996,7 @@ export function createItemsPlan(
           waitingNote: rawSub.waitingNote,
           agentRef: rawSub.agentRef,
           repeatRule: rawSub.repeatRule,
-          projectId: rawSub.projectId,
+          listId: rawSub.listId,
           cycleId: rawSub.cycleId,
           labelIds: rawSub.labelIds,
           blockedByIds: rawSub.blockedByIds,
@@ -6238,7 +6198,7 @@ export function createItemsPlan(
           waitingNote: node.waitingNote,
           agentRef: node.agentRef,
           repeatRule: node.repeatRule,
-          projectId: node.projectId,
+          listId: node.listId,
           cycleId: node.cycleId,
           labelIds: node.labelIds,
           blockedByIds: resolvedBlockedByIds.length > 0 ? resolvedBlockedByIds : undefined,

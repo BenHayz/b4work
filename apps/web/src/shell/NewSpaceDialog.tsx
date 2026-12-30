@@ -27,7 +27,7 @@ export function NewSpaceDialog(props: {
     meta: { showsOwnError: true },
     onSuccess: async ({ space }) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.spaceListsPrefix });
       props.onCreated(space.slug);
     },
   });
@@ -50,7 +50,7 @@ export function NewSpaceDialog(props: {
     >
       <p>
         A Space keeps what belongs together in one place, such as work or your home. It starts with
-        a General list that you can rename or turn into a project anytime.
+        a General list that you can rename anytime.
       </p>
       <form
         id={formId}

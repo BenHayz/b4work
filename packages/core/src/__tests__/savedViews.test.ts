@@ -31,7 +31,7 @@ describe("Saved views of a Space", () => {
   const newDefaults = {
     statusGroups: [],
     noLabel: false,
-    projectIds: [],
+    listIds: [],
     planned: [],
     estimates: [],
     createdWindow: "any",

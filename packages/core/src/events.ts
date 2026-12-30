@@ -61,6 +61,12 @@ import {
 import { applyLabelFieldMap, filterValidLabelsForSpaceMove, getLabelRaw } from "./labels.ts";
 import { placeInList } from "./listOrder.ts";
 import {
+  applyListFieldMap,
+  applyListsOrderPatchReverse,
+  countActiveListsInSpace,
+  getListRaw,
+} from "./lists.ts";
+import {
   deepEqual,
   type EventRow,
   isReversibleEvent,
@@ -83,12 +89,6 @@ import {
   PAGE_TEMPLATE_PATCH_KEYS,
 } from "./pageTemplates.ts";
 import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
-import {
-  applyProjectFieldMap,
-  applyProjectsOrderPatchReverse,
-  countActiveListsInSpace,
-  getProjectRaw,
-} from "./projects.ts";
 import {
   applySmartViewPatchReverse,
   getSmartViewRaw,
@@ -330,7 +330,7 @@ export function listBatches(
            COUNT(*) = 2
            AND MAX(actor_type = 'user')
            AND SUM(CASE WHEN action = 'space.created' THEN 1 ELSE 0 END) = 1
-           AND SUM(CASE WHEN action = 'project.created' THEN 1 ELSE 0 END) = 1
+           AND SUM(CASE WHEN action IN ('list.created', 'project.created') THEN 1 ELSE 0 END) = 1
          )
        )
          OR MAX(actor_type = 'agent')
@@ -1023,8 +1023,9 @@ function undoEventRow(
         applyHabitsReorderReverse(ctx, patchBefore, patchAfter);
         break;
       }
+      case "list":
       case "project": {
-        const deletedAt = applyProjectPatchReverse(
+        const deletedAt = applyListPatchReverse(
           ctx,
           row.entity_id,
           row.action,
@@ -1038,8 +1039,9 @@ function undoEventRow(
         }
         break;
       }
+      case "lists":
       case "projects": {
-        applyProjectsOrderPatchReverse(ctx, patchBefore, patchAfter);
+        applyListsOrderPatchReverse(ctx, patchBefore, patchAfter);
         break;
       }
       case "cycle": {
@@ -1126,8 +1128,10 @@ function undoEventRow(
       item: "item",
       page: "page",
       space: "Space",
-      project: "project",
-      projects: "project order",
+      list: "list",
+      lists: "list order",
+      project: "list",
+      projects: "list order",
       status: "status",
       field_def: "custom field",
       habit: "habit",
@@ -1206,7 +1210,7 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         row.patch_before_json?.includes(id) &&
         !row.patch_after_json?.includes(id),
     );
-  const listItemsThatLostProject = () =>
+  const listItemsThatLostList = () =>
     others.filter((row) => {
       if (row.action !== "item.updated") return false;
       const beforeObj = row.patch_before_json
@@ -1215,7 +1219,10 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       const afterObj = row.patch_after_json
         ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
         : null;
-      return beforeObj?.projectId === id && afterObj?.projectId !== id;
+      return (
+        (beforeObj?.listId === id && afterObj?.listId !== id) ||
+        (beforeObj?.projectId === id && afterObj?.projectId !== id)
+      );
     });
 
   const listItemsThatLostCycle = () =>
@@ -1494,16 +1501,18 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       return listItemsThatLostIt();
     case "space.created":
       return others.filter((row) => {
-        if (row.action !== "project.created") return false;
+        if (row.action !== "list.created" && row.action !== "project.created") return false;
         const afterObj = row.patch_after_json
           ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
           : null;
         return afterObj?.spaceId === id;
       });
+    case "list.deleted":
     case "project.deleted": {
       const deletedItems = others.filter((row) => row.action === "item.deleted");
-      return deletedItems.length > 0 ? deletedItems : listItemsThatLostProject();
+      return deletedItems.length > 0 ? deletedItems : listItemsThatLostList();
     }
+    case "list.restored":
     case "project.restored":
       return others.filter((row) => {
         if (row.action === "item.restored") return true;
@@ -1514,7 +1523,10 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         const afterObj = row.patch_after_json
           ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
           : null;
-        return afterObj?.projectId === id && beforeObj?.projectId !== id;
+        return (
+          (afterObj?.listId === id && beforeObj?.listId !== id) ||
+          (afterObj?.projectId === id && beforeObj?.projectId !== id)
+        );
       });
     case "cycle.deleted":
       return listItemsThatLostCycle();
@@ -1947,7 +1959,7 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
   if (
     firstEntity.action === "space.created" &&
     entityRows.length === 2 &&
-    secondEntity.action === "project.created"
+    (secondEntity.action === "list.created" || secondEntity.action === "project.created")
   ) {
     return firstEntity.summary;
   }
@@ -2459,6 +2471,7 @@ const CACHEABLE_SPACE_ENTITY_TYPES = new Set([
   "page",
   "habit",
   "habit_entries",
+  "list",
   "project",
   "cycle",
   "label",
@@ -2598,12 +2611,14 @@ export function resolveEntitySpaceIds(
       }
       return [null];
     }
+    case "list":
     case "project": {
-      const row = ctx.conn.db.prepare("SELECT space_id FROM projects WHERE id = ?").get(entityId) as
+      const row = ctx.conn.db.prepare("SELECT space_id FROM lists WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
       return store(row ? [row.space_id] : []);
     }
+    case "lists":
     case "projects": {
       return entityId ? [entityId] : [];
     }
@@ -2814,8 +2829,9 @@ function loadEntityRecordRaw(
       return (getPageRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
     case "space":
       return (getSpaceRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
+    case "list":
     case "project":
-      return (getProjectRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
+      return (getListRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
     case "habit":
       return (getHabitRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
     case "cycle":
@@ -3099,8 +3115,8 @@ function findUserCreationProtection(
     return null;
   }
 
-  if (row.action === "project.created") {
-    const current = getEntityStateForPlan(ctx, "project", row.entity_id, virtual);
+  if (row.action === "list.created" || row.action === "project.created") {
+    const current = getEntityStateForPlan(ctx, row.entity_type, row.entity_id, virtual);
     if (!current || current.deletedAt !== null) return null;
     const title = String(current.name ?? row.entity_id);
     const spaceId = (current.spaceId as string | null | undefined) ?? null;
@@ -3109,7 +3125,7 @@ function findUserCreationProtection(
       .prepare(
         `SELECT i.id FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
-         WHERE i.project_id = ?
+         WHERE i.list_id = ?
            AND i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)`,
       )
@@ -3120,14 +3136,18 @@ function findUserCreationProtection(
       if (virtual?.deletedIds.has(key)) continue;
       if (virtual?.states.has(key)) {
         const v = virtual.states.get(key);
-        if (!v || v.deletedAt !== null || v.projectId !== row.entity_id) continue;
+        if (!v || v.deletedAt !== null || (v.listId ?? v.projectId) !== row.entity_id) continue;
       }
       remainingIds.add(itemRow.id);
     }
     if (virtual) {
       for (const [key, state] of virtual.states) {
         if (!key.startsWith("item:") || virtual.deletedIds.has(key)) continue;
-        if (state && state.deletedAt === null && state.projectId === row.entity_id) {
+        if (
+          state &&
+          state.deletedAt === null &&
+          (state.listId ?? state.projectId) === row.entity_id
+        ) {
           remainingIds.add(key.slice("item:".length));
         }
       }
@@ -3135,7 +3155,7 @@ function findUserCreationProtection(
     if (remainingIds.size > 0) {
       return {
         id: row.entity_id,
-        entityType: "project",
+        entityType: "list",
         title,
         spaceId,
         reason: `“${title}” stays, because it still has items you kept or added`,
@@ -3153,12 +3173,16 @@ function findUserCreationProtection(
       const ids = ctx.conn.db
         .prepare(`SELECT id FROM ${table} WHERE space_id = ? AND deleted_at IS NULL`)
         .all(row.entity_id) as Array<{ id: string }>;
-      return ids.some((r) => !virtual?.deletedIds.has(stateKey(entityType, r.id)));
+      return ids.some(
+        (r) =>
+          !virtual?.deletedIds.has(stateKey(entityType, r.id)) &&
+          !(entityType === "list" && virtual?.deletedIds.has(stateKey("project", r.id))),
+      );
     };
     if (
       hasRemaining("items", "item") ||
       hasRemaining("pages", "page") ||
-      hasRemaining("projects", "project") ||
+      hasRemaining("lists", "list") ||
       hasRemaining("habits", "habit") ||
       hasRemaining("cycles", "cycle")
     ) {
@@ -3180,6 +3204,7 @@ const SOFT_DELETE_CREATE_ACTIONS = new Set([
   "item.created",
   "page.created",
   "space.created",
+  "list.created",
   "project.created",
   "habit.created",
   "cycle.created",
@@ -3201,6 +3226,7 @@ const SOFT_DELETE_ACTIONS = new Set([
   "item.deleted",
   "page.deleted",
   "space.deleted",
+  "list.deleted",
   "project.deleted",
   "habit.deleted",
   "cycle.deleted",
@@ -3229,6 +3255,7 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "item.updated",
   "page.updated",
   "space.updated",
+  "list.updated",
   "project.updated",
   "habit.updated",
   "cycle.updated",
@@ -3248,6 +3275,7 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "item.restored",
   "page.restored",
   "space.restored",
+  "list.restored",
   "project.restored",
   "habit.restored",
   "cycle.restored",
@@ -3856,35 +3884,41 @@ function planBatchEvent(
           };
         }
       }
-    } else if (row.entity_type === "project") {
+    } else if (row.entity_type === "list" || row.entity_type === "project") {
       if (typeof current.spaceId === "string" && !isSpaceActiveForPlan(current.spaceId)) {
         return {
           kind: "skipped",
           item: {
             id: row.entity_id,
-            entityType: "project",
+            entityType: "list",
             title: meta.title,
             spaceId: meta.spaceId,
             reason:
-              "Can't put this project back because its Space is in the Trash. Restore the Space first.",
+              "Can't put this list back because its Space is in the Trash. Restore the Space first.",
           },
         };
       }
       if (typeof current.spaceId === "string" && typeof current.slug === "string") {
-        const dupProjects = ctx.conn.db
+        const dupLists = ctx.conn.db
           .prepare(
-            "SELECT id FROM projects WHERE space_id = ? AND slug = ? AND deleted_at IS NULL AND id != ?",
+            "SELECT id FROM lists WHERE space_id = ? AND slug = ? AND deleted_at IS NULL AND id != ?",
           )
           .all(current.spaceId, current.slug, row.entity_id) as Array<{ id: string }>;
-        if (dupProjects.some((r) => !virtual?.deletedIds.has(stateKey("project", r.id)))) {
+        if (
+          dupLists.some(
+            (r) =>
+              !virtual?.deletedIds.has(stateKey("list", r.id)) &&
+              !virtual?.deletedIds.has(stateKey("project", r.id)),
+          )
+        ) {
           return {
             kind: "skipped",
             item: {
               id: row.entity_id,
-              entityType: "project",
+              entityType: "list",
               title: meta.title,
               spaceId: meta.spaceId,
-              reason: `Can't put "${meta.title}" back because another project in this Space already uses that address.`,
+              reason: `Can't put "${meta.title}" back because another list in this Space already uses that address.`,
             },
           };
         }
@@ -4345,8 +4379,12 @@ function planBatchEvent(
       };
     }
 
-    // Space and Project settings are compared key-by-key so unrelated settings changes never conflict
-    if (row.entity_type === "space" || row.entity_type === "project") {
+    // Space and List settings are compared key-by-key so unrelated settings changes never conflict
+    if (
+      row.entity_type === "space" ||
+      row.entity_type === "list" ||
+      row.entity_type === "project"
+    ) {
       const { settings: settingsBefore, ...beforeTop } = patchBefore;
       const { settings: settingsAfter, ...afterTop } = patchAfter;
       const settingsDiff = changedSettings(
@@ -4644,7 +4682,7 @@ function planBatchEvent(
       }
     }
 
-    // Preserve Space <-> Status/Cycle/Label/Project/Fields/Parent/Type, Status <-> completedAt,
+    // Preserve Space <-> Status/Cycle/Label/List/Fields/Parent/Type, Status <-> completedAt,
     // scheduledFor <-> waitingOn="date", and Intake invariants on items via a fixed-point loop.
     if (row.entity_type === "item") {
       const blockItemField = (field: string): boolean => {
@@ -4657,7 +4695,12 @@ function planBatchEvent(
         while (changed) {
           changed = false;
           if (conflictedKeys.has("statusId") && blockItemField("spaceId")) changed = true;
-          if (conflictedKeys.has("projectId") && blockItemField("spaceId")) changed = true;
+          if (
+            (conflictedKeys.has("listId") || conflictedKeys.has("projectId")) &&
+            blockItemField("spaceId")
+          ) {
+            changed = true;
+          }
           if (
             conflictedKeys.has("parentId") &&
             current.parentId !== null &&
@@ -4670,6 +4713,7 @@ function planBatchEvent(
           if (conflictedKeys.has("spaceId")) {
             for (const coupled of [
               "statusId",
+              "listId",
               "projectId",
               "cycleId",
               "labelIds",
@@ -5063,8 +5107,12 @@ function planBatchEvent(
     }
   }
 
-  // 8c. Project reorder
-  if (row.action === "projects.reordered" && patchBefore && patchAfter) {
+  // 8c. List reorder
+  if (
+    (row.action === "lists.reordered" || row.action === "projects.reordered") &&
+    patchBefore &&
+    patchAfter
+  ) {
     const beforePos =
       patchBefore.positions && typeof patchBefore.positions === "object"
         ? (patchBefore.positions as Record<string, unknown>)
@@ -5076,16 +5124,16 @@ function planBatchEvent(
     if (beforePos && afterPos) {
       let anyRevert = false;
       let anyConflict = false;
-      for (const [projectId, expectedAfter] of Object.entries(afterPos)) {
-        const project = getProjectRaw(ctx, projectId);
-        if (!project || project.deletedAt !== null) {
+      for (const [listId, expectedAfter] of Object.entries(afterPos)) {
+        const list = getListRaw(ctx, listId);
+        if (!list || list.deletedAt !== null) {
           anyConflict = true;
           continue;
         }
-        const expectedBefore = beforePos[projectId];
-        if (project.position === expectedAfter) {
-          if (project.position !== expectedBefore) anyRevert = true;
-        } else if (project.position !== expectedBefore) {
+        const expectedBefore = beforePos[listId];
+        if (list.position === expectedAfter) {
+          if (list.position !== expectedBefore) anyRevert = true;
+        } else if (list.position !== expectedBefore) {
           anyConflict = true;
         }
       }
@@ -5094,10 +5142,10 @@ function planBatchEvent(
           kind: "skipped",
           item: {
             id: row.entity_id,
-            entityType: "projects",
-            title: "Project order",
+            entityType: "lists",
+            title: "List order",
             spaceId: row.entity_id,
-            reason: "Project order changed again later, so it stays as it is",
+            reason: "List order changed again later, so it stays as it is",
           },
         };
       }
@@ -5331,6 +5379,7 @@ const FORBIDDEN_AGENT_UNDO_ENTITY_TYPES = new Set([
   "habit_entries",
   "habits",
   "spaces",
+  "lists",
   "projects",
   "pin",
   "standing_order",
@@ -5523,7 +5572,10 @@ function assertAgentCanUndoBatchTargets(
           "Agents may only undo agent-authored non-administrative batches",
         );
       }
-      if (r.entity_type === "project" && r.action === "project.updated") {
+      if (
+        (r.entity_type === "list" && r.action === "list.updated") ||
+        (r.entity_type === "project" && r.action === "project.updated")
+      ) {
         const before = r.patch_before_json
           ? safeJsonParse<Record<string, unknown> | null>(r.patch_before_json, null)
           : null;
@@ -5533,7 +5585,7 @@ function assertAgentCanUndoBatchTargets(
         if ((before && "archivedAt" in before) || (after && "archivedAt" in after)) {
           throw new B4WorkError(
             "FORBIDDEN",
-            "Agents cannot undo project archive changes without approval.",
+            "Agents cannot undo list archive changes without approval.",
           );
         }
       }
@@ -6170,11 +6222,21 @@ function applyItemPatchReverse(
     });
   }
 
+  const normalizeLegacyItemPatch = (
+    patch: Record<string, unknown> | null,
+  ): Record<string, unknown> | null => {
+    if (!patch || !("projectId" in patch)) return patch;
+    const { projectId, ...rest } = patch;
+    return "listId" in rest ? rest : { ...rest, listId: projectId };
+  };
+  const normalizedPatchBefore = normalizeLegacyItemPatch(patchBefore) ?? {};
+  const normalizedPatchAfter = normalizeLegacyItemPatch(patchAfter);
+
   let positionChangedSince = false;
   let hasNonPositionAfterFields = false;
-  if (patchAfter) {
-    if ("position" in patchAfter) {
-      const { position: expectedPosition, ...otherAfter } = patchAfter;
+  if (normalizedPatchAfter) {
+    if ("position" in normalizedPatchAfter) {
+      const { position: expectedPosition, ...otherAfter } = normalizedPatchAfter;
       hasNonPositionAfterFields = Object.keys(otherAfter).length > 0;
       assertNoPatchConflict(
         current as unknown as Record<string, unknown>,
@@ -6183,10 +6245,10 @@ function applyItemPatchReverse(
       );
       positionChangedSince = current.position !== expectedPosition;
     } else {
-      hasNonPositionAfterFields = Object.keys(patchAfter).length > 0;
+      hasNonPositionAfterFields = Object.keys(normalizedPatchAfter).length > 0;
       assertNoPatchConflict(
         current as unknown as Record<string, unknown>,
-        patchAfter,
+        normalizedPatchAfter,
         current.title,
       );
     }
@@ -6194,7 +6256,7 @@ function applyItemPatchReverse(
 
   // Guard label, parent, cycle, and status invariants on undo/redo:
   // Record any healed fields in effectiveAfter/effectiveBefore so subsequent Redo matches!
-  const appliedPatch: Record<string, unknown> = { ...patchBefore };
+  const appliedPatch: Record<string, unknown> = { ...normalizedPatchBefore };
   let effectiveBefore: Record<string, unknown> | undefined;
   let effectiveAfter: Record<string, unknown> | undefined;
 
@@ -6230,35 +6292,35 @@ function applyItemPatchReverse(
           };
         }
       }
-      const effectiveProjectId =
-        "projectId" in appliedPatch
-          ? (appliedPatch.projectId as string | null)
-          : (current.projectId ?? null);
+      const effectiveListId =
+        "listId" in appliedPatch
+          ? (appliedPatch.listId as string | null)
+          : (current.listId ?? null);
       if (targetSpaceId === null) {
-        if (effectiveProjectId !== null) {
-          appliedPatch.projectId = null;
+        if (effectiveListId !== null) {
+          appliedPatch.listId = null;
           effectiveAfter = appliedPatch;
           effectiveBefore = {
-            ...(effectiveBefore ?? patchAfter ?? {}),
-            projectId: current.projectId ?? null,
+            ...(effectiveBefore ?? normalizedPatchAfter ?? {}),
+            listId: current.listId ?? null,
           };
         }
       } else {
-        const project =
-          typeof effectiveProjectId === "string" && effectiveProjectId
-            ? getProjectRaw(ctx, effectiveProjectId)
+        const list =
+          typeof effectiveListId === "string" && effectiveListId
+            ? getListRaw(ctx, effectiveListId)
             : null;
-        const projectValid =
-          Boolean(project) && project?.deletedAt === null && project?.spaceId === targetSpaceId;
-        if (!projectValid) {
+        const listValid =
+          Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
+        if (!listValid) {
           const fallbackList = ctx.getDefaultListForSpace(targetSpaceId);
           const nextId = fallbackList?.id ?? null;
-          if (nextId !== effectiveProjectId) {
-            appliedPatch.projectId = nextId;
+          if (nextId !== effectiveListId) {
+            appliedPatch.listId = nextId;
             effectiveAfter = appliedPatch;
             effectiveBefore = {
-              ...(effectiveBefore ?? patchAfter ?? {}),
-              projectId: current.projectId ?? null,
+              ...(effectiveBefore ?? normalizedPatchAfter ?? {}),
+              listId: current.listId ?? null,
             };
           }
         }
@@ -7087,7 +7149,7 @@ function applyHabitEntriesPatchReverse(
   return null;
 }
 
-function applyProjectPatchReverse(
+function applyListPatchReverse(
   ctx: CoreContext,
   id: string,
   action: string,
@@ -7095,12 +7157,12 @@ function applyProjectPatchReverse(
   patchAfter: Record<string, unknown> | null,
   pendingDeletedSpaceIds?: ReadonlySet<string>,
 ): string | null {
-  const current = getProjectRaw(ctx, id);
+  const current = getListRaw(ctx, id);
   if (!current) {
     throw new B4WorkError("NOT_FOUND", "That list no longer exists.");
   }
   const spaceBeingDeleted = Boolean(pendingDeletedSpaceIds?.has(current.spaceId));
-  if (action === "project.created") {
+  if (action === "list.created" || action === "project.created") {
     if (current.deletedAt !== null) {
       throw new B4WorkError("CONFLICT", "That list is already in the Trash.");
     }
@@ -7115,7 +7177,7 @@ function applyProjectPatchReverse(
       );
     }
     const deletedAt = ctx.nowIso();
-    applyProjectFieldMap(ctx, current, { deletedAt });
+    applyListFieldMap(ctx, current, { deletedAt });
     return deletedAt;
   }
   if (!patchBefore) {
@@ -7161,18 +7223,30 @@ function applyProjectPatchReverse(
   if (isRestoringDeleted) {
     const slugCollision = ctx.conn.db
       .prepare(
-        "SELECT id FROM projects WHERE space_id = ? AND slug = ? AND deleted_at IS NULL AND id != ? LIMIT 1",
+        "SELECT id FROM lists WHERE space_id = ? AND slug = ? AND deleted_at IS NULL AND id != ? LIMIT 1",
       )
       .get(current.spaceId, current.slug, current.id) as { id: string } | undefined;
     if (slugCollision) {
       throw new B4WorkError(
         "CONFLICT",
-        `Can't put "${current.name}" back because another project in this Space already uses that address.`,
+        `Can't put "${current.name}" back because another list in this Space already uses that address.`,
       );
     }
   }
-  const { settings: settingsBefore, ...before } = patchBefore;
-  const { settings: settingsAfter, ...after } = patchAfter ?? {};
+  const {
+    settings: settingsBefore,
+    kind: _kb,
+    status: _sb,
+    targetDate: _tb,
+    ...before
+  } = patchBefore;
+  const {
+    settings: settingsAfter,
+    kind: _ka,
+    status: _sa,
+    targetDate: _ta,
+    ...after
+  } = patchAfter ?? {};
   const settings =
     settingsBefore !== undefined || settingsAfter !== undefined
       ? changedSettings(
@@ -7186,7 +7260,7 @@ function applyProjectPatchReverse(
       assertNoPatchConflict(current.settings, settings.after, current.name);
     }
   }
-  applyProjectFieldMap(ctx, current, {
+  applyListFieldMap(ctx, current, {
     ...before,
     ...(settings ? { settings: settings.before } : {}),
   });
@@ -7688,8 +7762,10 @@ const ENTITY_NOUNS: Readonly<Record<string, string>> = {
   comment: "Comment",
   page: "Page",
   space: "Space",
-  project: "Project",
-  projects: "Projects",
+  list: "List",
+  lists: "Lists",
+  project: "List",
+  projects: "Lists",
   habit: "Habit",
   habits: "Habits",
   habit_entries: "Habit log",
@@ -7776,6 +7852,7 @@ const SNAPSHOT_CREATION_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   comment: ["comment.created"],
   page: ["page.created"],
   space: ["space.created"],
+  list: ["list.created", "project.created"],
   project: ["project.created"],
   habit: ["habit.created"],
   cycle: ["cycle.created"],

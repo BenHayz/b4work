@@ -10,10 +10,10 @@ import type {
   Label,
   ModuleId,
   Page,
-  Project,
   RemoveSampleResult,
   SampleState,
   Space,
+  SpaceList,
   SpaceSavedView,
   StatusGroup,
   UpdateSpaceInput,
@@ -27,9 +27,9 @@ import { B4WorkError } from "./errors.ts";
 import { createHabit, deleteHabit, getHabit, logHabit } from "./habits.ts";
 import { createItem, deleteItem, getItem, updateItem } from "./items.ts";
 import { createLabel, deleteLabel, getLabel } from "./labels.ts";
+import { countActiveListsInSpace, deleteList, getList } from "./lists.ts";
 import { deepEqual, REVERSIBLE_ACTIONS, safeJsonParse } from "./mappers.ts";
 import { createPage, deletePage, getPage } from "./pages.ts";
-import { countActiveListsInSpace, deleteProject, getProject } from "./projects.ts";
 import { listSmartViews } from "./smartViews.ts";
 import {
   createFieldDefinition,
@@ -102,7 +102,7 @@ export function addSample(ctx: CoreContext, options: MutationOptions = {}): AddS
       waitingOn: [],
       labelIds: [quickWin],
       noLabel: false,
-      projectIds: [],
+      listIds: [],
       cycleIds: [],
       planned: [],
       dueWindows: [],
@@ -306,7 +306,7 @@ interface SampleParts {
   labelIds: string[];
   fieldIds: string[];
   /** Untouched sample default list IDs (removed with the sample Space when unused). */
-  projectIds: string[];
+  listIds: string[];
   /** Sample examples that a person or an agent changed, so they stay. */
   kept: KeptSampleEntry[];
   /** The untouched sample "Quick wins" saved view from creation time, if recorded. */
@@ -347,15 +347,7 @@ const CYCLE_FIELD_DEFAULTS: Partial<Record<(typeof OWNED_CYCLE_FIELDS)[number], 
 
 const OWNED_LABEL_FIELDS = ["name", "color", "spaceId"] as const;
 const OWNED_FIELD_DEF_FIELDS = ["label", "options"] as const;
-const OWNED_PROJECT_FIELDS = [
-  "name",
-  "description",
-  "color",
-  "kind",
-  "status",
-  "targetDate",
-  "archivedAt",
-] as const;
+const OWNED_LIST_FIELDS = ["name", "description", "color", "archivedAt"] as const;
 
 function parseJsonObject(raw: string | null): Record<string, unknown> | null {
   return raw ? safeJsonParse<Record<string, unknown> | null>(raw, null) : null;
@@ -681,19 +673,24 @@ function isOwnedFieldDefinition(
   return false;
 }
 
-function isOwnedProject(
+function isOwnedList(
   ctx: CoreContext,
-  project: Project,
+  list: SpaceList,
   initial: Record<string, unknown> | null,
 ): boolean {
-  const events = activeActorEvents(ctx, "project", project.id);
-  if (events.some((ev) => ev.action === "project.restored")) return true;
+  const events = [
+    ...activeActorEvents(ctx, "list", list.id),
+    ...activeActorEvents(ctx, "project", list.id),
+  ];
+  if (events.some((ev) => ev.action === "list.restored" || ev.action === "project.restored")) {
+    return true;
+  }
   for (const ev of events) {
-    if (ev.action !== "project.updated") continue;
+    if (ev.action !== "list.updated" && ev.action !== "project.updated") continue;
     const after = parseJsonObject(ev.patch_after_json);
     if (!after) continue;
-    for (const fieldName of OWNED_PROJECT_FIELDS) {
-      if (fieldName in after && (!initial || !deepEqual(project[fieldName], initial[fieldName]))) {
+    for (const fieldName of OWNED_LIST_FIELDS) {
+      if (fieldName in after && (!initial || !deepEqual(list[fieldName], initial[fieldName]))) {
         return true;
       }
     }
@@ -891,9 +888,9 @@ function findSample(ctx: CoreContext): SampleParts | null {
         )
         .map(({ entity }) => entity.id)
     : [];
-  const projectIds = space
-    ? findWithInitial("project", getProject)
-        .filter(({ entity, initial }) => !isOwnedProject(ctx, entity, initial))
+  const listIds = space
+    ? [...findWithInitial("list", getList), ...findWithInitial("project", getList)]
+        .filter(({ entity, initial }) => !isOwnedList(ctx, entity, initial))
         .map(({ entity }) => entity.id)
     : [];
 
@@ -904,7 +901,7 @@ function findSample(ctx: CoreContext): SampleParts | null {
     ...cycleIds,
     ...labelIds,
     ...fieldIds,
-    ...projectIds,
+    ...listIds,
   ];
   const isSpaceInUse = space !== null && hasOther(ctx, space, removingIds, initialQuickWins);
 
@@ -924,7 +921,7 @@ function findSample(ctx: CoreContext): SampleParts | null {
         cycleIds,
         labelIds,
         fieldIds,
-        projectIds,
+        listIds,
         kept,
         initialQuickWins,
       };
@@ -951,7 +948,7 @@ function hasOther(
   }
 
   const knownIds = JSON.stringify(removingIds);
-  return ["items", "pages", "habits", "cycles", "projects", "labels", "field_definitions"].some(
+  return ["items", "pages", "habits", "cycles", "lists", "labels", "field_definitions"].some(
     (table) =>
       ctx.conn.db
         .prepare(
@@ -1037,14 +1034,14 @@ export function removeSample(ctx: CoreContext, options: MutationOptions = {}): R
     }
 
     if (space && isSpaceInUse) {
-      for (const id of sample.projectIds) {
+      for (const id of sample.listIds) {
         const hasRemainingItems = Boolean(
           ctx.conn.db
-            .prepare("SELECT 1 FROM items WHERE project_id = ? AND deleted_at IS NULL LIMIT 1")
+            .prepare("SELECT 1 FROM items WHERE list_id = ? AND deleted_at IS NULL LIMIT 1")
             .get(id),
         );
         if (!hasRemainingItems && countActiveListsInSpace(ctx, space.id) > 1) {
-          deleteProject(everythingOn, id, opts);
+          deleteList(everythingOn, id, opts);
           removedCount += 1;
         }
       }

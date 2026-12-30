@@ -71,7 +71,7 @@ function spaceItemPagesFilter(spaceId: string) {
   return {
     queryKey: queryKeys.itemsPrefix,
     predicate: (query: { queryKey: readonly unknown[] }) =>
-      (query.queryKey[1] === "space" || query.queryKey[1] === "project") &&
+      (query.queryKey[1] === "space" || query.queryKey[1] === "list") &&
       query.queryKey[2] === spaceId,
   };
 }

@@ -262,18 +262,17 @@ describe("the overview of a Space", () => {
     });
   });
 
-  it("shows active lists and projects on Overview, links to each, and lets a list turn into a project", async () => {
-    const { project } = await api.createProject(spaceId, {
+  it("shows active lists on Overview and links to each", async () => {
+    const { list } = await api.createList(spaceId, {
       name: "Website launch",
-      targetDate: "2027-01-03",
     });
-    await addItem("Choose photos", { projectId: project.id });
+    await addItem("Choose photos", { listId: list.id });
     const { history } = await open();
     const listsRegion = part("Lists");
     listsRegion.getByText("General");
     listsRegion.getByText("0 of 1 done");
     fireEvent.click(listsRegion.getByRole("link", { name: /^Website launch/ }));
-    await waitFor(() => expect(history.location.href).toBe(`/s/website/p/${project.slug}`));
+    await waitFor(() => expect(history.location.href).toBe(`/s/website/l/${list.slug}`));
   });
 
   it("shows what agents are told, and leads to where it is written", async () => {

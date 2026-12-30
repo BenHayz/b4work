@@ -244,8 +244,8 @@ export interface SpaceTemplateSpec extends SpaceTemplateInfo {
 export const SPACE_TEMPLATES: Record<SpaceTemplate, SpaceTemplateSpec> = {
   project: {
     id: "project",
-    name: "Project",
-    description: "Work with a goal, from the first ideas until it is done.",
+    name: "Work",
+    description: "Structured work with stages, cycles, custom fields, and agents.",
     icon: "folder-kanban",
     color: "#6366f1",
     statuses: [

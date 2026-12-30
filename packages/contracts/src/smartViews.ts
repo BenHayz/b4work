@@ -42,9 +42,7 @@ export function normalizeSmartViewFilter(filter: SmartViewFilterInput): SmartVie
         : [];
   return {
     spaceIds,
-    ...(filter.projectIds && filter.projectIds.length > 0
-      ? { projectIds: [...filter.projectIds] }
-      : {}),
+    ...(filter.listIds && filter.listIds.length > 0 ? { listIds: [...filter.listIds] } : {}),
     statusGroups: filter.statusGroups ? [...filter.statusGroups] : [],
     priorities: filter.priorities ? [...filter.priorities] : [],
     waitingOn,

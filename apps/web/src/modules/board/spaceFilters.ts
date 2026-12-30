@@ -1,5 +1,5 @@
 import type {
-  BootstrapSpaceProject,
+  BootstrapSpaceList,
   CreateItemInput,
   CycleWithProgress,
   Item,
@@ -23,7 +23,7 @@ import {
   type UnifiedItemFilter,
   UPDATED_WINDOWS,
 } from "@b4work/contracts/itemFilters";
-import { NO_PROJECT_FILTER } from "@b4work/contracts/projects";
+import { NO_LIST_FILTER } from "@b4work/contracts/lists";
 import { STATUS_KINDS } from "@b4work/contracts/statuses";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
@@ -45,7 +45,7 @@ export const NO_FILTERS: SpaceFilters = {
   waitingOn: [],
   labelIds: [],
   noLabel: false,
-  projectIds: [],
+  listIds: [],
   cycleIds: [],
   planned: [],
   dueWindows: [],
@@ -67,21 +67,21 @@ export function readSavedViewsFromSettings(settings: Record<string, unknown>): S
   return readSpaceSavedViews(settings);
 }
 
-/** Leaves out statuses, labels, projects, and cycles that were deleted since. */
+/** Leaves out statuses, labels, lists, and cycles that were deleted since. */
 export function withoutDeleted(
   filters: SpaceFilters,
   statuses: readonly Status[],
   labels: readonly Label[],
   cycles: readonly CycleWithProgress[] = [],
   cyclesLoaded = false,
-  projects: readonly BootstrapSpaceProject[] = [],
+  lists: readonly BootstrapSpaceList[] = [],
 ): SpaceFilters {
   return {
     ...filters,
     statusIds: filters.statusIds.filter((id) => statuses.some((st) => st.id === id)),
     labelIds: filters.labelIds.filter((id) => labels.some((label) => label.id === id)),
-    projectIds: filters.projectIds.filter(
-      (id) => id === NO_PROJECT_FILTER || projects.some((project) => project.id === id),
+    listIds: filters.listIds.filter(
+      (id) => id === NO_LIST_FILTER || lists.some((list) => list.id === id),
     ),
     cycleIds: cyclesLoaded
       ? filters.cycleIds.filter(
@@ -97,28 +97,28 @@ export function withoutDeleted(
 export interface MissingFilterRefs {
   statusIds: string[];
   labelIds: string[];
-  projectIds: string[];
+  listIds: string[];
   cycleIds: string[];
   hasMissing: boolean;
   /** True when every selected ID of at least one filtered dimension was deleted, so nothing can match. */
   matchesNothing: boolean;
 }
 
-/** Finds status, label, project, or cycle IDs referenced by filters that have since been deleted. */
+/** Finds status, label, list, or cycle IDs referenced by filters that have since been deleted. */
 export function findMissingFilterRefs(
   filters: Pick<SpaceFilters, "statusIds" | "labelIds" | "cycleIds"> &
-    Partial<Pick<SpaceFilters, "noLabel" | "projectIds">>,
+    Partial<Pick<SpaceFilters, "noLabel" | "listIds">>,
   statuses: readonly Status[],
   labels: readonly Label[],
   cycles: readonly CycleWithProgress[] = [],
   cyclesLoaded = false,
-  projects: readonly BootstrapSpaceProject[] = [],
+  lists: readonly BootstrapSpaceList[] = [],
 ): MissingFilterRefs {
   const statusIds = filters.statusIds.filter((id) => !statuses.some((st) => st.id === id));
   const labelIds = filters.labelIds.filter((id) => !labels.some((label) => label.id === id));
-  const selectedProjects = filters.projectIds ?? [];
-  const projectIds = selectedProjects.filter(
-    (id) => id !== NO_PROJECT_FILTER && !projects.some((project) => project.id === id),
+  const selectedLists = filters.listIds ?? [];
+  const listIds = selectedLists.filter(
+    (id) => id !== NO_LIST_FILTER && !lists.some((list) => list.id === id),
   );
   const cycleIds = cyclesLoaded
     ? filters.cycleIds.filter(
@@ -129,27 +129,27 @@ export function findMissingFilterRefs(
       )
     : [];
   const hasMissing =
-    statusIds.length > 0 || labelIds.length > 0 || projectIds.length > 0 || cycleIds.length > 0;
+    statusIds.length > 0 || labelIds.length > 0 || listIds.length > 0 || cycleIds.length > 0;
   const matchesNothing =
     (filters.statusIds.length > 0 && statusIds.length === filters.statusIds.length) ||
     (!filters.noLabel &&
       filters.labelIds.length > 0 &&
       labelIds.length === filters.labelIds.length) ||
-    (selectedProjects.length > 0 && projectIds.length === selectedProjects.length) ||
+    (selectedLists.length > 0 && listIds.length === selectedLists.length) ||
     (cyclesLoaded && filters.cycleIds.length > 0 && cycleIds.length === filters.cycleIds.length);
-  return { statusIds, labelIds, projectIds, cycleIds, hasMissing, matchesNothing };
+  return { statusIds, labelIds, listIds, cycleIds, hasMissing, matchesNothing };
 }
 
 export function viewHasMissingRefs(
   view: Pick<SpaceSavedView, "statusIds" | "labelIds" | "cycleIds"> &
-    Partial<Pick<SpaceSavedView, "projectIds">>,
+    Partial<Pick<SpaceSavedView, "listIds">>,
   statuses: readonly Status[],
   labels: readonly Label[],
   cycles: readonly CycleWithProgress[] = [],
   cyclesLoaded = false,
-  projects: readonly BootstrapSpaceProject[] = [],
+  lists: readonly BootstrapSpaceList[] = [],
 ): boolean {
-  return findMissingFilterRefs(view, statuses, labels, cycles, cyclesLoaded, projects).hasMissing;
+  return findMissingFilterRefs(view, statuses, labels, cycles, cyclesLoaded, lists).hasMissing;
 }
 
 const AND_FORMAT = new Intl.ListFormat("en", { type: "conjunction" });
@@ -163,8 +163,8 @@ export function describeMissingFilterRefs(missing: MissingFilterRefs): string {
   if (missing.labelIds.length > 0) {
     kinds.push(missing.labelIds.length === 1 ? "label" : "labels");
   }
-  if (missing.projectIds.length > 0) {
-    kinds.push(missing.projectIds.length === 1 ? "project" : "projects");
+  if (missing.listIds.length > 0) {
+    kinds.push(missing.listIds.length === 1 ? "list" : "lists");
   }
   if (missing.cycleIds.length > 0) {
     kinds.push(missing.cycleIds.length === 1 ? "cycle" : "cycles");
@@ -173,7 +173,7 @@ export function describeMissingFilterRefs(missing: MissingFilterRefs): string {
   const totalMissing =
     missing.statusIds.length +
     missing.labelIds.length +
-    missing.projectIds.length +
+    missing.listIds.length +
     missing.cycleIds.length;
   const noun = totalMissing === 1 ? `a deleted ${kinds[0]}` : `deleted ${AND_FORMAT.format(kinds)}`;
   return missing.matchesNothing
@@ -212,7 +212,7 @@ function toUnifiedFilter(filters: SpaceFilters): UnifiedItemFilter {
     waitingOn: filters.waitingOn,
     labelIds: filters.labelIds,
     noLabel: filters.noLabel,
-    projectIds: filters.projectIds,
+    listIds: filters.listIds,
     planned: filters.planned,
     dueWindows: filters.dueWindows,
     estimates: filters.estimates,
@@ -242,7 +242,7 @@ export function includesSubtasks(filters: SpaceFilters): boolean {
     filters.statusGroups.length > 0 ||
     filters.labelIds.length > 0 ||
     filters.noLabel ||
-    filters.projectIds.length > 0 ||
+    filters.listIds.length > 0 ||
     filters.cycleIds.length > 0 ||
     filters.priorities.length > 0 ||
     filters.waitingOn.length > 0 ||
@@ -326,7 +326,7 @@ export function newItemDefaults(
   statuses: readonly Status[],
   labels?: readonly Label[],
   cycles: readonly CycleWithProgress[] = [],
-  projects: readonly BootstrapSpaceProject[] = [],
+  lists: readonly BootstrapSpaceList[] = [],
 ): Partial<CreateItemInput> {
   const chosen = statuses.filter((st) => filters.statusIds.includes(st.id));
   const status = chosen.some((st) => st.isDefault) ? undefined : chosen[0];
@@ -336,13 +336,13 @@ export function newItemDefaults(
   const validLabelIds = labels
     ? filters.labelIds.filter((id) => labels.some((label) => label.id === id))
     : filters.labelIds;
-  let projectId: string | undefined;
-  if (filters.projectIds.length === 1) {
-    const choice = filters.projectIds[0];
-    if (choice && choice !== NO_PROJECT_FILTER) {
-      const matched = projects.find((p) => p.id === choice);
+  let listId: string | undefined;
+  if (filters.listIds.length === 1) {
+    const choice = filters.listIds[0];
+    if (choice && choice !== NO_LIST_FILTER) {
+      const matched = lists.find((l) => l.id === choice);
       if (!matched || matched.archivedAt === null) {
-        projectId = choice;
+        listId = choice;
       }
     }
   }
@@ -364,7 +364,7 @@ export function newItemDefaults(
     ...(priority ? { priority } : {}),
     ...(waitingOn && waitingOn !== "none" ? { waitingOn } : {}),
     ...(!filters.noLabel && validLabelIds.length === 1 ? { labelIds: validLabelIds } : {}),
-    ...(projectId ? { projectId } : {}),
+    ...(listId ? { listId } : {}),
     ...(cycleId ? { cycleId } : {}),
   };
 }
@@ -389,7 +389,7 @@ export function describeFilters(
   labels: readonly Label[],
   cycles: readonly CycleWithProgress[] = [],
   cyclesLoaded = false,
-  projects: readonly BootstrapSpaceProject[] = [],
+  lists: readonly BootstrapSpaceList[] = [],
 ): ActiveFilter[] {
   const active: ActiveFilter[] = [];
   const add = (key: string, field: string, names: string[], off: Partial<SpaceFilters>) => {
@@ -446,32 +446,32 @@ export function describeFilters(
     });
   }
 
-  const projectById = new Map(projects.map((project) => [project.id, project]));
-  const liveProjectIds: string[] = [];
-  const liveProjectNames: string[] = [];
-  const missingProjectIds: string[] = [];
-  for (const choice of filters.projectIds) {
-    if (choice === NO_PROJECT_FILTER) {
-      liveProjectIds.push(choice);
-      liveProjectNames.push("No list");
+  const listById = new Map(lists.map((list) => [list.id, list]));
+  const liveListIds: string[] = [];
+  const liveListNames: string[] = [];
+  const missingListIds: string[] = [];
+  for (const choice of filters.listIds) {
+    if (choice === NO_LIST_FILTER) {
+      liveListIds.push(choice);
+      liveListNames.push("No list");
     } else {
-      const found = projectById.get(choice);
+      const found = listById.get(choice);
       if (found) {
-        liveProjectIds.push(choice);
-        liveProjectNames.push(found.name);
+        liveListIds.push(choice);
+        liveListNames.push(found.name);
       } else {
-        missingProjectIds.push(choice);
+        missingListIds.push(choice);
       }
     }
   }
-  add("project", "List", liveProjectNames, { projectIds: missingProjectIds });
-  if (missingProjectIds.length > 0) {
+  add("list", "List", liveListNames, { listIds: missingListIds });
+  if (missingListIds.length > 0) {
     active.push({
-      key: "project:missing",
+      key: "list:missing",
       field: "List",
       value: "deleted",
       missing: true,
-      off: { projectIds: liveProjectIds },
+      off: { listIds: liveListIds },
     });
   }
 

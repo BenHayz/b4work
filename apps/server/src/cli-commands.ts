@@ -29,9 +29,6 @@ import {
   computeFocusState,
   DateKeySchema,
   type DueWindow,
-  describeItemsDueAfterTarget,
-  describeProjectProgress,
-  describeTargetDate,
   describeValidationError,
   type EstimateFilter,
   type EventLogEntry,
@@ -369,26 +366,6 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
     pushMore(summary.needsMeItems.length, summary.needsMeTotal);
   }
 
-  const upcomingProjects = summary.upcomingProjects ?? [];
-  if (upcomingProjects.length > 0) {
-    lines.push("");
-    lines.push(`Projects (${upcomingProjects.length})`);
-    for (const project of upcomingProjects) {
-      const target = describeTargetDate(project.targetDate, dateKey, { style: "short" });
-      const parts = [
-        target.label,
-        describeProjectProgress(project.doneItems, project.totalItems),
-        project.dueAfterTargetCount > 0
-          ? describeItemsDueAfterTarget(project.dueAfterTargetCount)
-          : null,
-      ].filter((part): part is string => Boolean(part));
-      const label = project.projectName
-        ? `${project.projectName} (${project.spaceName})`
-        : project.spaceName;
-      lines.push(`  - ${label} · ${parts.join(" · ")}`);
-    }
-  }
-
   const dueItems = summary.dueItems ?? [];
   if (dueItems.length > 0) {
     lines.push("");
@@ -498,7 +475,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
 export interface AddCommandArgs extends CliConnectionArgs {
   rawText: string;
   spaceFlag?: string;
-  projectFlag?: string;
+  listFlag?: string;
   todayFlag?: boolean;
   priorityFlag?: string;
   json?: boolean;
@@ -510,7 +487,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
   const rawText = args.rawText.trim();
   if (!rawText) {
     io.stderr(
-      'Usage: b4work add "<text>" [--space <name|none>] [--project <name|id>] [--today] [--priority <p>] [--json] [--db <path>]\n',
+      'Usage: b4work add "<text>" [--space <name|none>] [--list <name|id>] [--today] [--priority <p>] [--json] [--db <path>]\n',
     );
     return 1;
   }
@@ -549,7 +526,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
 
   const runWithSpaces = async (
     spaces: Array<{ id: string; slug: string; name: string; archivedAt: string | null }>,
-    projects: Array<{
+    lists: Array<{
       id: string;
       spaceId: string;
       slug: string;
@@ -562,7 +539,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       title: string;
       type: "task" | "intake";
       spaceId: string | null;
-      projectId?: string | null;
+      listId?: string | null;
       labelIds?: string[];
       scheduledFor: string | null;
       startTime?: string | null;
@@ -602,52 +579,48 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       }
     }
 
-    let explicitProject: { id: string; spaceId: string; name: string } | null = null;
-    if (args.projectFlag !== undefined) {
-      const trimmedProj = args.projectFlag.trim();
-      const projNeedle = trimmedProj.toLowerCase();
-      if (projNeedle !== "none") {
+    let explicitList: { id: string; spaceId: string; name: string } | null = null;
+    if (args.listFlag !== undefined) {
+      const trimmedList = args.listFlag.trim();
+      const listNeedle = trimmedList.toLowerCase();
+      if (listNeedle !== "none") {
         if (explicitNoSpace) {
-          io.stderr("Items without a Space cannot belong to a project. Leave out --space none.\n");
+          io.stderr("Items without a Space cannot belong to a list. Leave out --space none.\n");
           return 1;
         }
         const candidates = explicitSpace
-          ? projects.filter((p) => p.spaceId === explicitSpace?.id)
-          : projects;
+          ? lists.filter((l) => l.spaceId === explicitSpace?.id)
+          : lists;
         const byId = candidates.filter(
-          (p) => p.id === trimmedProj || (trimmedProj.length >= 6 && p.id.startsWith(trimmedProj)),
+          (l) => l.id === trimmedList || (trimmedList.length >= 6 && l.id.startsWith(trimmedList)),
         );
         const byName = candidates.filter(
-          (p) => p.slug.toLowerCase() === projNeedle || p.name.toLowerCase() === projNeedle,
+          (l) => l.slug.toLowerCase() === listNeedle || l.name.toLowerCase() === listNeedle,
         );
-        let matched: (typeof projects)[number] | undefined;
+        let matched: (typeof lists)[number] | undefined;
         if (byId.length === 1) {
           matched = byId[0];
         } else if (byId.length > 1) {
-          io.stderr(
-            `Several projects match "${args.projectFlag}". Give more characters of the ID.\n`,
-          );
+          io.stderr(`Several lists match "${args.listFlag}". Give more characters of the ID.\n`);
           return 1;
-        } else if (new Set(byName.map((p) => p.spaceId)).size > 1) {
-          io.stderr(
-            `Several Spaces have a project called "${args.projectFlag}". Pass --space <name>.\n`,
-          );
+        } else if (new Set(byName.map((l) => l.spaceId)).size > 1) {
+          io.stderr(`Several Spaces have a list called "${args.listFlag}". Pass --space <name>.\n`);
           return 1;
         } else {
-          matched = byName.find((p) => p.archivedAt === null) ?? byName[0];
+          matched = byName.find((l) => l.archivedAt === null) ?? byName[0];
         }
         if (!matched) {
           const names = candidates
-            .filter((p) => p.archivedAt === null)
-            .map((p) => p.name)
+            .filter((l) => l.archivedAt === null)
+            .map((l) => l.name)
             .join(", ");
           const where = explicitSpace ? ` in ${explicitSpace.name}` : "";
           io.stderr(
-            `There is no project called "${args.projectFlag}"${where}.${names ? ` Available projects: ${names}.` : ""}\n`,
+            `There is no list called "${args.listFlag}"${where}.${names ? ` Available lists: ${names}.` : ""}\n`,
           );
           return 1;
         }
-        explicitProject = matched;
+        explicitList = matched;
         if (!explicitSpace) {
           const owningSpace = spaces.find((s) => s.id === matched.spaceId);
           if (owningSpace) {
@@ -677,10 +650,10 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const spaceName: string | null = explicitNoSpace
       ? null
       : (explicitSpace?.name ?? parsed.spaceName ?? null);
-    const projectId: string | null | undefined =
-      explicitProject && explicitProject.spaceId === spaceId ? explicitProject.id : undefined;
-    const projectName: string | null =
-      explicitProject && explicitProject.spaceId === spaceId ? explicitProject.name : null;
+    const listId: string | null | undefined =
+      explicitList && explicitList.spaceId === spaceId ? explicitList.id : undefined;
+    const listName: string | null =
+      explicitList && explicitList.spaceId === spaceId ? explicitList.name : null;
 
     // Filter out any parsed Space-scoped labels that don't belong to the final resolved spaceId
     const labelById = new Map(labels.map((l) => [l.id, l]));
@@ -718,7 +691,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       title: parsed.title,
       type,
       spaceId,
-      ...(projectId !== undefined ? { projectId } : {}),
+      ...(listId !== undefined ? { listId } : {}),
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
       ...(startTime ? { startTime } : {}),
@@ -742,7 +715,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       title: checked.data.title,
       type,
       spaceId,
-      ...(projectId !== undefined ? { projectId } : {}),
+      ...(listId !== undefined ? { listId } : {}),
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
       ...(startTime ? { startTime } : {}),
@@ -763,7 +736,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
 
     const dest = spaceName ?? (type === "intake" ? "Intake" : "No Space");
     const extras: string[] = [dest];
-    if (projectName) extras.push(projectName);
+    if (listName) extras.push(listName);
     const savedStartTime = readItemStartTime(item.meta);
     for (const ln of labelNames) extras.push(`#${ln}`);
     if (item.scheduledFor) {
@@ -811,31 +784,25 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
         name: s.space.name,
         archivedAt: s.space.archivedAt,
       }));
-      const projects = spacesRes.spaces.flatMap((s) =>
-        (s.projects ?? []).map((p) => ({
-          id: p.id,
-          spaceId: p.spaceId,
-          slug: p.slug,
-          name: p.name,
-          archivedAt: p.archivedAt,
+      const lists = spacesRes.spaces.flatMap((s) =>
+        (s.lists ?? []).map((l) => ({
+          id: l.id,
+          spaceId: l.spaceId,
+          slug: l.slug,
+          name: l.name,
+          archivedAt: l.archivedAt,
         })),
       );
       const allowAgent = conn.nonDisabledModules
         ? conn.nonDisabledModules.includes("agents")
         : true;
-      return await runWithSpaces(
-        spaces,
-        projects,
-        labelsRes.labels,
-        allowAgent,
-        async (payload) => {
-          const created = await httpJson<{ item: Item }>(conn, "/api/items", {
-            method: "POST",
-            body: JSON.stringify(payload),
-          });
-          return created.item;
-        },
-      );
+      return await runWithSpaces(spaces, lists, labelsRes.labels, allowAgent, async (payload) => {
+        const created = await httpJson<{ item: Item }>(conn, "/api/items", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        return created.item;
+      });
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
@@ -848,18 +815,18 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const spaces = core
       .listSpaces()
       .map((s) => ({ id: s.id, slug: s.slug, name: s.name, archivedAt: s.archivedAt }));
-    const projects = spaces.flatMap((s) =>
-      core.listProjects(s.id, { includeArchived: true, includeClosed: true }).map((p) => ({
-        id: p.id,
-        spaceId: p.spaceId,
-        slug: p.slug,
-        name: p.name,
-        archivedAt: p.archivedAt,
+    const lists = spaces.flatMap((s) =>
+      core.listLists(s.id, { includeArchived: true }).map((l) => ({
+        id: l.id,
+        spaceId: l.spaceId,
+        slug: l.slug,
+        name: l.name,
+        archivedAt: l.archivedAt,
       })),
     );
     const labels = core.listLabels().map((l) => ({ id: l.id, name: l.name, spaceId: l.spaceId }));
     const allowAgent = core.isModuleEnabled("agents");
-    return await runWithSpaces(spaces, projects, labels, allowAgent, async (payload) =>
+    return await runWithSpaces(spaces, lists, labels, allowAgent, async (payload) =>
       core.createItem(payload, { actor: { type: "user", id: "cli" } }),
     );
   } catch (err) {

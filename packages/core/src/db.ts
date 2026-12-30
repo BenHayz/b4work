@@ -1676,9 +1676,6 @@ const MIGRATIONS: readonly Migration[] = [
       DROP INDEX IF EXISTS idx_items_cycle;
       CREATE INDEX IF NOT EXISTS idx_items_cycle ON items(cycle_id);
 
-      DROP INDEX IF EXISTS idx_items_project;
-      CREATE INDEX IF NOT EXISTS idx_items_project ON items(project_id);
-
       CREATE INDEX IF NOT EXISTS idx_items_space_id ON items(space_id);
 
       -- item_comments foreign key
@@ -1709,8 +1706,25 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_habits_space ON habits(space_id);
       CREATE INDEX IF NOT EXISTS idx_field_defs_space ON field_definitions(space_id);
       CREATE INDEX IF NOT EXISTS idx_module_configs_space_fk ON module_configs(space_id);
-      CREATE INDEX IF NOT EXISTS idx_projects_space_fk ON projects(space_id);
     `,
+    run: (db) => {
+      const hasLists = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lists'").get(),
+      );
+      if (hasLists) {
+        db.exec(`
+          DROP INDEX IF EXISTS idx_items_list;
+          CREATE INDEX IF NOT EXISTS idx_items_list ON items(list_id);
+          CREATE INDEX IF NOT EXISTS idx_lists_space_fk ON lists(space_id);
+        `);
+      } else {
+        db.exec(`
+          DROP INDEX IF EXISTS idx_items_project;
+          CREATE INDEX IF NOT EXISTS idx_items_project ON items(project_id);
+          CREATE INDEX IF NOT EXISTS idx_projects_space_fk ON projects(space_id);
+        `);
+      }
+    },
   },
   {
     id: 30,
@@ -1867,6 +1881,157 @@ const MIGRATIONS: readonly Migration[] = [
         if (isLegacyProjectSpace && (rawTarget !== null || rawLeftAsItIs !== null)) {
           const { targetDate: _t, leftAsItIsOn: _l, ...rest } = settings;
           updateSpaceSettings.run(JSON.stringify(rest), space.id);
+        }
+      }
+    },
+  },
+  {
+    id: 32,
+    namespace: "core",
+    name: "lists_ssot",
+    // Standardizes Space -> List -> Item -> Subtask as the single container model:
+    // - Renames `projects` -> `lists` and `items.project_id` -> `items.list_id`, dropping
+    //   project-only columns (`kind`, `status`, `target_date`).
+    // - Removes legacy Space-level `targetDate` / `leftAsItIsOn` settings and upgrades
+    //   saved view & smart view `projectIds` -> `listIds`.
+    disableForeignKeys: true,
+    sql: `
+      ALTER TABLE projects RENAME TO lists;
+      ALTER TABLE items RENAME COLUMN project_id TO list_id;
+
+      CREATE TABLE lists_new (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#6366f1',
+        position TEXT NOT NULL DEFAULT 'aV',
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        version INTEGER NOT NULL DEFAULT 1,
+        archived_at TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO lists_new (
+        id, space_id, slug, name, description, color, position,
+        settings_json, version, archived_at, deleted_at, created_at, updated_at
+      )
+      SELECT
+        id, space_id, slug, name, description, color, position,
+        settings_json, version, archived_at, deleted_at, created_at, updated_at
+      FROM lists;
+
+      DROP TABLE lists;
+      ALTER TABLE lists_new RENAME TO lists;
+
+      DROP INDEX IF EXISTS idx_projects_space_pos;
+      DROP INDEX IF EXISTS idx_projects_space_slug;
+      DROP INDEX IF EXISTS idx_projects_space_fk;
+      DROP INDEX IF EXISTS idx_items_project;
+
+      CREATE INDEX idx_lists_space_pos
+        ON lists(space_id, position) WHERE deleted_at IS NULL;
+      CREATE UNIQUE INDEX idx_lists_space_slug
+        ON lists(space_id, slug) WHERE deleted_at IS NULL;
+      CREATE INDEX idx_lists_space_fk
+        ON lists(space_id);
+      CREATE INDEX idx_items_list
+        ON items(list_id);
+    `,
+    run: (db) => {
+      const spaceRows = db.prepare("SELECT id, settings_json FROM spaces").all() as Array<{
+        id: string;
+        settings_json: string;
+      }>;
+      const updateSpace = db.prepare("UPDATE spaces SET settings_json = ? WHERE id = ?");
+      for (const row of spaceRows) {
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          const raw = JSON.parse(row.settings_json);
+          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+            parsed = raw as Record<string, unknown>;
+          }
+        } catch {
+          parsed = null;
+        }
+        if (!parsed) continue;
+        let changed = false;
+        if ("targetDate" in parsed) {
+          delete parsed.targetDate;
+          changed = true;
+        }
+        if ("leftAsItIsOn" in parsed) {
+          delete parsed.leftAsItIsOn;
+          changed = true;
+        }
+        if (Array.isArray(parsed.savedViews)) {
+          parsed.savedViews = parsed.savedViews.map((v) => {
+            if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+            const rec = { ...(v as Record<string, unknown>) };
+            if ("projectIds" in rec) {
+              if (rec.listIds === undefined) rec.listIds = rec.projectIds;
+              delete rec.projectIds;
+              changed = true;
+            }
+            return rec;
+          });
+        }
+        if (changed) {
+          updateSpace.run(JSON.stringify(parsed), row.id);
+        }
+      }
+
+      const listRows = db.prepare("SELECT id, settings_json FROM lists").all() as Array<{
+        id: string;
+        settings_json: string;
+      }>;
+      const updateListSettings = db.prepare("UPDATE lists SET settings_json = ? WHERE id = ?");
+      for (const row of listRows) {
+        try {
+          const raw = JSON.parse(row.settings_json);
+          if (raw && typeof raw === "object" && !Array.isArray(raw) && "leftAsItIsOn" in raw) {
+            const rec = { ...(raw as Record<string, unknown>) };
+            delete rec.leftAsItIsOn;
+            updateListSettings.run(JSON.stringify(rec), row.id);
+          }
+        } catch {
+          // Ignore malformed settings JSON
+        }
+      }
+
+      const smartViewsRow = db
+        .prepare("SELECT value_json FROM app_state WHERE key = 'smart_views'")
+        .get() as { value_json: string } | undefined;
+      if (smartViewsRow) {
+        try {
+          const raw = JSON.parse(smartViewsRow.value_json);
+          if (Array.isArray(raw)) {
+            let changed = false;
+            const next = raw.map((sv) => {
+              if (!sv || typeof sv !== "object" || Array.isArray(sv)) return sv;
+              const rec = { ...(sv as Record<string, unknown>) };
+              if (rec.filter && typeof rec.filter === "object" && !Array.isArray(rec.filter)) {
+                const filter = { ...(rec.filter as Record<string, unknown>) };
+                if ("projectIds" in filter) {
+                  if (filter.listIds === undefined) filter.listIds = filter.projectIds;
+                  delete filter.projectIds;
+                  changed = true;
+                }
+                rec.filter = filter;
+              }
+              return rec;
+            });
+            if (changed) {
+              db.prepare("UPDATE app_state SET value_json = ? WHERE key = 'smart_views'").run(
+                JSON.stringify(next),
+              );
+            }
+          }
+        } catch {
+          // Ignore malformed smart_views JSON
         }
       }
     },

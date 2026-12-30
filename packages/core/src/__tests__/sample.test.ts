@@ -577,7 +577,7 @@ describe("The sample project", () => {
       ).toEqual([hours.id, photos.id].sort());
     });
 
-    it("keeps the Sample Space when customized via name, description, agentInstructions, repoPath, non-sample labels/fields, templates, saved views, or projects", () => {
+    it("keeps the Sample Space when customized via name, description, agentInstructions, repoPath, non-sample labels/fields, templates, saved views, or lists", () => {
       const cases: Array<{
         label: string;
         customize: (db: B4WorkCore, spaceId: string) => void;
@@ -707,12 +707,12 @@ describe("The sample project", () => {
           },
         },
         {
-          label: "Space project added",
+          label: "Space list added",
           customize: (db, spaceId) => {
-            db.createProject({ spaceId, name: "Storefront" });
+            db.createList({ spaceId, name: "Storefront" });
           },
           verify: (db, spaceId) => {
-            expect(db.listProjects(spaceId).map((p) => p.name)).toEqual(["Storefront"]);
+            expect(db.listLists(spaceId).map((l) => l.name)).toContain("Storefront");
           },
         },
       ];

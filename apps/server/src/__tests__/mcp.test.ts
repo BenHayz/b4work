@@ -148,9 +148,9 @@ describe("How agents connect to B4Work", () => {
     expect(tools.map(({ name }) => name)).toEqual([
       "b4work_get_briefing",
       "b4work_get_space_context",
-      "b4work_list_projects",
-      "b4work_create_project",
-      "b4work_update_project",
+      "b4work_list_lists",
+      "b4work_create_list",
+      "b4work_update_list",
       "b4work_list_items",
       "b4work_search",
       "b4work_get_item",

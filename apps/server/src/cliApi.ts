@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
-  type BootstrapSpaceProject,
+  type BootstrapSpaceList,
   DEFAULT_DAEMON_PORT,
   type SpaceWithMeta,
   stripTerminalControlChars,
@@ -299,32 +299,32 @@ export function findSpaceId(spaces: readonly SpaceWithMeta[], given: string): st
   );
 }
 
-/** The Project someone means by its ID/prefix, slug, or name (optionally narrowed to one Space). */
-export function findProjectInSpaces(
+/** The List someone means by its ID/prefix, slug, or name (optionally narrowed to one Space). */
+export function findListInSpaces(
   spaces: readonly SpaceWithMeta[],
   given: string,
   spaceId?: string,
-): BootstrapSpaceProject {
+): BootstrapSpaceList {
   const scopedSpaces = spaceId ? spaces.filter(({ space }) => space.id === spaceId) : spaces;
-  const projects = scopedSpaces.flatMap((entry) => entry.projects ?? []);
-  const byId = projects.filter((p) => isId(p.id, given));
+  const lists = scopedSpaces.flatMap((entry) => entry.lists ?? []);
+  const byId = lists.filter((l) => isId(l.id, given));
   if (byId.length === 1 && byId[0]) return byId[0];
   if (byId.length > 1) {
-    throw new Error(`Several projects match "${given}". Use more characters of the ID.`);
+    throw new Error(`Several lists match "${given}". Use more characters of the ID.`);
   }
-  const matched = projects.filter((p) => p.slug === given || isNamed(p.name, given));
-  if (new Set(matched.map((p) => p.spaceId)).size > 1) {
-    throw new Error(`Several Spaces have a project called "${given}". Pass --space <name>.`);
+  const matched = lists.filter((l) => l.slug === given || isNamed(l.name, given));
+  if (new Set(matched.map((l) => l.spaceId)).size > 1) {
+    throw new Error(`Several Spaces have a list called "${given}". Pass --space <name>.`);
   }
-  const found = matched.find((p) => p.archivedAt === null) ?? matched[0];
+  const found = matched.find((l) => l.archivedAt === null) ?? matched[0];
   if (found) return found;
   const spaceName = spaceId
     ? spaces.find(({ space }) => space.id === spaceId)?.space.name
     : undefined;
   throw notFound(
-    "project",
+    "list",
     given,
-    projects.filter((p) => p.archivedAt === null).map((p) => p.name),
+    lists.filter((l) => l.archivedAt === null).map((l) => l.name),
     spaceName ? ` in ${spaceName}` : "",
   );
 }

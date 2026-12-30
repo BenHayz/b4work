@@ -127,7 +127,7 @@ const planSubtaskShape = {
   status: name().optional(),
   priority: priority().optional(),
   labels: listOf(name(), 20).optional(),
-  project: name().optional().describe("Project name or ID in the Space"),
+  list: name().optional().describe("List name or ID in the Space"),
   cycle: name().optional(),
   scheduledFor: dayOrTime()
     .optional()
@@ -181,7 +181,7 @@ export function createItemInput(maxPlanItems = 25) {
     status: name().optional(),
     priority: priority().optional(),
     labels: listOf(name(), 20).optional(),
-    project: name().optional().describe("Project name or ID in the Space"),
+    list: name().optional().describe("List name or ID in the Space"),
     cycle: name().optional(),
     scheduledFor: dayOrTime()
       .optional()
@@ -252,10 +252,7 @@ export function updateItemInput(maxItems: number) {
     addLabels: listOf(name(), 20).optional(),
     removeLabels: listOf(name(), 20).optional(),
     labels: listOf(name(), 20).optional().describe("Replaces all labels"),
-    project: name()
-      .nullable()
-      .optional()
-      .describe("Project name or ID in the Space, or null to clear"),
+    list: name().optional().describe("List name or ID in the Space"),
     cycle: name().nullable().optional(),
     scheduledFor: dayOrTime()
       .nullable()
@@ -326,7 +323,7 @@ async function toPayload(
     labels,
     addLabels: _add,
     removeLabels: _remove,
-    project,
+    list,
     cycle,
     dueOn,
     waitingOn,
@@ -344,18 +341,13 @@ async function toPayload(
     if (!checked.ok) throw new Error(checked.error);
     validatedRepeatRule = checked.value;
   }
-  const projectId =
-    project === null
-      ? null
-      : project !== undefined
-        ? names.findProject(space, project).id
-        : undefined;
+  const listId = list !== undefined ? names.findList(space, list).id : undefined;
   return {
     ...rest,
     ...(validatedRepeatRule !== undefined ? { repeatRule: validatedRepeatRule } : {}),
     statusId: status && names.findStatus(space, status, forSubtask).id,
     labelIds: labels?.map((label) => names.findLabel(space, label).id),
-    ...(projectId !== undefined ? { projectId } : {}),
+    ...(listId !== undefined ? { listId } : {}),
     cycleId: cycle && names.findCycle(space, cycle).id,
     dueAt: dueOn && `${dueOn}T23:59:59.000Z`,
     waitingOn: waitingOn && toWaitingOn(waitingOn),
@@ -434,7 +426,7 @@ async function resolvePlanBlockers(
 async function toCreatePlanCommand(
   rawEntries: readonly PlanItemInputEntry[],
   defaultSpaceName: string | undefined,
-  defaultProjectName: string | undefined,
+  defaultListName: string | undefined,
   names: Names,
   api: AgentApi,
   maxPlanItems: number,
@@ -499,9 +491,9 @@ async function toCreatePlanCommand(
 
   const resolvedDefaultSpace =
     defaultSpaceName !== undefined ? await names.findSpace(defaultSpaceName) : undefined;
-  const resolvedDefaultProject =
-    defaultProjectName !== undefined
-      ? names.findProject(resolvedDefaultSpace, defaultProjectName)
+  const resolvedDefaultList =
+    defaultListName !== undefined
+      ? names.findList(resolvedDefaultSpace, defaultListName)
       : undefined;
 
   const resolvedItems = [];
@@ -514,25 +506,25 @@ async function toCreatePlanCommand(
         entry.space !== undefined
           ? await names.findSpace(entry.space)
           : (resolvedDefaultSpace ??
-            (resolvedDefaultProject ? names.space(resolvedDefaultProject.spaceId) : undefined));
+            (resolvedDefaultList ? names.space(resolvedDefaultList.spaceId) : undefined));
       if (parent && requestedSpace && requestedSpace.space.id !== parent.spaceId) {
         throw new Error(crossSpaceSubtaskMessage(parent.spaceId, names));
       }
-      const effectiveProjectName = entry.project ?? defaultProjectName;
-      const inferredSpaceFromProject =
-        !requestedSpace && !parent && effectiveProjectName !== undefined
-          ? names.space(names.findProject(undefined, effectiveProjectName).spaceId)
+      const effectiveListName = entry.list ?? defaultListName;
+      const inferredSpaceFromList =
+        !requestedSpace && !parent && effectiveListName !== undefined
+          ? names.space(names.findList(undefined, effectiveListName).spaceId)
           : undefined;
       const space =
         entry.space === undefined && parent
           ? names.space(parent.spaceId)
-          : (requestedSpace ?? inferredSpaceFromProject);
+          : (requestedSpace ?? inferredSpaceFromList);
       const { key, links, blockedBy, subtasks, space: _space, ...rest } = entry;
       const { title: cleanTitle, meta } = extractTitleAndMetaLinks(rest.title, links);
       const payload = await toPayload(
         {
           ...rest,
-          ...(effectiveProjectName !== undefined ? { project: effectiveProjectName } : {}),
+          ...(effectiveListName !== undefined ? { list: effectiveListName } : {}),
           title: cleanTitle,
           blockedBy: undefined,
         },
@@ -598,10 +590,10 @@ export async function toCreateCommand(
   if (items !== undefined) {
     assertOnly(
       input,
-      ["items", "space", "project"],
-      "When using items, put each item's fields inside items (only space and project can also be set at the top level)",
+      ["items", "space", "list"],
+      "When using items, put each item's fields inside items (only space and list can also be set at the top level)",
     );
-    return toCreatePlanCommand(items, input.space, input.project, names, api, maxPlanItems);
+    return toCreatePlanCommand(items, input.space, input.list, names, api, maxPlanItems);
   }
   if (copyOf !== undefined) {
     assertOnly(
@@ -619,25 +611,17 @@ export async function toCreateCommand(
   if (parent && requestedSpace && requestedSpace.space.id !== parent.spaceId) {
     throw new Error(crossSpaceSubtaskMessage(parent.spaceId, names));
   }
-  const inferredSpaceFromProject =
-    input.space === undefined && !parent && input.project !== undefined
-      ? names.space(names.findProject(undefined, input.project).spaceId)
+  const inferredSpaceFromList =
+    input.space === undefined && !parent && input.list !== undefined
+      ? names.space(names.findList(undefined, input.list).spaceId)
       : undefined;
   const space =
     input.space === undefined
-      ? (names.space(parent?.spaceId ?? null) ?? inferredSpaceFromProject)
+      ? (names.space(parent?.spaceId ?? null) ?? inferredSpaceFromList)
       : requestedSpace;
 
   if (template !== undefined) {
-    const fromTemplate = [
-      "template",
-      "title",
-      "space",
-      "project",
-      "status",
-      "cycle",
-      "scheduledFor",
-    ];
+    const fromTemplate = ["template", "title", "space", "list", "status", "cycle", "scheduledFor"];
     assertOnly(
       input,
       [...fromTemplate, "dueOn", "waitingOn", "waitingNote"],
@@ -879,7 +863,7 @@ export async function toUpdateCommands(
     }
   }
   const hasNames = Boolean(
-    changes.status ?? changes.project ?? changes.cycle ?? changes.addLabels ?? removeLabels[0],
+    changes.status ?? changes.list ?? changes.cycle ?? changes.addLabels ?? removeLabels[0],
   );
   const groups = new Map<
     string,

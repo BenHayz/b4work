@@ -91,7 +91,7 @@ export function completeOnboarding(
         {
           name: "Work",
           template: "project",
-          description: "Structured projects, milestones, and active deliverables.",
+          description: "Structured lists and active deliverables.",
         },
         options,
       );

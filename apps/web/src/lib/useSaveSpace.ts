@@ -27,7 +27,7 @@ export function useSaveSpace({ id }: Pick<Space, "id">, options: { showsOwnError
               },
           );
           void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
-          void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.spaceListsPrefix });
           void queryClient.invalidateQueries({ queryKey: queryKeys.todayPrefix });
           void queryClient.invalidateQueries({ queryKey: queryKeys.weeklyReviewPrefix });
           return message;
