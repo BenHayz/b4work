@@ -20,6 +20,17 @@ export const STATUS_KINDS: readonly StatusKind[] = [
 export const SUBTASK_STATUS_GROUPS = ["todo", "in_progress", "done", "canceled"] as const;
 export type SubtaskStatusGroup = (typeof SUBTASK_STATUS_GROUPS)[number];
 
+/** Whether nested items in a Space use simple 4-kind steps or the Space's own custom statuses. */
+export const SUBTASK_STATUSES_MODES = ["plain", "space"] as const;
+export type SubtaskStatusesMode = (typeof SUBTASK_STATUSES_MODES)[number];
+
+/** True when a Space is configured to let nested items use all of the Space's custom statuses. */
+export function usesSpaceStatusesForSubtasks(
+  space: { settings?: Record<string, unknown> } | null | undefined,
+): boolean {
+  return space?.settings?.subtaskStatuses === "space";
+}
+
 export function statusKind(group: StatusGroup): StatusKind {
   return STATUS_KINDS.find((kind) => kind.group === group) as StatusKind;
 }
@@ -68,13 +79,44 @@ export function currentSubtaskStatusChoice(
   );
 }
 
-/** Display name of an item's status: plain kind for subtasks, Space stage name for top-level items. */
+/**
+ * Display name of an item's status: plain kind for subtasks by default, or the Space stage name
+ * for top-level items (and for subtasks when the Space enables full statuses for nested items).
+ */
 export function itemStatusName(
   item: { parentId: string | null },
   status: Pick<Status, "name" | "group"> | null | undefined,
+  options?: { fullSubtaskStatuses?: boolean },
 ): string | null {
   if (!status) return null;
-  return item.parentId !== null ? subtaskStatusName(status.group) : status.name;
+  if (item.parentId !== null && !options?.fullSubtaskStatuses) {
+    return subtaskStatusName(status.group);
+  }
+  return status.name;
+}
+
+/** Status choices offered for an item in its Space. */
+export function itemStatusChoices(
+  statuses: readonly Status[],
+  item: { parentId: string | null },
+  options?: { fullSubtaskStatuses?: boolean },
+): Status[] {
+  if (item.parentId !== null && !options?.fullSubtaskStatuses) {
+    return subtaskStatusChoices(statuses);
+  }
+  return [...statuses];
+}
+
+/** The status ID currently selected for an item in its status picker. */
+export function selectedItemStatusId(
+  statuses: readonly Status[],
+  item: { parentId: string | null; statusId: string | null },
+  options?: { fullSubtaskStatuses?: boolean },
+): string {
+  if (item.parentId !== null && !options?.fullSubtaskStatuses) {
+    return currentSubtaskStatusChoice(statuses, item.statusId)?.id ?? "";
+  }
+  return item.statusId ?? "";
 }
 
 /** Whether there is still something to do about an item with such a status. */

@@ -1,4 +1,5 @@
 import type { BootstrapPayload, SpaceOverview, SpaceWithMeta } from "@b4work/contracts";
+import { usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import { CalendarCheck } from "lucide-react";
 import { isModuleOn } from "../../lib/modules.ts";
@@ -25,6 +26,7 @@ export function UpNext(props: {
   const { todayKey } = actions;
   const { labelById } = useWorkspaceIndex(bootstrap);
   const isTodayOn = isModuleOn(entry, "today");
+  const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(entry.space);
   const startedIds = new Map(
     entry.statuses.filter(({ group }) => group === "in_progress").map((st) => [st.id, st]),
   );
@@ -45,6 +47,7 @@ export function UpNext(props: {
                   todayKey={todayKey}
                   labelById={labelById}
                   status={startedIds.get(item.statusId ?? "")}
+                  fullSubtaskStatuses={fullSubtaskStatuses}
                   onOpenParent={props.onOpenItem}
                   blockingCount={overview.activeBlockingCounts[item.id]}
                   subtaskCount={overview.subtaskCounts[item.id]}
@@ -57,6 +60,7 @@ export function UpNext(props: {
                   canSchedule={isTodayOn}
                   canFocus={isTodayOn && !bootstrap.activeFocusSession}
                   statuses={entry.statuses}
+                  fullSubtaskStatuses={fullSubtaskStatuses}
                 />
               }
             >

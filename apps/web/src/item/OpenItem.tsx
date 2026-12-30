@@ -2,14 +2,16 @@ import type { BootstrapPayload, Item, ItemComment, ItemTimelineResponse } from "
 import { getLocalDateKey } from "@b4work/contracts/date";
 import { findWebUrlsInText, readItemLinks, shortAddress } from "@b4work/contracts/itemLinks";
 import { replaceWikiLinkWithItemMention } from "@b4work/contracts/itemMentions";
-import { subtaskStatusName } from "@b4work/contracts/statuses";
+import { subtaskStatusName, usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Archive,
   ArchiveRestore,
   Bot,
+  ChevronRight,
   Copy,
+  CornerDownRight,
   CornerLeftUp,
   ExternalLink,
   Files,
@@ -103,7 +105,15 @@ export function OpenItem(props: {
   onClose: () => void;
 }) {
   const { detail, bootstrap, onOpenItem, onClose } = props;
-  const { item, parent, subtasks, blockedBy = [], blocking = [], linkedPages = [] } = detail;
+  const {
+    item,
+    parent,
+    ancestors,
+    subtasks,
+    blockedBy = [],
+    blocking = [],
+    linkedPages = [],
+  } = detail;
   const queryClient = useQueryClient();
   const isWide = useIsWide();
   const actions = useItemActions();
@@ -276,7 +286,7 @@ export function OpenItem(props: {
     };
   }, []);
 
-  const [dialog, setDialog] = useState<"handOff" | "template" | "blocker" | null>(null);
+  const [dialog, setDialog] = useState<"handOff" | "template" | "blocker" | "parent" | null>(null);
   const closeDialog = () => setDialog(null);
   const parts = useParts({
     subtasks: subtasks.length > 0,
@@ -359,6 +369,13 @@ export function OpenItem(props: {
       },
     });
 
+  const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(entry?.space);
+  const breadcrumb = useMemo(() => {
+    if (ancestors && ancestors.length > 0) return ancestors;
+    if (parent && item.parentId) return [{ id: parent.id, title: parent.title }];
+    return [];
+  }, [ancestors, parent, item.parentId]);
+
   const optional = (label: string, name: PartName, isPossible = true): Addition[] =>
     isPossible && !parts.has(name) ? [{ label, add: () => parts.add(name) }] : [];
   const additions: Addition[] = [
@@ -373,7 +390,7 @@ export function OpenItem(props: {
     ...optional("Time of day", "time"),
     ...optional("Repeat", "repeat"),
     ...optional("Cycle", "cycle", place.cycles.length > 0),
-    ...(item.parentId !== null
+    ...(item.parentId !== null && !fullSubtaskStatuses
       ? ownFields
           .filter((def) => !customFields.has(def.key))
           .map((def) => ({
@@ -417,7 +434,7 @@ export function OpenItem(props: {
       ? entry?.statuses.find((status) => status.group === "in_progress")
       : null;
   const startedStatus =
-    rawStartedStatus && item.parentId !== null
+    rawStartedStatus && item.parentId !== null && !fullSubtaskStatuses
       ? { ...rawStartedStatus, name: subtaskStatusName("in_progress") }
       : rawStartedStatus;
   const canceledStatusIds = new Set(
@@ -504,6 +521,11 @@ export function OpenItem(props: {
             },
             {
               entries: [
+                {
+                  label: item.parentId !== null ? "Move under another item…" : "Move under…",
+                  icon: CornerDownRight,
+                  onSelect: () => setDialog("parent"),
+                },
                 ...(item.parentId !== null
                   ? [
                       {
@@ -592,17 +614,35 @@ export function OpenItem(props: {
           </div>
         )}
         <div>
-          {parent && item.parentId && (
-            <button
-              type="button"
-              onClick={() => onOpenItem(parent.id)}
-              className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded text-xs text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+          {breadcrumb.length > 0 && (
+            <nav
+              aria-label="Parent items"
+              className="mb-1 flex flex-wrap items-center gap-1 text-xs text-ink-secondary"
             >
-              <CornerLeftUp className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                Part of <Bidi className="b4-bidi">{parent.title}</Bidi>
-              </span>
-            </button>
+              <CornerLeftUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {breadcrumb.map((anc, idx) => (
+                <span key={anc.id} className="inline-flex min-w-0 max-w-full items-center gap-1">
+                  {idx > 0 && (
+                    <ChevronRight className="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenItem(anc.id)}
+                    className="inline-flex max-w-full items-center rounded text-left focus-visible:outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <span className="truncate">
+                      {idx === 0 && breadcrumb.length === 1 ? (
+                        <>
+                          Part of <Bidi className="b4-bidi">{anc.title}</Bidi>
+                        </>
+                      ) : (
+                        <Bidi className="b4-bidi">{anc.title}</Bidi>
+                      )}
+                    </span>
+                  </button>
+                </span>
+              ))}
+            </nav>
           )}
           <div className="flex items-start gap-2.5">
             <span className="flex h-7 items-center">
@@ -659,6 +699,8 @@ export function OpenItem(props: {
             {...part}
             parts={parts}
             customFields={customFields}
+            parentTitle={parent?.title ?? item.parentTitle}
+            onPickParent={() => setDialog("parent")}
             onReply={() => replyRef.current?.focus()}
           />
           <AddParts additions={additions} />
@@ -760,6 +802,36 @@ export function OpenItem(props: {
           labels={bootstrap.labels}
           onClose={closeDialog}
         />
+      )}
+      {dialog === "parent" && (
+        <PickItemDialog
+          title={item.parentId !== null ? "Move under another item" : "Move under an item"}
+          spaces={bootstrap.spaces}
+          spaceId={item.spaceId}
+          pickedId={item.parentId}
+          sameSpaceOnly
+          without={[item.id, ...subtasks.map(({ id }) => id)]}
+          actions={
+            item.parentId !== null ? (
+              <button
+                type="button"
+                onClick={() => {
+                  actions.makeStandalone(shown);
+                  closeDialog();
+                }}
+                className={SECONDARY_BUTTON}
+              >
+                Make top-level
+              </button>
+            ) : undefined
+          }
+          onPick={(nextParent) => actions.setParent(shown, nextParent)}
+          onClose={closeDialog}
+        >
+          <p>
+            Pick an item in {entry ? entry.space.name : "No Space"} to nest “{shown.title}” under.
+          </p>
+        </PickItemDialog>
       )}
       {dialog === "blocker" && (
         <PickItemDialog

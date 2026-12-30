@@ -11,7 +11,11 @@ import {
 } from "@b4work/contracts";
 import { COLORS } from "@b4work/contracts/labels";
 import { formatRepeatRuleDescription } from "@b4work/contracts/recurrence";
-import { STATUS_KINDS, subtaskStatusName } from "@b4work/contracts/statuses";
+import {
+  STATUS_KINDS,
+  subtaskStatusName,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import {
   computeLineDiff,
   extractPureAppend,
@@ -58,6 +62,7 @@ export const FIELD_LABELS: Record<string, string> = {
   itemTemplates: "Templates",
   savedViews: "Views",
   requests: "Dates of requests",
+  subtaskStatuses: "Nested item statuses",
   targetDate: "Target date",
   startDate: "Start",
   endDate: "End",
@@ -188,13 +193,15 @@ export function subtaskStatusLookup(
     const cached = cache.get(id);
     if (cached !== undefined) return cached;
     const row = ctx.conn.db
-      .prepare('SELECT "group", space_id FROM statuses WHERE id = ?')
-      .get(id) as { group: StatusGroup; space_id: string } | undefined;
+      .prepare('SELECT name, "group", space_id FROM statuses WHERE id = ?')
+      .get(id) as { name: string; group: StatusGroup; space_id: string } | undefined;
     const resolved = !row
       ? GONE
       : agentSpaceScope && !isSpaceVisible(row.space_id, agentSpaceScope)
         ? HIDDEN_ENTITY_NAMES.status
-        : subtaskStatusName(row.group);
+        : usesSpaceStatusesForSubtasks(ctx.getSpace(row.space_id))
+          ? row.name
+          : subtaskStatusName(row.group);
     cache.set(id, resolved);
     return resolved;
   };
@@ -226,6 +233,10 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
       if (trimmed === "life_area") return "Life area";
       if (trimmed === "habits") return "Routines and habits";
       if (trimmed === "blank") return "Blank";
+    }
+    if (key === "subtaskStatuses") {
+      if (trimmed === "space") return "Space statuses";
+      if (trimmed === "plain") return "Simple steps";
     }
     if (key === "spaceId") return nameOf("space", trimmed);
     if (key === "statusId" || key === "defaultStatusId") return nameOf("status", trimmed);

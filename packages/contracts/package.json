@@ -21,6 +21,7 @@
     "./labels": "./src/labels.ts",
     "./metrics": "./src/metrics.ts",
     "./order": "./src/order.ts",
+    "./outline": "./src/outline.ts",
     "./pageTemplates": "./src/pageTemplates.ts",
     "./projects": "./src/projects.ts",
     "./promptBuilder": "./src/promptBuilder.ts",

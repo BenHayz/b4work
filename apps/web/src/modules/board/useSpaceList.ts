@@ -45,6 +45,7 @@ export function useSpaceList(view: SpaceViewProps, items: readonly Item[]) {
       moveToLater: (...args) => actionsRef.current.moveToLater(...args),
       moveToSpace: (...args) => actionsRef.current.moveToSpace(...args),
       makeStandalone: (...args) => actionsRef.current.makeStandalone(...args),
+      setParent: (...args) => actionsRef.current.setParent(...args),
       setStatus: (...args) => actionsRef.current.setStatus(...args),
       archive: (...args) => actionsRef.current.archive(...args),
       restore: (...args) => actionsRef.current.restore(...args),

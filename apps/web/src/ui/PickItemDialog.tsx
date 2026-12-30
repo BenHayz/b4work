@@ -23,6 +23,8 @@ export function PickItemDialog(props: {
   pickedId?: string | null;
   /** Leaves out what is done. */
   onlyOpen?: boolean;
+  /** Restricts both initial results and search results to `spaceId` (including `null` for No Space). */
+  sameSpaceOnly?: boolean;
   /** Leaves out these, because they make no sense. */
   without?: readonly string[];
   /** Other buttons. */
@@ -30,13 +32,18 @@ export function PickItemDialog(props: {
   onPick: (item: Item) => void;
   onClose: () => void;
 }) {
-  const { spaceId, pickedId, onlyOpen = false, without = [] } = props;
+  const { spaceId, pickedId, onlyOpen = false, sameSpaceOnly = false, without = [] } = props;
   const [search, setSearch] = useState("");
   const typed = search.trim();
   const settled = useSettled(typed);
+  const spaceScope = sameSpaceOnly ? { spaceId } : { spaceId: spaceId ?? undefined };
   const params = typed
-    ? { titleContains: settled || typed, includeCompleted: !onlyOpen }
-    : { spaceId: spaceId ?? undefined, includeCompleted: false };
+    ? {
+        ...(sameSpaceOnly ? { spaceId } : {}),
+        titleContains: settled || typed,
+        includeCompleted: !onlyOpen,
+      }
+    : { ...spaceScope, includeCompleted: false };
   const { data } = useQuery({
     queryKey: [...queryKeys.itemsPrefix, "to-pick", params],
     queryFn: () => api.listItems({ ...params, limit: MOST_ITEMS }),

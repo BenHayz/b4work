@@ -219,6 +219,16 @@ export function useItemActions() {
     change(item, { parentId: null }, `"${item.title}" is an item of its own now.`);
   }
 
+  function setParent(item: Item, nextParent: Pick<Item, "id" | "title"> | null): void {
+    const nextParentId = nextParent?.id ?? null;
+    if (item.parentId === nextParentId) return;
+    if (nextParent === null) {
+      makeStandalone(item);
+      return;
+    }
+    change(item, { parentId: nextParent.id }, `Moved "${item.title}" under "${nextParent.title}".`);
+  }
+
   function setStatus(item: Item, status: Pick<Status, "id" | "name">): void {
     if (status.id === item.statusId) return;
     change(item, { statusId: status.id }, (res) => {
@@ -302,6 +312,7 @@ export function useItemActions() {
     moveToLater,
     moveToSpace,
     makeStandalone,
+    setParent,
     setStatus,
     archive,
     restore,

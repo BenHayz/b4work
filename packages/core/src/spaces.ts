@@ -24,6 +24,7 @@ import {
   type SpaceTemplate,
   type SpaceWithMeta,
   type Status,
+  SubtaskStatusesModeSchema,
   type UpdateFieldDefinitionInput,
   type UpdateSpaceInput,
   type UpdateSpaceItemTemplateInput,
@@ -579,6 +580,7 @@ function readSetting(key: string, value: unknown): unknown {
   if (key === "savedViews") return parseSetting(SpaceSavedViewsArraySchema);
   if (key === "targetDate") return parseSetting(DateKeySchema);
   if (key === "leftAsItIsOn") return parseSetting(DateKeySchema);
+  if (key === "subtaskStatuses") return parseSetting(SubtaskStatusesModeSchema);
   return value;
 }
 

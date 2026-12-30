@@ -186,6 +186,19 @@ export {
   MAX_ORDER_KEY_LENGTH,
 } from "./order.ts";
 export {
+  computeIndentMoves,
+  computeOutdentMoves,
+  computeSiblingReorderMoves,
+  flattenOutline,
+  MAX_VISUAL_OUTLINE_DEPTH,
+  type OutlineNode,
+  type OutlineReorderMove,
+  outlineOrderKeyOf,
+  type ProjectedOutlineDrop,
+  placeOutlineItemBetween,
+  projectOutlineDrop,
+} from "./outline.ts";
+export {
   MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES,
   MAX_USER_PAGE_TEMPLATES,
   MAX_USER_PAGE_TEMPLATES_TOTAL_BYTES,
@@ -844,6 +857,8 @@ function createSafeRecordSchema(label: string) {
 }
 
 /** Only the settings to change. A setting with the value null is removed. */
+export const SubtaskStatusesModeSchema = z.enum(["plain", "space"]);
+
 export const SpaceSettingsPatchSchema = createSafeRecordSchema("settings").superRefine(
   (val, ctx) => {
     if (Object.hasOwn(val, "agentInstructions")) {
@@ -881,6 +896,19 @@ export const SpaceSettingsPatchSchema = createSafeRecordSchema("settings").super
             code: "custom",
             path: ["leftAsItIsOn"],
             message: "Expected YYYY-MM-DD",
+          });
+        }
+      }
+    }
+    if (Object.hasOwn(val, "subtaskStatuses")) {
+      const raw = val.subtaskStatuses;
+      if (raw !== null && raw !== undefined) {
+        const parsed = SubtaskStatusesModeSchema.safeParse(raw);
+        if (!parsed.success) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["subtaskStatuses"],
+            message: 'Expected "plain" or "space"',
           });
         }
       }
@@ -1086,6 +1114,12 @@ export const SubtaskCountSchema = z.object({
   completed: z.number().int().min(0),
 });
 export type SubtaskCount = z.infer<typeof SubtaskCountSchema>;
+
+export const ItemAncestorSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+});
+export type ItemAncestor = z.infer<typeof ItemAncestorSchema>;
 
 export const DaySlotSchema = z.enum(["morning", "afternoon", "evening"]);
 export type DaySlot = z.infer<typeof DaySlotSchema>;
@@ -1330,13 +1364,17 @@ export const ReorderItemsInputSchema = z.object({
       z
         .object({
           id: z.string().min(1),
+          parentId: z.string().min(1).nullable().optional(),
           statusId: z.string().nullable().optional(),
           position: OrderKeySchema.optional(),
           siblingPosition: OrderKeySchema.optional(),
         })
         .refine(
-          (move) => move.position !== undefined || move.siblingPosition !== undefined,
-          "Each move must specify position or siblingPosition",
+          (move) =>
+            move.position !== undefined ||
+            move.siblingPosition !== undefined ||
+            move.parentId !== undefined,
+          "Each move must specify position, siblingPosition, or parentId",
         ),
     )
     .min(1)

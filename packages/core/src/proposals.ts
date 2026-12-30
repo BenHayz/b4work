@@ -41,7 +41,11 @@ import {
   type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
-import { STATUS_KINDS, subtaskStatusName } from "@b4work/contracts/statuses";
+import {
+  STATUS_KINDS,
+  subtaskStatusName,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
@@ -1467,10 +1471,14 @@ function scopedSubtaskStatusLookup(
     const cached = cache.get(id);
     if (cached !== undefined) return cached;
     const row = ctx.conn.db
-      .prepare('SELECT "group", space_id FROM statuses WHERE id = ?')
-      .get(id) as { group: StatusGroup; space_id: string | null } | undefined;
+      .prepare('SELECT name, "group", space_id FROM statuses WHERE id = ?')
+      .get(id) as { name: string; group: StatusGroup; space_id: string | null } | undefined;
     const resolved =
-      row && isSpaceInAgentScope(row.space_id, scope) ? subtaskStatusName(row.group) : GONE;
+      row && isSpaceInAgentScope(row.space_id, scope)
+        ? row.space_id && usesSpaceStatusesForSubtasks(ctx.getSpace(row.space_id))
+          ? row.name
+          : subtaskStatusName(row.group)
+        : GONE;
     cache.set(id, resolved);
     return resolved;
   };

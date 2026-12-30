@@ -17,6 +17,7 @@ export const queryKeys = {
   spaceItems: (spaceId: string) => ["items", "space", spaceId] as const,
   projectItems: (spaceId: string, projectId: string) =>
     ["items", "project", spaceId, projectId] as const,
+  outlineChildren: (parentId: string) => ["items", "outline", parentId] as const,
   cycleItems: (cycleId: string) => ["items", "cycle", cycleId] as const,
   spacesPrefix: ["spaces"] as const,
   projectsPrefix: ["projects"] as const,

@@ -9,7 +9,12 @@ import {
   type Status,
   type StatusGroup,
 } from "@b4work/contracts";
-import { STATUS_KINDS, subtaskStatusChoices, subtaskStatusGroup } from "@b4work/contracts/statuses";
+import {
+  STATUS_KINDS,
+  subtaskStatusChoices,
+  subtaskStatusGroup,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import { type AgentApi, orIfOff } from "./api.ts";
 import { isId } from "./ids.ts";
 
@@ -197,7 +202,7 @@ export class Names {
     if (!space) throw new Error("Items without a Space have no status.");
     const { statuses } = space;
     const kind = statusGroupOf(given);
-    if (forSubtask) {
+    if (forSubtask && !usesSpaceStatusesForSubtasks(space.space)) {
       const choices = subtaskStatusChoices(statuses);
       const byKind =
         kind !== undefined

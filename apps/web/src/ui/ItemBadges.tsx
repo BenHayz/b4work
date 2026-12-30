@@ -178,6 +178,10 @@ export function ItemBadges(props: {
   project?: { name: string; color: string };
   /** For a list that shows no other sign of it. */
   status?: Pick<Status, "name" | "color"> & { group?: Status["group"] };
+  /** True when the item's Space lets nested items use all of the Space's custom statuses. */
+  fullSubtaskStatuses?: boolean;
+  /** Hide the parent breadcrumb badge (e.g. inside an indented outline where nesting already shows it). */
+  hideParent?: boolean;
   /** The cycle this item belongs to, if any. */
   cycleName?: string;
   /** Hide the cycle name badge (e.g. inside a cycle's own list or when grouped by Cycle). */
@@ -202,7 +206,7 @@ export function ItemBadges(props: {
 }) {
   const { item, closed, todayKey } = props;
   const shownStatus =
-    props.status && item.parentId !== null && props.status.group
+    props.status && item.parentId !== null && props.status.group && !props.fullSubtaskStatuses
       ? {
           name: subtaskStatusName(props.status.group),
           color: statusKind(subtaskStatusGroup(props.status.group)).color,
@@ -233,7 +237,7 @@ export function ItemBadges(props: {
             </Badge>
           ),
       )}
-      <ParentBadge item={item} onOpenParent={props.onOpenParent} />
+      {!props.hideParent && <ParentBadge item={item} onOpenParent={props.onOpenParent} />}
       <PriorityBadge priority={item.priority} />
       {!closed && Boolean(props.blockerCount) && (
         <Badge tone="amber" icon={Lock}>
