@@ -1,12 +1,14 @@
 import type { Status, UpdateStatusInput } from "@b4work/contracts";
-import { isOpenGroup, statusKind } from "@b4work/contracts/statuses";
+import { isOpenGroup, statusKind, usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import { Archive, CirclePlay, Plus } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
+import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { ArchiveDoneDialog } from "../modules/board/ArchiveDoneDialog.tsx";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Switch } from "../ui/Switch.tsx";
 import { DeleteStatusDialog } from "./DeleteStatusDialog.tsx";
 import { SettingsList } from "./SettingsList.tsx";
 import { StatusDialog } from "./StatusDialog.tsx";
@@ -25,6 +27,8 @@ function describeStatus({ name, group, isDefault }: Status): string {
 export function StatusesSection({ entry }: SectionProps) {
   const { space, statuses } = entry;
   const change = useUndoableChange();
+  const { save: saveSpace, isPending: isSavingSpace } = useSaveSpace(space);
+  const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(space);
   const [open, setOpen] = useState<{
     dialog: "edit" | "delete" | "archive";
     status?: Status;
@@ -86,6 +90,30 @@ export function StatusesSection({ entry }: SectionProps) {
           asksToDelete: true,
         }))}
       />
+      <div className="mt-4 flex items-start justify-between gap-4 border-t border-border-subtle pt-4">
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-xs font-medium text-ink-primary">
+            Nested items use this Space's statuses
+          </p>
+          <p className="text-xs text-ink-secondary">
+            By default, nested items use simple steps (To do, In progress, Done, Canceled). Turn
+            this on so items at every level use the statuses above and show all custom fields.
+          </p>
+        </div>
+        <Switch
+          label="Nested items use this Space's statuses"
+          checked={fullSubtaskStatuses}
+          disabled={isSavingSpace}
+          onChange={(next) => {
+            saveSpace(
+              { settings: { subtaskStatuses: next ? "space" : "plain" } },
+              next
+                ? "Nested items now use this Space's statuses"
+                : "Nested items now use simple steps",
+            ).catch(() => {});
+          }}
+        />
+      </div>
       {open?.dialog === "edit" && (
         <StatusDialog spaceId={space.id} status={open.status} onClose={close} />
       )}

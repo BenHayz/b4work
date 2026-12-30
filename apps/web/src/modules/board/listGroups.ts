@@ -12,6 +12,7 @@ import {
 
 export const LIST_GROUPINGS = {
   status: "Status",
+  outline: "Outline",
   priority: "Priority",
   waitingOn: "Waiting on",
   schedule: "Schedule",
@@ -28,6 +29,35 @@ export function groupItems(
   cycles: readonly CycleWithProgress[] = [],
 ): ItemSection[] {
   const closed = closedStatusesOf(statuses);
+  if (grouping === "outline") {
+    return splitIntoSections(items, [
+      {
+        key: "outline:open",
+        label: "Open",
+        color: "#3b82f6",
+        showsEmpty: true,
+        matches: (item) =>
+          item.completedAt === null &&
+          !closed.doneStatusIds?.has(item.statusId ?? "") &&
+          !closed.canceledStatusIds?.has(item.statusId ?? ""),
+      },
+      {
+        key: "outline:done",
+        label: "Done",
+        color: "#10b981",
+        startsCollapsed: true,
+        matches: (item) =>
+          item.completedAt !== null || Boolean(closed.doneStatusIds?.has(item.statusId ?? "")),
+      },
+      {
+        key: "outline:canceled",
+        label: "Canceled",
+        color: "#737373",
+        startsCollapsed: true,
+        matches: () => true,
+      },
+    ]);
+  }
   const rules = {
     status: () => byStatus(statuses),
     priority: () => byPriority(closed),

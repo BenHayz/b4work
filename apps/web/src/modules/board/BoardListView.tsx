@@ -1,6 +1,6 @@
 import type { ItemGroupCounts, ItemPriority, Status, WaitingOnFilter } from "@b4work/contracts";
 import { Archive, ChevronRight, Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import type { ItemSection } from "../../lib/itemSections.ts";
@@ -13,6 +13,7 @@ import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
 import { groupItems, LIST_GROUPINGS, type ListGrouping } from "./listGroups.ts";
 import { OlderDoneLine } from "./OlderDoneLine.tsx";
+import { OutlineView } from "./OutlineView.tsx";
 import { SpaceItemRow } from "./SpaceItemRow.tsx";
 import { useAddItem } from "./useAddItem.ts";
 import { type SpaceList, useSpaceList } from "./useSpaceList.ts";
@@ -108,6 +109,7 @@ export default function BoardListView(props: SpaceViewProps) {
     const hiddenForSection = (section: ItemSection): number => {
       if (grouping === "status") return props.hiddenCompletedByStatus?.[section.key] ?? 0;
       if (
+        section.key === "outline:done" ||
         section.key === "schedule:done" ||
         section.key === "priority:done" ||
         section.key === "waiting:done" ||
@@ -134,14 +136,6 @@ export default function BoardListView(props: SpaceViewProps) {
     hiddenCount,
     isFiltering,
   ]);
-  const visibleItems = useMemo(
-    () => sections.flatMap(({ section }) => (isCollapsed(section) ? [] : section.items)),
-    [sections, isCollapsed],
-  );
-
-  const list = useSpaceList(props, visibleItems);
-  const { selection } = list;
-
   const groupingOptions = useMemo(
     () =>
       Object.entries(LIST_GROUPINGS).filter(
@@ -150,36 +144,102 @@ export default function BoardListView(props: SpaceViewProps) {
     [props.cyclesEnabled],
   );
 
+  const groupingControl = (
+    <label className="flex items-center gap-1.5 text-xs text-ink-secondary">
+      Group by
+      <select
+        value={grouping}
+        onChange={(e) => setGrouping(e.target.value as ListGrouping)}
+        className="rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary"
+      >
+        {groupingOptions.map(([value, label]) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  if (grouping === "outline") {
+    return (
+      <OutlineView
+        key={space.id}
+        view={props}
+        sections={sections}
+        groupingControl={groupingControl}
+      />
+    );
+  }
+
+  return (
+    <GroupedBoardList
+      view={props}
+      grouping={grouping}
+      sections={sections}
+      statusById={statusById}
+      todayKey={todayKey}
+      hiddenCount={hiddenCount}
+      isFiltering={isFiltering}
+      collapsed={collapsed}
+      setCollapsed={setCollapsed}
+      isCollapsed={isCollapsed}
+      groupingControl={groupingControl}
+    />
+  );
+}
+
+function GroupedBoardList(props: {
+  view: SpaceViewProps;
+  grouping: Exclude<ListGrouping, "outline">;
+  sections: ReadonlyArray<{ section: ItemSection; total: number; hidden: number }>;
+  statusById: ReadonlyMap<string, Status>;
+  todayKey: string;
+  hiddenCount: number;
+  isFiltering: boolean;
+  collapsed: Record<string, boolean>;
+  setCollapsed: (next: Record<string, boolean>) => void;
+  isCollapsed: (section: ItemSection) => boolean;
+  groupingControl: ReactNode;
+}) {
+  const {
+    view,
+    grouping,
+    sections,
+    statusById,
+    todayKey,
+    hiddenCount,
+    isFiltering,
+    collapsed,
+    setCollapsed,
+    isCollapsed,
+    groupingControl,
+  } = props;
+  const visibleItems = useMemo(
+    () => sections.flatMap(({ section }) => (isCollapsed(section) ? [] : section.items)),
+    [sections, isCollapsed],
+  );
+
+  const list = useSpaceList(view, visibleItems);
+  const { selection } = list;
+
   return (
     <div className={`space-y-3 ${selection.selectedCount > 0 ? "pb-20" : ""}`}>
-      <ViewOptions slot={props.optionsSlot}>
-        <label className="flex items-center gap-1.5 text-xs text-ink-secondary">
-          Group by
-          <select
-            value={grouping}
-            onChange={(e) => setGrouping(e.target.value as ListGrouping)}
-            className="rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary"
-          >
-            {groupingOptions.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+      <ViewOptions slot={view.optionsSlot}>
+        {groupingControl}
         <SelectToggle selection={selection} />
       </ViewOptions>
 
-      {isFiltering && props.items.length === 0 && hiddenCount === 0 && (
+      {isFiltering && view.items.length === 0 && hiddenCount === 0 && (
         <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-center text-sm text-ink-secondary">
           <p>
-            {props.filtering?.missingRefs.hasMissing
+            {view.filtering?.missingRefs.hasMissing
               ? "No items match because a filter in this view was deleted."
               : "No items match these filters."}
           </p>
           <button
             type="button"
-            onClick={props.filtering?.showEverything}
+            onClick={view.filtering?.showEverything}
             className={SECONDARY_BUTTON}
           >
             Clear filters
@@ -197,7 +257,7 @@ export default function BoardListView(props: SpaceViewProps) {
         return (
           <Section
             key={section.key}
-            view={props}
+            view={view}
             section={section}
             total={total}
             hidden={hidden}
@@ -215,7 +275,7 @@ export default function BoardListView(props: SpaceViewProps) {
               const nextCollapsed = !isSectionCollapsed;
               setCollapsed({ ...collapsed, [section.key]: nextCollapsed });
               if (!nextCollapsed && section.items.length === 0 && missing > 0 && filter) {
-                props.onLoadGroupMore?.({ key: groupKey, filter });
+                view.onLoadGroupMore?.({ key: groupKey, filter });
               }
             }}
             showsStatus={grouping !== "status"}
@@ -225,7 +285,7 @@ export default function BoardListView(props: SpaceViewProps) {
         );
       })}
 
-      <BulkSelectionBar view={props} selection={selection} />
+      <BulkSelectionBar view={view} selection={selection} />
     </div>
   );
 }

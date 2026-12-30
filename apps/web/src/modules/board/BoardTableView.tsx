@@ -6,7 +6,11 @@ import type {
   UpdateItemInput,
   WaitingOn,
 } from "@b4work/contracts";
-import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
+import {
+  itemStatusChoices,
+  selectedItemStatusId,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import { capitalize } from "@b4work/contracts/words";
 import { ArrowDown, ArrowUp, Columns3 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
@@ -399,12 +403,9 @@ function TableFields(props: { item: Item; table: Table }) {
   const inWords = (dateKey: string | undefined) =>
     dateKey ? capitalize(dayInWords(dateKey, todayKey)) : "—";
   const nameCell = (what: string) => `Table ${what} for "${item.title}"`;
-  const statusChoices =
-    item.parentId !== null ? subtaskStatusChoices(view.space.statuses) : view.space.statuses;
-  const selectedStatusId =
-    item.parentId !== null
-      ? (currentSubtaskStatusChoice(view.space.statuses, item.statusId)?.id ?? "")
-      : (item.statusId ?? "");
+  const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(view.space.space);
+  const statusChoices = itemStatusChoices(view.space.statuses, item, { fullSubtaskStatuses });
+  const selectedStatusId = selectedItemStatusId(view.space.statuses, item, { fullSubtaskStatuses });
   return (
     <>
       <td className="px-2">

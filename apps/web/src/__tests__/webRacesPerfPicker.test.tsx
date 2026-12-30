@@ -96,6 +96,7 @@ function makeStubActions(): ItemActions {
     moveToLater: () => {},
     moveToSpace: () => {},
     makeStandalone: () => {},
+    setParent: () => {},
     setStatus: () => {},
     archive: () => {},
     restore: () => {},

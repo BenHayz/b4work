@@ -19,7 +19,7 @@ import {
   readItemLinks,
   validateItemLinkUrl,
 } from "@b4work/contracts/itemLinks";
-import { subtaskStatusName } from "@b4work/contracts/statuses";
+import { subtaskStatusName, usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import {
   Bot,
   CalendarCheck,
@@ -104,7 +104,7 @@ export function WaitingRow(props: {
       ? entry?.statuses.find((status) => status.group === "in_progress")
       : null;
   const startedStatus =
-    rawStartedStatus && item.parentId !== null
+    rawStartedStatus && item.parentId !== null && !usesSpaceStatusesForSubtasks(entry?.space)
       ? { ...rawStartedStatus, name: subtaskStatusName("in_progress") }
       : rawStartedStatus;
   const startLabel = t3.isStarting(item) ? "Starting…" : "Work on it";

@@ -84,7 +84,11 @@ import {
   type TrashEntry,
   type UpdatedWindow,
 } from "@b4work/contracts";
-import { itemStatusName, subtaskStatusChoices } from "@b4work/contracts/statuses";
+import {
+  itemStatusName,
+  subtaskStatusChoices,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import { countOf, formatByteSize } from "@b4work/contracts/words";
 import {
   B4WorkCore,
@@ -1649,7 +1653,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
           const curStatus = sp?.statuses.find((st) => st.id === target.statusId);
           if (curStatus?.group === "canceled") {
             const openFallback =
-              (target.parentId !== null
+              (target.parentId !== null && !usesSpaceStatusesForSubtasks(sp?.space)
                 ? subtaskStatusChoices(sp?.statuses ?? []).find(
                     (st) => st.group !== "done" && st.group !== "canceled",
                   )
@@ -1707,7 +1711,8 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         const curStatus = statuses.find((st) => st.id === target.statusId);
         if (curStatus?.group === "canceled") {
           const openFallback =
-            (target.parentId !== null
+            (target.parentId !== null &&
+            !usesSpaceStatusesForSubtasks(core.getSpace(target.spaceId))
               ? subtaskStatusChoices(statuses).find(
                   (st) => st.group !== "done" && st.group !== "canceled",
                 )
@@ -3696,7 +3701,9 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
           spaceName = sp?.space.name ?? null;
           if (item.statusId) {
             const st = sp?.statuses.find((s) => s.id === item.statusId);
-            statusName = itemStatusName(item, st);
+            statusName = itemStatusName(item, st, {
+              fullSubtaskStatuses: usesSpaceStatusesForSubtasks(sp?.space),
+            });
             statusGroup = st?.group ?? null;
           }
           if (
@@ -3740,10 +3747,13 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
       linkedPages = core.listLinkedPagesForItem(item.id);
       comments = core.listItemComments(item.id, { limit: 50 });
       if (item.spaceId) {
-        spaceName = core.getSpace(item.spaceId)?.name ?? null;
+        const sp = core.getSpace(item.spaceId);
+        spaceName = sp?.name ?? null;
         if (item.statusId) {
           const st = core.listStatuses(item.spaceId).find((s) => s.id === item.statusId);
-          statusName = itemStatusName(item, st);
+          statusName = itemStatusName(item, st, {
+            fullSubtaskStatuses: usesSpaceStatusesForSubtasks(sp),
+          });
           statusGroup = st?.group ?? null;
         }
         if (item.cycleId && core.isModuleEnabled("cycles", item.spaceId)) {
@@ -4135,6 +4145,7 @@ function buildEnrichedItemPromptFromCore(
         statusName = itemStatusName(
           item,
           core.listStatuses(sp.id).find((st) => st.id === item.statusId),
+          { fullSubtaskStatuses: usesSpaceStatusesForSubtasks(sp) },
         );
       }
       if (item.cycleId && core.isModuleEnabled("cycles", sp.id)) {
@@ -4238,6 +4249,7 @@ async function buildEnrichedItemPromptFromHttp(
         statusName = itemStatusName(
           item,
           sp.statuses.find((st) => st.id === item.statusId),
+          { fullSubtaskStatuses: usesSpaceStatusesForSubtasks(sp.space) },
         );
       }
       includeAgentContext = sp.modules.some(

@@ -1,5 +1,9 @@
 import type { Item } from "@b4work/contracts";
-import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
+import {
+  itemStatusChoices,
+  selectedItemStatusId,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import { memo, useMemo, useState } from "react";
 import { formatDoneDate, formatDoneTooltip } from "../../lib/date.ts";
 import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
@@ -32,15 +36,13 @@ export const SpaceItemRow = memo(function SpaceItemRow(props: {
   extra?: readonly MenuEntry[];
 }) {
   const { view, shared, item, rowIndex, isFocused, isSelected, isSelecting } = props;
-  const { statuses, fieldDefinitions } = view.space;
+  const { space, statuses, fieldDefinitions } = view.space;
   const { actions } = shared;
   const [showsSubtasks, setShowsSubtasks] = useState(false);
   const isCanceled = shared.statusById.get(item.statusId ?? "")?.group === "canceled";
-  const statusChoices = item.parentId !== null ? subtaskStatusChoices(statuses) : statuses;
-  const selectedStatusId =
-    item.parentId !== null
-      ? (currentSubtaskStatusChoice(statuses, item.statusId)?.id ?? "")
-      : (item.statusId ?? "");
+  const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(space);
+  const statusChoices = itemStatusChoices(statuses, item, { fullSubtaskStatuses });
+  const selectedStatusId = selectedItemStatusId(statuses, item, { fullSubtaskStatuses });
   const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, shared.todayKey) : null;
   const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
   const hasTrailing = Boolean(doneLabel) || Boolean(props.showsStatus);
@@ -102,6 +104,7 @@ export const SpaceItemRow = memo(function SpaceItemRow(props: {
             canSchedule={shared.canSchedule}
             canFocus={shared.canFocus}
             statuses={statuses}
+            fullSubtaskStatuses={fullSubtaskStatuses}
             extra={props.extra}
           />
         }

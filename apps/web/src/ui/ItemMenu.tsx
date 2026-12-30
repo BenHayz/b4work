@@ -1,6 +1,6 @@
 import type { Item, Status } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
-import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
+import { itemStatusChoices, selectedItemStatusId } from "@b4work/contracts/statuses";
 import {
   Archive,
   ArchiveRestore,
@@ -28,6 +28,8 @@ export function ItemMenu(props: {
   canSchedule?: boolean;
   /** Those of its Space. */
   statuses?: readonly Status[];
+  /** True when the Space lets nested items use all of the Space's custom statuses. */
+  fullSubtaskStatuses?: boolean;
   /** What only makes sense in this list. */
   extra?: readonly MenuEntry[];
   extraGroup?: MenuGroup;
@@ -80,11 +82,9 @@ export function ItemMenu(props: {
     });
   }
   const rawStatuses = item.archivedAt ? [] : (props.statuses ?? []);
-  const statuses = item.parentId !== null ? subtaskStatusChoices(rawStatuses) : rawStatuses;
-  const currentStatusId =
-    item.parentId !== null
-      ? currentSubtaskStatusChoice(rawStatuses, item.statusId)?.id
-      : item.statusId;
+  const statusOpts = { fullSubtaskStatuses: props.fullSubtaskStatuses };
+  const statuses = itemStatusChoices(rawStatuses, item, statusOpts);
+  const currentStatusId = selectedItemStatusId(rawStatuses, item, statusOpts) || null;
   return (
     <Menu
       label={`Actions for "${item.title}"`}

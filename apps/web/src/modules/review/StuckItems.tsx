@@ -1,5 +1,6 @@
 import type { BootstrapPayload, WeeklyReview } from "@b4work/contracts";
 import { formatSilentAgentNote, readAgentStartedAt } from "@b4work/contracts/agents";
+import { usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import { CalendarCheck } from "lucide-react";
 import { formatMonthDay, getLocalDateKey } from "../../lib/date.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
@@ -28,6 +29,7 @@ export function StuckItems(props: {
       <FirstRows entries={props.stuck.items} total={props.stuck.total}>
         {({ item, lastChange }) => {
           const entry = spaceById.get(item.spaceId ?? "");
+          const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(entry?.space);
           return (
             <ItemRow
               key={item.id}
@@ -44,6 +46,7 @@ export function StuckItems(props: {
                   status={entry?.statuses.find(
                     ({ id, group }) => id === item.statusId && group === "in_progress",
                   )}
+                  fullSubtaskStatuses={fullSubtaskStatuses}
                   onOpenParent={props.onOpenItem}
                   blockerCount={props.blockerCounts[item.id]}
                   hideWaitingNote
@@ -69,6 +72,7 @@ export function StuckItems(props: {
                   actions={actions}
                   canFocus={!bootstrap.activeFocusSession}
                   statuses={entry?.statuses}
+                  fullSubtaskStatuses={fullSubtaskStatuses}
                 />
               }
             >

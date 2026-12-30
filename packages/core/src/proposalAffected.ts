@@ -9,7 +9,11 @@ import {
   type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
-import { isOpenGroup, subtaskStatusName } from "@b4work/contracts/statuses";
+import {
+  isOpenGroup,
+  subtaskStatusName,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import { compareNames } from "./collation.ts";
@@ -65,6 +69,7 @@ interface AffectedRow {
   title: string;
   type: string;
   space_name: string | null;
+  space_settings_json: string | null;
   status_name: string | null;
   status_group: StatusGroup | null;
   parent_id: string | null;
@@ -335,7 +340,8 @@ function findAffectedWithCascade(
          WHERE d.picked = 1 OR (${opts.childFilter})
        )
        SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
-              sp.name AS space_name, st.name AS status_name, st."group" AS status_group,
+              sp.name AS space_name, sp.settings_json AS space_settings_json,
+              st.name AS status_name, st."group" AS status_group,
               i.parent_id, parent.title AS parent_title,
               k.picked,
               COUNT(*) OVER () AS total,
@@ -415,7 +421,8 @@ function findAffectedForRestore(
          SELECT id, MAX(picked) AS picked FROM matched GROUP BY id
        )
        SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
-              sp.name AS space_name, st.name AS status_name, st."group" AS status_group,
+              sp.name AS space_name, sp.settings_json AS space_settings_json,
+              st.name AS status_name, st."group" AS status_group,
               i.parent_id, parent.title AS parent_title,
               k.picked,
               COUNT(*) OVER () AS total,
@@ -456,7 +463,8 @@ function findAffected(
     .prepare(
       `WITH RECURSIVE affected(id, picked) AS (${query.sql})
        SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
-              sp.name AS space_name, st.name AS status_name, st."group" AS status_group,
+              sp.name AS space_name, sp.settings_json AS space_settings_json,
+              st.name AS status_name, st."group" AS status_group,
               i.parent_id, parent.title AS parent_title,
               a.picked,
               COUNT(*) OVER () AS total,
@@ -481,8 +489,20 @@ function findAffected(
   return sortAffectedRows(rows);
 }
 
+function rowUsesFullSubtaskStatuses(row: Pick<AffectedRow, "space_settings_json">): boolean {
+  if (!row.space_settings_json) return false;
+  try {
+    const parsed = JSON.parse(row.space_settings_json) as Record<string, unknown>;
+    return usesSpaceStatusesForSubtasks({ settings: parsed });
+  } catch {
+    return false;
+  }
+}
+
 function rowStatusName(row: AffectedRow): string | null {
-  if (row.parent_id && row.status_group) return subtaskStatusName(row.status_group);
+  if (row.parent_id && row.status_group && !rowUsesFullSubtaskStatuses(row)) {
+    return subtaskStatusName(row.status_group);
+  }
   return row.status_name ?? (row.completed_at ? "Done" : null);
 }
 
@@ -856,7 +876,7 @@ function describeReorder(
       ...rows.map((row) => {
         const nextRow = statusesById.get(nextStatusId.get(row.id) ?? "");
         const nextStatus = nextRow
-          ? row.parent_id
+          ? row.parent_id && !rowUsesFullSubtaskStatuses(row)
             ? subtaskStatusName(nextRow.group)
             : nextRow.name
           : undefined;

@@ -25,6 +25,7 @@ import {
   type InstantiateItemTemplateInput,
   type InstantiateItemTemplateResult,
   type Item,
+  type ItemAncestor,
   type ItemGroupCounts,
   type ItemLink,
   ItemLinksArraySchema,
@@ -66,7 +67,7 @@ import {
   uncheckChecklistBoxes,
   validateItemLinkUrl,
 } from "@b4work/contracts";
-import { subtaskStatusGroup } from "@b4work/contracts/statuses";
+import { subtaskStatusGroup, usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import {
   clearAgentTrackingMeta,
@@ -1119,6 +1120,25 @@ export function listSubtasks(ctx: CoreContext, parentId: string): Item[] {
   return listItems(ctx, { parentId, limit: 200 });
 }
 
+/** Walks `parent_id` up to the root (guarded against cycles) and returns root-first ancestors. */
+export function listItemAncestors(ctx: CoreContext, itemId: string): ItemAncestor[] {
+  const start = getItem(ctx, itemId);
+  if (!start?.parentId) return [];
+  const ancestors: ItemAncestor[] = [];
+  const visited = new Set<string>([itemId]);
+  let cursor: string | null = start.parentId;
+  while (cursor !== null) {
+    if (visited.has(cursor)) break;
+    visited.add(cursor);
+    const parent = getItem(ctx, cursor);
+    if (!parent) break;
+    ancestors.push({ id: parent.id, title: parent.title });
+    cursor = parent.parentId;
+  }
+  ancestors.reverse();
+  return ancestors;
+}
+
 export function getSubtaskCounts(
   ctx: CoreContext,
   parentIds: readonly string[],
@@ -1504,6 +1524,8 @@ function createItemInternal(
     const type: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
 
     const isSubtask = Boolean(input.parentId);
+    const spaceForStatus = spaceId ? ctx.getSpace(spaceId) : null;
+    const usePlainSubtaskStatus = isSubtask && !usesSpaceStatusesForSubtasks(spaceForStatus);
     const { statusId } = resolveStatusForSpace(
       ctx,
       spaceId,
@@ -1511,7 +1533,7 @@ function createItemInternal(
       null,
       false,
       false,
-      isSubtask,
+      usePlainSubtaskStatus,
     );
     const completedAt = statusId && getStatusGroup(ctx, statusId) === "done" ? now : null;
 
@@ -2108,7 +2130,9 @@ function updateItemInternal(
     let restoredCanceledFromFallback = false;
 
     const nextParentIdForStatus = patch.parentId !== undefined ? patch.parentId : existing.parentId;
-    const isSubtaskForStatus = nextParentIdForStatus !== null;
+    const nextSpaceForStatus = nextSpaceId ? ctx.getSpace(nextSpaceId) : null;
+    const isSubtaskForStatus =
+      nextParentIdForStatus !== null && !usesSpaceStatusesForSubtasks(nextSpaceForStatus);
     if (patch.statusId !== undefined) {
       const resolved = resolveStatusForSpace(ctx, nextSpaceId, patch.statusId, existing.statusId);
       nextStatusId = resolved.statusId;
@@ -4094,6 +4118,7 @@ export function reorderItems(
         ctx,
         move.id,
         {
+          ...(move.parentId !== undefined ? { parentId: move.parentId } : {}),
           ...(move.statusId !== undefined ? { statusId: move.statusId } : {}),
           ...(move.position !== undefined ? { position: move.position } : {}),
           ...(move.siblingPosition !== undefined ? { siblingPosition: move.siblingPosition } : {}),

@@ -9,7 +9,7 @@ import type {
 } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
 import { appendSentence, formatBulkEndedRepeatNote } from "@b4work/contracts/recurrence";
-import { subtaskStatusChoices } from "@b4work/contracts/statuses";
+import { subtaskStatusChoices, usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import { countOf, describeCounts } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, Trash2, X } from "lucide-react";
@@ -263,7 +263,8 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
     color: label.color,
   }));
   const sharedStatusChoices = sharedSpace
-    ? selectedItems.every((item) => item.parentId !== null)
+    ? selectedItems.every((item) => item.parentId !== null) &&
+      !usesSpaceStatusesForSubtasks(sharedSpace.space)
       ? subtaskStatusChoices(sharedSpace.statuses)
       : sharedSpace.statuses
     : [];

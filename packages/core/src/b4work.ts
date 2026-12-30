@@ -65,6 +65,7 @@ import type {
   InstantiateItemTemplateInput,
   InstantiateItemTemplateResult,
   Item,
+  ItemAncestor,
   ItemBacklinksResponse,
   ItemComment,
   ItemCommentKind,
@@ -1152,6 +1153,10 @@ export class B4WorkCore {
 
   listSubtasks(parentId: string): Item[] {
     return itemsDomain.listSubtasks(this.ctx, parentId);
+  }
+
+  listItemAncestors(itemId: string): ItemAncestor[] {
+    return itemsDomain.listItemAncestors(this.ctx, itemId);
   }
 
   getSubtaskCounts(parentIds: readonly string[]): Record<string, SubtaskCount> {

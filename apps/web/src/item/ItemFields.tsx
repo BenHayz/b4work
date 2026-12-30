@@ -1,5 +1,9 @@
 import type { ItemPriority } from "@b4work/contracts";
-import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
+import {
+  itemStatusChoices,
+  selectedItemStatusId,
+  usesSpaceStatusesForSubtasks,
+} from "@b4work/contracts/statuses";
 import { capitalize } from "@b4work/contracts/words";
 import { dayInWords, formatDoneTooltip, localDateKeyFromTimestamp } from "../lib/date.ts";
 import { isModuleOn } from "../lib/modules.ts";
@@ -7,6 +11,8 @@ import { PRIORITIES } from "../lib/priority.ts";
 import { pickableSpaces } from "../lib/spaces.ts";
 import { FieldValue } from "../modules/custom-fields/FieldValue.tsx";
 import { ActionPicker } from "../ui/ActionPicker.tsx";
+import { Bidi } from "../ui/BidiText.tsx";
+import { QUIET_FIELD } from "../ui/fieldStyles.ts";
 import { QuietSelect } from "../ui/QuietSelect.tsx";
 import { Field } from "./Field.tsx";
 import { LabelsField } from "./LabelsField.tsx";
@@ -20,25 +26,24 @@ export function ItemFields(
   props: PartProps & {
     parts: Parts;
     customFields?: OptionalKeys;
+    parentTitle?: string | null;
+    onPickParent?: () => void;
     onReply: () => void;
   },
 ) {
   const { item, place, bootstrap, parts, customFields, actions, save } = props;
   const { entry, projects, cycles } = place;
   const isSubtask = item.parentId !== null;
+  const fullSubtaskStatuses = usesSpaceStatusesForSubtasks(entry?.space);
   const statusChoices = entry
-    ? isSubtask
-      ? subtaskStatusChoices(entry.statuses)
-      : entry.statuses
+    ? itemStatusChoices(entry.statuses, item, { fullSubtaskStatuses })
     : [];
   const selectedStatusId = entry
-    ? isSubtask
-      ? (currentSubtaskStatusChoice(entry.statuses, item.statusId)?.id ?? "")
-      : (item.statusId ?? "")
+    ? selectedItemStatusId(entry.statuses, item, { fullSubtaskStatuses })
     : "";
   const allOwnFields = entry && isModuleOn(entry, "custom_fields") ? entry.fieldDefinitions : [];
   const ownFields =
-    isSubtask && customFields
+    isSubtask && !fullSubtaskStatuses && customFields
       ? allOwnFields.filter((def) => customFields.has(def.key))
       : allOwnFields;
   const doneDateKey = item.completedAt ? localDateKeyFromTimestamp(item.completedAt) : null;
@@ -70,6 +75,20 @@ export function ItemFields(
                 actions.moveToSpace(item, chosen?.space ?? null, entry?.space ?? null);
               }}
             />
+          )}
+        </Field>
+      )}
+      {isSubtask && props.onPickParent && (
+        <Field label="Part of">
+          {(id) => (
+            <button
+              id={id}
+              type="button"
+              onClick={props.onPickParent}
+              className={`${QUIET_FIELD} max-w-full truncate text-left text-ink-primary`}
+            >
+              <Bidi className="b4-bidi">{props.parentTitle ?? item.parentTitle ?? "Parent"}</Bidi>
+            </button>
           )}
         </Field>
       )}

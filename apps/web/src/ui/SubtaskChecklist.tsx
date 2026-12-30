@@ -1,6 +1,12 @@
 import type { BootstrapPayload, Item, Status, SubtaskCount } from "@b4work/contracts";
 import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
 import {
+  computeIndentMoves,
+  computeOutdentMoves,
+  MAX_VISUAL_OUTLINE_DEPTH,
+  type OutlineReorderMove,
+} from "@b4work/contracts/outline";
+import {
   closestCenter,
   DndContext,
   type DragEndEvent,
@@ -17,7 +23,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS as DndCSS } from "@dnd-kit/utilities";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { GripVertical, ListChecks, Pencil, X } from "lucide-react";
+import { ChevronRight, GripVertical, ListChecks, Pencil, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
@@ -27,12 +33,13 @@ import { capturedFields } from "../lib/quickCapture.ts";
 import { parseQuickCapture } from "../lib/quickParse.ts";
 import { useItemActions } from "../lib/useItemActions.ts";
 import { invalidateWorkspaceItemQueries, useUpdateItem } from "../lib/useItemMutations.ts";
+import { useOfferUndo } from "../lib/useUndoableChange.ts";
 import { SECONDARY_BUTTON } from "./buttonStyles.ts";
 import { CaptureDetails } from "./CaptureDetails.tsx";
 import { CompleteButton } from "./CompleteButton.tsx";
 import { DueBadge } from "./DueBadge.tsx";
 import { FIELD } from "./fieldStyles.ts";
-import { Badge, WaitingBadge } from "./ItemBadges.tsx";
+import { WaitingBadge } from "./ItemBadges.tsx";
 import { LengthNotice } from "./LengthNotice.tsx";
 import { PriorityBadge } from "./PriorityBadge.tsx";
 
@@ -124,24 +131,31 @@ function placeSubtaskBetween(
   return [{ id: moved.id, siblingPosition }];
 }
 
-/** The subtasks of an item, to tick off, open, rename, reorder, add or delete. Loads them once it shows. */
+/** The subtasks of an item, to tick off, open, rename, reorder, nest, add or delete. Loads them once it shows. */
 export function SubtaskChecklist(props: {
   parentItem: Item;
   /** Optional statuses of the parent's Space (falls back to bootstrap cache). */
   statuses?: readonly Status[];
   /** It shows below the item's row in a list. */
   belowRow?: boolean;
+  /** Nesting level when expanded recursively inside another SubtaskChecklist (0 = direct children). */
+  depth?: number;
+  /** Called when a child requests to outdent up into this checklist's parent level. */
+  onOutdent?: (subtask: Item) => void;
   /** Someone has just asked for it, to add the first one. */
   autoFocus?: boolean;
   onOpenItem: (id: string) => void;
 }) {
-  const { parentItem } = props;
+  const { parentItem, depth = 0 } = props;
   const todayKey = useTodayDateKey();
   const queryClient = useQueryClient();
   const actions = useItemActions();
   const update = useUpdateItem();
+  const offerUndo = useOfferUndo();
   const [newTitle, setNewTitle] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [autoFocusChildId, setAutoFocusChildId] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const pendingDeleteRef = useRef<{ id: string; index: number } | null>(null);
@@ -390,6 +404,82 @@ export function SubtaskChecklist(props: {
     moveSubtaskToIndex(String(event.active.id), targetIndex);
   }
 
+  const reparent = useMutation({
+    mutationFn: async (vars: {
+      moves: OutlineReorderMove[];
+      message: string;
+      expandId?: string;
+    }) => {
+      const batchId = createClientBatchId();
+      await api.reorderItems({ spaceId: parentItem.spaceId, moves: vars.moves }, { batchId });
+      return { batchId, ...vars };
+    },
+    onSuccess: (res) => {
+      if (res.expandId) {
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          next.add(res.expandId as string);
+          return next;
+        });
+      }
+      offerUndo(res.message, res.batchId, { topic: `subtasks:${parentItem.id}` });
+    },
+    onSettled: () => {
+      invalidateWorkspaceItemQueries(queryClient);
+    },
+  });
+
+  function indentSubtask(subtask: Item): void {
+    if (!subtasks) return;
+    const computed = computeIndentMoves(subtask, subtasks);
+    if (!computed || computed.moves.length === 0) return;
+    reparent.mutate({
+      moves: computed.moves,
+      message: `Indented "${subtask.title}" under "${computed.newParent.title}"`,
+      expandId: computed.newParent.id,
+    });
+  }
+
+  function outdentDirectSubtask(subtask: Item): void {
+    if (props.onOutdent) {
+      props.onOutdent(subtask);
+      return;
+    }
+    const targetParentId = parentItem.parentId;
+    reparent.mutate({
+      moves: [{ id: subtask.id, parentId: targetParentId }],
+      message:
+        targetParentId === null
+          ? `"${subtask.title}" is an item of its own now.`
+          : `Outdented "${subtask.title}"`,
+    });
+  }
+
+  function outdentNestedChild(child: Item, childParent: Item): void {
+    if (!subtasks) return;
+    const computed = computeOutdentMoves(child, childParent, subtasks);
+    if (!computed || computed.moves.length === 0) return;
+    reparent.mutate({
+      moves: computed.moves,
+      message: `Outdented "${child.title}"`,
+    });
+  }
+
+  function toggleExpandedSubtask(subtaskId: string, focusAdd = false): void {
+    setAutoFocusChildId(focusAdd ? subtaskId : null);
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (focusAdd) {
+        next.add(subtaskId);
+      } else if (next.has(subtaskId)) {
+        next.delete(subtaskId);
+      } else {
+        next.add(subtaskId);
+      }
+      return next;
+    });
+  }
+
   const subtaskIds = useMemo(() => (subtasks ?? []).map((s) => s.id), [subtasks]);
 
   const announcements = useMemo(
@@ -436,14 +526,21 @@ export function SubtaskChecklist(props: {
     [subtasks],
   );
 
+  const nestedVisualIndent =
+    depth > 0
+      ? depth <= MAX_VISUAL_OUTLINE_DEPTH
+        ? "mt-1 ml-3 border-l border-border-subtle/70 pl-3"
+        : "mt-1 border-l-2 border-accent/40 pl-2"
+      : "";
+
   return (
     <section
       ref={sectionRef}
       aria-label={`Subtasks for ${parentItem.title}`}
       className={`text-xs ${
-        props.belowRow
+        props.belowRow && depth === 0
           ? "border-t border-border-subtle/60 bg-surface-base/45 px-4 py-2.5 pl-10"
-          : ""
+          : nestedVisualIndent
       }`}
     >
       {isLoading ? (
@@ -459,47 +556,67 @@ export function SubtaskChecklist(props: {
             onDragEnd={onDragEnd}
           >
             <SortableContext items={subtaskIds} strategy={verticalListSortingStrategy}>
-              {subtasks?.map((subtask, index) => (
-                <SubtaskRow
-                  key={subtask.id}
-                  subtask={subtask}
-                  index={index}
-                  total={subtasks.length}
-                  todayKey={todayKey}
-                  isCanceled={canceledStatusIds.has(subtask.statusId ?? "")}
-                  nestedCount={nestedSubtaskCounts?.[subtask.id]}
-                  isEditing={editingId === subtask.id}
-                  onStartEdit={() => setEditingId(subtask.id)}
-                  onFinishEdit={(nextTitle, reason) => {
-                    setEditingId(null);
-                    if (nextTitle && nextTitle !== subtask.title) {
-                      update.mutate({ id: subtask.id, patch: { title: nextTitle } });
-                    }
-                    if (reason === "key") {
-                      requestAnimationFrame(() => {
-                        findSubtaskElement(
-                          sectionRef.current,
-                          subtask.id,
-                          "[data-subtask-title]",
-                        )?.focus();
-                      });
-                    }
-                  }}
-                  onToggleDone={() => {
-                    const isDone = Boolean(subtask.completedAt);
-                    update.mutate({
-                      id: subtask.id,
-                      patch: { completedAt: isDone ? null : new Date().toISOString() },
-                    });
-                  }}
-                  onMoveBy={(delta) => moveSubtaskToIndex(subtask.id, index + delta)}
-                  onOpen={() => props.onOpenItem(subtask.id)}
-                  onDelete={() => {
-                    pendingDeleteRef.current = { id: subtask.id, index };
-                    actions.remove(subtask);
-                  }}
-                />
-              ))}
+              {subtasks?.map((subtask, index) => {
+                const isExpanded = expandedIds.has(subtask.id);
+                return (
+                  <div key={subtask.id}>
+                    <SubtaskRow
+                      subtask={subtask}
+                      index={index}
+                      total={subtasks.length}
+                      depth={depth}
+                      todayKey={todayKey}
+                      isCanceled={canceledStatusIds.has(subtask.statusId ?? "")}
+                      nestedCount={nestedSubtaskCounts?.[subtask.id]}
+                      isExpanded={isExpanded}
+                      isEditing={editingId === subtask.id}
+                      onToggleExpand={() => toggleExpandedSubtask(subtask.id, false)}
+                      onStartAddChild={() => toggleExpandedSubtask(subtask.id, true)}
+                      onStartEdit={() => setEditingId(subtask.id)}
+                      onFinishEdit={(nextTitle, reason) => {
+                        setEditingId(null);
+                        if (nextTitle && nextTitle !== subtask.title) {
+                          update.mutate({ id: subtask.id, patch: { title: nextTitle } });
+                        }
+                        if (reason === "key") {
+                          requestAnimationFrame(() => {
+                            findSubtaskElement(
+                              sectionRef.current,
+                              subtask.id,
+                              "[data-subtask-title]",
+                            )?.focus();
+                          });
+                        }
+                      }}
+                      onToggleDone={() => {
+                        const isDone = Boolean(subtask.completedAt);
+                        update.mutate({
+                          id: subtask.id,
+                          patch: { completedAt: isDone ? null : new Date().toISOString() },
+                        });
+                      }}
+                      onMoveBy={(delta) => moveSubtaskToIndex(subtask.id, index + delta)}
+                      onIndent={index > 0 ? () => indentSubtask(subtask) : undefined}
+                      onOutdent={() => outdentDirectSubtask(subtask)}
+                      onOpen={() => props.onOpenItem(subtask.id)}
+                      onDelete={() => {
+                        pendingDeleteRef.current = { id: subtask.id, index };
+                        actions.remove(subtask);
+                      }}
+                    />
+                    {isExpanded && (
+                      <SubtaskChecklist
+                        parentItem={subtask}
+                        statuses={statuses}
+                        depth={depth + 1}
+                        autoFocus={autoFocusChildId === subtask.id}
+                        onOutdent={(grandchild) => outdentNestedChild(grandchild, subtask)}
+                        onOpenItem={props.onOpenItem}
+                      />
+                    )}
+                  </div>
+                );
+              })}
             </SortableContext>
           </DndContext>
           <form
@@ -558,18 +675,25 @@ function SubtaskRow(props: {
   subtask: Item;
   index: number;
   total: number;
+  depth: number;
   todayKey: string;
   isCanceled: boolean;
   nestedCount?: SubtaskCount;
+  isExpanded: boolean;
   isEditing: boolean;
+  onToggleExpand: () => void;
+  onStartAddChild: () => void;
   onStartEdit: () => void;
   onFinishEdit: (nextTitle: string | null, reason: "key" | "blur") => void;
   onToggleDone: () => void;
   onMoveBy: (delta: -1 | 1) => void;
+  onIndent?: () => void;
+  onOutdent: () => void;
   onOpen: () => void;
   onDelete: () => void;
 }) {
-  const { subtask, index, total, todayKey, isCanceled, nestedCount, isEditing } = props;
+  const { subtask, index, total, depth, todayKey, isCanceled, nestedCount, isExpanded, isEditing } =
+    props;
   const isDone = Boolean(subtask.completedAt);
   const isClosed = isDone || isCanceled;
   const [draftTitle, setDraftTitle] = useState(subtask.title);
@@ -612,6 +736,16 @@ function SubtaskRow(props: {
       if (event.key === "ArrowDown" && index < total - 1) {
         event.preventDefault();
         props.onMoveBy(1);
+        return;
+      }
+      if (event.key === "ArrowRight" && props.onIndent) {
+        event.preventDefault();
+        props.onIndent();
+        return;
+      }
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        props.onOutdent();
         return;
       }
     }
@@ -707,16 +841,41 @@ function SubtaskRow(props: {
             <PriorityBadge priority={subtask.priority} />
             {!isClosed && <WaitingBadge waitingOn={subtask.waitingOn} note={subtask.waitingNote} />}
             {!isClosed && <DueBadge dueAt={subtask.dueAt} todayKey={todayKey} />}
+            {depth >= MAX_VISUAL_OUTLINE_DEPTH && (
+              <span className="rounded bg-accent/15 px-1 py-0.5 text-2xs font-medium text-accent">
+                L{depth + 2}
+              </span>
+            )}
             {Boolean(nestedCount?.total) && (
-              <Badge icon={ListChecks} title="Subtasks done">
+              <button
+                type="button"
+                title="Subtasks done"
+                aria-expanded={isExpanded}
+                aria-label={`${isExpanded ? "Collapse" : "Expand"} subtasks for "${subtask.title}" (${nestedCount?.completed} of ${nestedCount?.total} complete)`}
+                onClick={props.onToggleExpand}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-ink-secondary/10 px-1.5 py-0.5 text-2xs text-ink-secondary hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent aria-expanded:bg-accent/15 aria-expanded:text-ink-primary"
+              >
+                <ChevronRight
+                  className={`h-2.5 w-2.5 transition-transform ${isExpanded ? "rotate-90" : ""}`}
+                />
+                <ListChecks className="h-3 w-3" />
                 {nestedCount?.completed}/{nestedCount?.total}
-              </Badge>
+              </button>
             )}
           </div>
         )}
       </div>
       {!isEditing && (
         <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            aria-label={`Add child to "${subtask.title}"`}
+            title="Add child"
+            onClick={props.onStartAddChild}
+            className="-my-1 shrink-0 rounded p-1.25 text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:opacity-100"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
           <button
             type="button"
             aria-label={`Rename "${subtask.title}"`}

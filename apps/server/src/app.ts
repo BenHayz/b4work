@@ -2553,6 +2553,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const rawParent = item.parentId ? core.getItem(item.parentId) : null;
     const parent =
       rawParent && (!access || access.canAccessSpace(rawParent.spaceId)) ? rawParent : null;
+    const rawAncestors = core.listItemAncestors(item.id);
+    const ancestors = access
+      ? rawAncestors.filter((anc) => {
+          const found = core.getItem(anc.id);
+          return found !== null && access.canAccessSpace(found.spaceId);
+        })
+      : rawAncestors;
     const allBlockedBy = core.listBlockedByItems(item);
     const blockedBy = filterItems(allBlockedBy);
     const hiddenOpenBlockers = access
@@ -2588,6 +2595,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       subtasks: access ? sanitizeItemsForAgent(core, subtasks, access) : subtasks,
       subtaskCounts,
       parent: parent && access ? sanitizeItemForAgent(core, parent, access) : parent,
+      ancestors,
       blockedBy: access ? sanitizeItemsForAgent(core, blockedBy, access) : blockedBy,
       ...(hiddenOpenBlockers > 0 ? { hiddenOpenBlockers } : {}),
       blocking: access ? sanitizeItemsForAgent(core, blocking, access) : blocking,
@@ -2787,7 +2795,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         (move) =>
           move &&
           typeof move === "object" &&
-          move.siblingPosition !== undefined &&
+          (move.siblingPosition !== undefined || move.parentId !== undefined) &&
           move.position === undefined &&
           move.statusId === undefined,
       );

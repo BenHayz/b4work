@@ -78,6 +78,7 @@ import type {
   InstantiateItemTemplateInput,
   InstantiateItemTemplateResult,
   Item,
+  ItemAncestor,
   ItemBacklinksResponse,
   ItemComment,
   ItemFocusSummary,
@@ -947,6 +948,7 @@ export const api = {
       subtasks: Item[];
       subtaskCounts?: Record<string, SubtaskCount>;
       parent: Item | null;
+      ancestors?: ItemAncestor[];
       blockedBy?: Item[];
       blocking?: Item[];
       comments?: ItemComment[];

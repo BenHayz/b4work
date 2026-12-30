@@ -29,7 +29,7 @@ import {
   type SubtaskCount,
   type WaitingOn,
 } from "@b4work/contracts";
-import { itemStatusName } from "@b4work/contracts/statuses";
+import { itemStatusName, usesSpaceStatusesForSubtasks } from "@b4work/contracts/statuses";
 import { formatInvitationLine, parseSpaceItemTemplates, readItemEmailMeta } from "@b4work/core";
 import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
@@ -250,7 +250,11 @@ export function describeItem(
     email: describeEmailProvenance(item, Boolean(options.includeEmailText)),
     space: cleanOptionalLine(names.spaceName(item.spaceId)),
     project: cleanOptionalLine(names.projectName(item.projectId ?? null)),
-    status: cleanOptionalLine(itemStatusName(item, names.status(item.statusId))),
+    status: cleanOptionalLine(
+      itemStatusName(item, names.status(item.statusId), {
+        fullSubtaskStatuses: usesSpaceStatusesForSubtasks(names.space(item.spaceId)?.space),
+      }),
+    ),
     priority: item.priority === "none" ? undefined : item.priority,
     waitingOn: item.waitingOn && WAITING_ON[item.waitingOn],
     waitingNote: cleanOptionalLine(item.waitingNote),
