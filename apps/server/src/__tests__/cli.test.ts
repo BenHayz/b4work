@@ -430,7 +430,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
         scheduledFor: "2026-12-23",
       });
 
-      // `--space none` (case-insensitive) places the item in No Space / Intake and overrides `#space` (#63)
+      // `--space none` (case-insensitive) routes to the default Inbox list and overrides `#space` (#63)
       const spaceForNoneTest = core.createSpace({ name: "Home", template: "life_area" });
       const capSpaceNone = makeCaptureIo();
       expect(
@@ -443,16 +443,21 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: capSpaceNone.io,
         }),
       ).toBe(0);
+      const personalAfterNone = core.listSpaces().find((s) => s.slug === "personal");
+      const inboxListIdAfterNone = core.readInboxListId();
+      expect(personalAfterNone).toBeDefined();
+      expect(inboxListIdAfterNone).toBeTruthy();
       expect(
         (
           JSON.parse(capSpaceNone.getOut()) as {
-            item: { title: string; spaceId: string | null; type: string };
+            item: { title: string; spaceId: string; listId: string; type: string };
           }
         ).item,
       ).toMatchObject({
         title: "Buy milk",
-        spaceId: null,
-        type: "intake",
+        spaceId: personalAfterNone?.id,
+        listId: inboxListIdAfterNone,
+        type: "task",
       });
 
       const capSpaceNoneOverride = makeCaptureIo();
@@ -467,17 +472,23 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: capSpaceNoneOverride.io,
         }),
       ).toBe(0);
-      expect(
-        (
-          JSON.parse(capSpaceNoneOverride.getOut()) as {
-            item: { title: string; spaceId: string | null; scheduledFor: string | null };
-          }
-        ).item,
-      ).toMatchObject({
+      const noneOverrideItem = (
+        JSON.parse(capSpaceNoneOverride.getOut()) as {
+          item: {
+            title: string;
+            spaceId: string;
+            listId: string;
+            scheduledFor: string | null;
+          };
+        }
+      ).item;
+      expect(noneOverrideItem).toMatchObject({
         title: "Buy milk",
-        spaceId: null,
+        spaceId: personalAfterNone?.id,
         scheduledFor: "2026-12-23",
       });
+      expect(noneOverrideItem.spaceId).not.toBe(spaceForNoneTest.space.id);
+      expect(noneOverrideItem.listId).toBeTruthy();
       expect(spaceForNoneTest.space.id).toBeTruthy();
 
       // An actual Space named "None" takes precedence over the `--space none` alias

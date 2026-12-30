@@ -2306,6 +2306,10 @@ const MIGRATIONS: readonly Migration[] = [
           const updateOrphanItem = db.prepare(
             `UPDATE items SET space_id = ?, list_id = ?, type = ?, status_id = ? WHERE id = ?`,
           );
+          const migratedItemTargets = new Map<
+            string,
+            { statusId: string | null; listId: string; type: string }
+          >();
           for (const it of orphanItems) {
             const isIntake =
               it.type === "intake" &&
@@ -2319,6 +2323,81 @@ const MIGRATIONS: readonly Migration[] = [
                   ? doneStatusId
                   : defaultOpenStatusId;
             updateOrphanItem.run(personalSpaceId, targetListId, targetType, targetStatusId, it.id);
+            migratedItemTargets.set(it.id, {
+              statusId: targetStatusId,
+              listId: targetListId,
+              type: targetType,
+            });
+          }
+
+          // Remap legacy No-Space item event patches to the migrated Personal Space so
+          // Undo/Redo across the upgrade boundary (e.g. v1.7.0 -> strict Space root) stays conflict-free.
+          const legacyNullSpaceEvents = db
+            .prepare(
+              `SELECT seq, entity_id, patch_before_json, patch_after_json
+               FROM event_log
+               WHERE entity_type = 'item'
+                 AND (patch_before_json LIKE '%"spaceId":null%' OR patch_after_json LIKE '%"spaceId":null%')`,
+            )
+            .all() as Array<{
+            seq: number;
+            entity_id: string;
+            patch_before_json: string | null;
+            patch_after_json: string | null;
+          }>;
+          if (legacyNullSpaceEvents.length > 0) {
+            const rewritePatch = (
+              rawJson: string | null,
+              entityId: string,
+              isAfter: boolean,
+            ): { json: string | null; changed: boolean } => {
+              if (!rawJson?.includes('"spaceId":null')) {
+                return { json: rawJson, changed: false };
+              }
+              try {
+                const parsed = JSON.parse(rawJson) as Record<string, unknown> | null;
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                  return { json: rawJson, changed: false };
+                }
+                if (parsed.spaceId !== null) {
+                  return { json: rawJson, changed: false };
+                }
+                const next: Record<string, unknown> = { ...parsed, spaceId: personalSpaceId };
+                const migrated = migratedItemTargets.get(entityId);
+                if ("statusId" in next && next.statusId === null) {
+                  const isDone =
+                    typeof next.completedAt === "string" && next.completedAt.length > 0;
+                  next.statusId =
+                    (isAfter && migrated ? migrated.statusId : null) ??
+                    (isDone ? doneStatusId : defaultOpenStatusId);
+                }
+                if (next.type === "intake") {
+                  next.type = "task";
+                }
+                if ("listId" in next && next.listId === null) {
+                  next.listId = (isAfter && migrated ? migrated.listId : null) ?? generalListId;
+                }
+                if ("projectId" in next && next.projectId === null) {
+                  delete next.projectId;
+                  if (!("listId" in next)) {
+                    next.listId = (isAfter && migrated ? migrated.listId : null) ?? generalListId;
+                  }
+                }
+                return { json: JSON.stringify(next), changed: true };
+              } catch {
+                return { json: rawJson, changed: false };
+              }
+            };
+            const updateEventStmt = db.prepare(
+              `UPDATE event_log SET patch_before_json = ?, patch_after_json = ? WHERE seq = ?`,
+            );
+            for (const ev of legacyNullSpaceEvents) {
+              const nextBefore = rewritePatch(ev.patch_before_json, ev.entity_id, false);
+              const nextAfter = rewritePatch(ev.patch_after_json, ev.entity_id, true);
+              if (nextBefore.changed || nextAfter.changed) {
+                updateEventStmt.run(nextBefore.json, nextAfter.json, ev.seq);
+              }
+            }
           }
         }
 

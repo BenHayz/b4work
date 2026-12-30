@@ -6392,6 +6392,31 @@ function applyItemPatchReverse(
         }
       }
 
+      if (!willBeHiddenInDeletedSpace && targetSpaceId !== null) {
+        const effectiveListId =
+          "listId" in appliedPatch
+            ? (appliedPatch.listId as string | null)
+            : (current.listId ?? null);
+        const list =
+          typeof effectiveListId === "string" && effectiveListId
+            ? getListRaw(ctx, effectiveListId)
+            : null;
+        const listValid =
+          Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
+        if (!listValid) {
+          const fallbackList = ctx.getDefaultListForSpace(targetSpaceId);
+          const nextId = fallbackList?.id ?? null;
+          if (nextId !== effectiveListId) {
+            appliedPatch.listId = nextId;
+            effectiveAfter = appliedPatch;
+            effectiveBefore = {
+              ...(effectiveBefore ?? normalizedPatchAfter ?? {}),
+              listId: current.listId ?? null,
+            };
+          }
+        }
+      }
+
       if (!willBeHiddenInDeletedSpace) {
         const cycleToValidate =
           typeof appliedPatch.cycleId === "string" && appliedPatch.cycleId
