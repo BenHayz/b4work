@@ -549,7 +549,7 @@ describe("What agents ask approval for", () => {
         input: { habitId: "Practice", space: "Books", date: TODAY, done: true },
         title: "Touch Practice",
       }),
-    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website or Personal.');
     for (const [action, input] of [
       ["log_habit", { habitId: "Practice", date: TODAY, done: true }],
       ["update_habit", { habitId: "Practice", daysPerWeek: 6 }],

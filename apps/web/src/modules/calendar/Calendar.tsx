@@ -97,16 +97,25 @@ export function Calendar(props: {
   const period = useMemo(() => periodOf(range, dateKey), [range, dateKey]);
 
   // A Space can have its calendar switched off
+  const calendarMode =
+    workspace.modules.find((m) => m.manifest.id === "calendar")?.globalMode ?? "enabled";
   const places = useMemo(() => spaces.filter((each) => isModuleOn(each, "calendar")), [spaces]);
+  const disabledPlaceIds = useMemo(
+    () =>
+      new Set(spaces.filter((each) => !isModuleOn(each, "calendar")).map((each) => each.space.id)),
+    [spaces],
+  );
   const picked = space ?? places.find((each) => each.space.id === placeId);
   const shownSpaceId = picked ? picked.space.id : placeId === NO_SPACE ? null : undefined;
   const placeIds = useMemo(() => new Set(places.map((each) => each.space.id)), [places]);
   const shows = useCallback(
-    (spaceId: string | null) =>
-      shownSpaceId === undefined
-        ? spaceId === null || placeIds.has(spaceId)
-        : spaceId === shownSpaceId,
-    [shownSpaceId, placeIds],
+    (spaceId: string | null) => {
+      if (shownSpaceId !== undefined) return spaceId === shownSpaceId;
+      if (spaceId === null) return calendarMode === "enabled";
+      if (calendarMode === "enabled") return !disabledPlaceIds.has(spaceId);
+      return placeIds.has(spaceId);
+    },
+    [shownSpaceId, calendarMode, disabledPlaceIds, placeIds],
   );
 
   const { canceledStatusIds, spaceById } = index;

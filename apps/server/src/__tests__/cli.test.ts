@@ -227,15 +227,16 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
       ).toBe(0);
       expect(
         JSON.parse(capHttpSpaceNone.getOut()) as {
-          item: { title: string; spaceId: string | null; type: string };
+          item: { title: string; spaceId: string | null; listId: string | null; type: string };
           source: string;
         },
       ).toMatchObject({
         source: "http",
         item: {
           title: 'Read "Dune" by Friday',
-          spaceId: null,
-          type: "intake",
+          spaceId: expect.any(String),
+          listId: expect.any(String),
+          type: "task",
         },
       });
 
@@ -877,6 +878,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
       spaceId: null,
       type: "task",
       title: "Parked Later Task",
+      waitingOn: "date",
       scheduledFor: null,
     });
     // Insert two items sharing an identical 8-char hex prefix to verify fail-closed disambiguation!
@@ -2327,7 +2329,13 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     core1Again.updatePage(pRename.id, { title: "After Rename" });
     core1Again.deletePage(pDelete.id);
     core1Again.close();
-    const dirtyPath = join(vaultDir, "Pages", `will-change-${pDirty.id.slice(0, 8)}.md`);
+    const dirtyPath = join(
+      vaultDir,
+      "Spaces",
+      "personal",
+      "Pages",
+      `will-change-${pDirty.id.slice(0, 8)}.md`,
+    );
     writeFileSync(dirtyPath, `${readFileSync(dirtyPath, "utf8")}\nHand edit`, "utf8");
 
     // Dry run reports would remove, would rename, would leave changed, and another B4Work's files

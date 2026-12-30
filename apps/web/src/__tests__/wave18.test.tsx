@@ -382,7 +382,7 @@ describe("Wave 18B & 18C (v1.1.0) Daily-Driver View Craft & Cmd+K v1.1", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /Later \(2\)/i }));
     fireEvent.click(await screen.findByLabelText('Select "Date Parked"'));
-    fireEvent.click(await screen.findByLabelText('Select "Me Personal Parked"'));
+    fireEvent.click(await screen.findByLabelText('Select "Second Parked"'));
     fireEvent.click(screen.getByRole("button", { name: "Bulk set schedule" }));
     fireEvent.click(
       within(screen.getByRole("listbox", { name: "Bulk set schedule" })).getByRole("option", {

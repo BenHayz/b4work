@@ -598,7 +598,7 @@ describe("data-driven T3 Code sync", () => {
 
       const waitItem = needsMe.find(({ title }) => title === "Pick font size");
       expect(waitItem).toMatchObject({
-        spaceId: null,
+        spaceId: core.peekDefaultSpaceId(),
         waitingOn: "me",
         waitingNote: "Waiting for your input in T3 Code",
       });
@@ -900,16 +900,20 @@ describe("data-driven T3 Code sync", () => {
       const blogItem = core.findExternalItemByRef("sense", "t3:thread:t-nospace");
       expect(blogItem?.waitingNote).toBe("Use serif font?");
 
-      // Vanish blog chat -> archived (no Space) with clear comment
+      // Vanish blog chat -> canceled in Personal Space (which has a Dropped/canceled status)
       tick();
       syncT3SnapshotToCore(core, {
         projects: [SHOP_PROJECT, BLOG_PROJECT],
         threads: [],
         syncThreads: true,
       });
+      const personalCanceledId = core
+        .listStatuses(blogItem?.spaceId ?? "")
+        .find((s) => s.group === "canceled")?.id;
+      expect(personalCanceledId).toBeTruthy();
       expect(core.getItem(blogItem?.id ?? "")).toMatchObject({
         completedAt: null,
-        archivedAt: now,
+        statusId: personalCanceledId,
         waitingOn: null,
       });
       expect(core.listItemComments(blogItem?.id ?? "").at(-1)?.body).toBe(

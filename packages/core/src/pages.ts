@@ -54,7 +54,12 @@ import {
   type PageRow,
   toIdRange,
 } from "./mappers.ts";
-import { formatModuleDisabledMessage, getAgentAccess, isModuleEnabledForScope } from "./modules.ts";
+import {
+  assertAgentsAllowedForUntargetedAgent,
+  formatModuleDisabledMessage,
+  getAgentAccess,
+  isModuleEnabledForScope,
+} from "./modules.ts";
 import { listAllUserPageTemplatesForExport, updateUserPageTemplate } from "./pageTemplates.ts";
 import {
   applySpaceFieldMap,
@@ -187,10 +192,19 @@ function buildPageFilterClauses(
 
   if (filter.spaceId !== undefined) {
     if (filter.spaceId === null) {
-      if (!isPagesEnabledForScope(ctx, null)) {
-        return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
+      if (filter.kind === "daily_log") {
+        const defaultSpaceId = peekDefaultSpaceId(ctx, "pages");
+        if (!defaultSpaceId || !isPagesEnabledForScope(ctx, defaultSpaceId)) {
+          return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
+        }
+        clauses.push("p.space_id = ?");
+        params.push(defaultSpaceId);
+      } else {
+        if (!isPagesEnabledForScope(ctx, null)) {
+          return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
+        }
+        clauses.push("p.space_id IS NULL");
       }
-      clauses.push("p.space_id IS NULL");
     } else {
       if (!ctx.isModuleEnabled("pages", filter.spaceId)) {
         return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
@@ -828,11 +842,16 @@ export function createPage(
     typeof input.listId === "string" && input.listId.trim().length > 0 ? input.listId : null;
   const resolvedList = explicitListId ? ctx.getList(explicitListId) : null;
 
+  const isUntargetedSpace = explicitSpaceId === null && !resolvedList;
   const candidateSpaceId =
     explicitSpaceId ?? resolvedList?.spaceId ?? peekDefaultSpaceId(ctx, "pages");
   if (options.actor?.type === "agent" && !options.humanApproved) {
     if (resolvedList) ctx.assertAgentsAllowedForAgent(resolvedList.spaceId);
-    ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    if (isUntargetedSpace) {
+      assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
+    } else {
+      ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    }
     if (input.linkedItemId) {
       const linked = ctx.getItem(input.linkedItemId);
       if (linked) ctx.assertAgentsAllowedForAgent(linked.spaceId);
@@ -857,7 +876,11 @@ export function createPage(
       spaceId = ensureDefaultSpace(ctx, "pages").id;
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
-      ctx.assertAgentsAllowedForAgent(spaceId);
+      if (isUntargetedSpace) {
+        assertAgentsAllowedForUntargetedAgent(ctx, spaceId);
+      } else {
+        ctx.assertAgentsAllowedForAgent(spaceId);
+      }
       assertSpaceNotArchivedForAgent(ctx, spaceId, options);
     }
     assertPagesEnabledForScope(ctx, spaceId);
@@ -1727,7 +1750,11 @@ export function upsertDailyLog(
     typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
   const candidateSpaceId = explicitSpaceId ?? peekDefaultSpaceId(ctx, "pages");
   if (options.actor?.type === "agent" && !options.humanApproved) {
-    ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    if (explicitSpaceId === null) {
+      assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
+    } else {
+      ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    }
     assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
   }
   assertPagesEnabledForScope(ctx, candidateSpaceId);

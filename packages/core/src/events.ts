@@ -753,6 +753,7 @@ function hasLaterActiveCompletionChange(
     .prepare(
       `SELECT seq, patch_after_json FROM event_log
        WHERE entity_type = 'item' AND entity_id = ? AND seq > ?
+         AND action != 'event.undone'
          AND patch_after_json LIKE '%"completedAt"%'`,
     )
     .all(itemId, afterSeq) as Array<{ seq: number; patch_after_json: string | null }>;
@@ -6237,29 +6238,49 @@ function applyItemPatchReverse(
 
   let positionChangedSince = false;
   let hasNonPositionAfterFields = false;
+  let crossSpaceCompletionUndo = false;
   if (normalizedPatchAfter) {
-    if ("position" in normalizedPatchAfter) {
-      const { position: expectedPosition, ...otherAfter } = normalizedPatchAfter;
-      hasNonPositionAfterFields = Object.keys(otherAfter).length > 0;
-      assertNoPatchConflict(
-        current as unknown as Record<string, unknown>,
-        otherAfter,
-        current.title,
-      );
+    let checkAfter: Record<string, unknown> = normalizedPatchAfter;
+    if ("position" in checkAfter) {
+      const { position: expectedPosition, ...otherAfter } = checkAfter;
       positionChangedSince = current.position !== expectedPosition;
-    } else {
-      hasNonPositionAfterFields = Object.keys(normalizedPatchAfter).length > 0;
-      assertNoPatchConflict(
-        current as unknown as Record<string, unknown>,
-        normalizedPatchAfter,
-        current.title,
-      );
+      checkAfter = otherAfter;
     }
+    if (
+      !("spaceId" in checkAfter) &&
+      "completedAt" in checkAfter &&
+      "statusId" in checkAfter &&
+      typeof checkAfter.statusId === "string" &&
+      typeof current.statusId === "string" &&
+      checkAfter.statusId !== current.statusId
+    ) {
+      const afterStatus = getStatus(ctx, checkAfter.statusId);
+      const currentStatus = getStatus(ctx, current.statusId);
+      if (
+        afterStatus &&
+        currentStatus &&
+        afterStatus.spaceId !== current.spaceId &&
+        afterStatus.group === currentStatus.group
+      ) {
+        const { statusId: _movedStatus, ...withoutMovedStatus } = checkAfter;
+        checkAfter = withoutMovedStatus;
+        crossSpaceCompletionUndo = true;
+      }
+    }
+    hasNonPositionAfterFields = Object.keys(checkAfter).length > 0;
+    assertNoPatchConflict(current as unknown as Record<string, unknown>, checkAfter, current.title);
   }
 
   // Guard label, parent, cycle, and status invariants on undo/redo:
   // Record any healed fields in effectiveAfter/effectiveBefore so subsequent Redo matches!
   const appliedPatch: Record<string, unknown> = { ...normalizedPatchBefore };
+  if (
+    crossSpaceCompletionUndo &&
+    typeof appliedPatch.statusId === "string" &&
+    getStatus(ctx, appliedPatch.statusId)?.spaceId !== targetSpaceId
+  ) {
+    delete appliedPatch.statusId;
+  }
   let effectiveBefore: Record<string, unknown> | undefined;
   let effectiveAfter: Record<string, unknown> | undefined;
 

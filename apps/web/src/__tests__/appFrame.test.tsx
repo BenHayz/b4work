@@ -46,6 +46,9 @@ describe("the sidebar", () => {
       ["Views", "/views"],
       ["Website1", "/s/website"],
       ["General1", "/s/website/l/general"],
+      ["Personal1", "/s/personal"],
+      ["General", "/s/personal/l/general"],
+      ["Inbox1", "/s/personal/l/inbox"],
     ]);
     expect(sidebar().getByRole("link", { name: "Today" }).getAttribute("aria-current")).toBe(
       "page",
@@ -157,7 +160,9 @@ describe("undoing the last change", () => {
     press("y", { ctrlKey: true });
     await screen.findByText("Nothing to redo");
     // One message at a time, because each is about the last change
-    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(
+      screen.getAllByRole("status").filter((el) => !el.id.startsWith("DndLiveRegion")),
+    ).toHaveLength(1);
   });
 
   it("takes back what its message is about, also when it wasn't the last change", async () => {

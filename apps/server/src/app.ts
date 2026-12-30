@@ -1881,10 +1881,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       return c.json({
         spaces: visible,
         partial: !access.allowsGlobal || access.closedSpaceCount > 0,
-        inboxListId:
-          inboxList && access.canAccessSpace(inboxList.space.id) ? inboxList.list.id : null,
-        defaultSpaceId:
-          defaultSpaceId && access.canAccessSpace(defaultSpaceId) ? defaultSpaceId : null,
+        ...(lookup
+          ? {}
+          : {
+              inboxListId:
+                inboxList && access.canAccessSpace(inboxList.space.id) ? inboxList.list.id : null,
+              defaultSpaceId:
+                defaultSpaceId && access.canAccessSpace(defaultSpaceId) ? defaultSpaceId : null,
+            }),
       });
     }
     return c.json({

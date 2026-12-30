@@ -227,9 +227,10 @@ describe("work of agents", () => {
         agentRef: "codex",
       });
 
-      expect(core.askHuman({ title: "Paint", question: "Which color?" }, claude)).toMatchObject({
+      const askedNew = core.askHuman({ title: "Paint", question: "Which color?" }, claude);
+      expect(askedNew).toMatchObject({
         title: "Paint",
-        spaceId: null,
+        spaceId: core.peekDefaultSpaceId(),
         agentRef: "claude-code",
         source: "agent",
       });

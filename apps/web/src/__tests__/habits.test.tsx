@@ -149,7 +149,9 @@ describe("the list of habits", () => {
     await addHabit("Water the plants", 2, space.id);
     await addHabit("Walk", 5);
     await open();
-    screen.getByText("Garden · 0 of 2 days this week · 4 days to spare");
+    expect(screen.getByText("Garden").closest("p")?.textContent).toBe(
+      "Garden·0 of 2 days this week · 4 days to spare",
+    );
     expect(names()).toEqual(["Water the plants", "Walk"]);
     cleanup();
 

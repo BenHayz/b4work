@@ -627,6 +627,7 @@ describe("in a window of the desktop app", () => {
       ).toEqual([
         { name: workshop.name, key: "1" },
         { name: space.name, key: "2" },
+        { name: "Personal", key: "3" },
       ]);
       expect(last?.places.some((place) => place.name === "History" && place.key === "U")).toBe(
         true,

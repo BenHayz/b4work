@@ -118,7 +118,7 @@ describe("the numbers on top", () => {
     await finish("Paint");
     await focus(75);
     await open();
-    expect(titles()).toEqual(["Each day", "Average by weekday", "Items"]);
+    expect(titles()).toEqual(["Each day", "By Space", "Average by weekday", "Items"]);
     pick("Focus time");
     expect(titles()).toEqual(["Each day", "Average by weekday", "Sessions"]);
     pick("12 weeks");

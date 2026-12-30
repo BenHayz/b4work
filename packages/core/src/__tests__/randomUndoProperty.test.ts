@@ -1126,9 +1126,11 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
     name: "item.create",
     weight: 10,
     run(core, rng, state) {
-      const spaces = core.listSpaces();
-      const useSpace = spaces.length > 0 && rng.bool(0.75);
-      const spaceId = useSpace ? rng.pick(spaces).id : null;
+      const spaces = core.listSpaces({ includeArchived: false });
+      if (spaces.length === 0) return null;
+      const defaultSpaceId = core.peekDefaultSpaceId();
+      const useDefault = Boolean(defaultSpaceId) && rng.bool(0.25);
+      const spaceId = useDefault ? (defaultSpaceId as string) : rng.pick(spaces).id;
       const statuses = spaceId ? core.listStatuses(spaceId) : [];
       const statusId = statuses.length > 0 && rng.bool(0.6) ? rng.pick(statuses).id : undefined;
       const availLabels = getActiveLabelsForSpace(core, spaceId);
@@ -1373,7 +1375,8 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
     weight: 2,
     run(core, rng, state) {
       const spaces = core.listSpaces({ includeArchived: false });
-      const spaceId = spaces.length > 0 && rng.bool(0.75) ? rng.pick(spaces).id : null;
+      if (spaces.length === 0) return null;
+      const spaceId = rng.pick(spaces).id;
       if (getActiveItems(core).length > 35) return null;
       const n1 = nextTag(state);
       const n2 = nextTag(state);
@@ -1519,15 +1522,11 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
     name: "page.create",
     weight: 5,
     run(core, rng, state) {
-      const spaces = core.listSpaces();
+      const spaces = core.listSpaces({ includeArchived: false });
       const items = getActiveItems(core);
       const linked = items.length > 0 && rng.bool(0.65) ? rng.pick(items) : null;
-      const spaceId =
-        linked !== null
-          ? linked.spaceId
-          : spaces.length > 0 && rng.bool(0.7)
-            ? rng.pick(spaces).id
-            : null;
+      if (linked === null && spaces.length === 0) return null;
+      const spaceId = linked !== null ? linked.spaceId : rng.pick(spaces).id;
       const n = nextTag(state);
       const existingPages = getActivePages(core);
       const linkTarget =
@@ -1582,8 +1581,9 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
     name: "page.dailyLog",
     weight: 1,
     run(core, rng, state) {
-      const spaces = core.listSpaces();
-      const spaceId = spaces.length > 0 && rng.bool(0.6) ? rng.pick(spaces).id : null;
+      const spaces = core.listSpaces({ includeArchived: false });
+      if (spaces.length === 0) return null;
+      const spaceId = rng.pick(spaces).id;
       const dateKey = rng.pick(DATES);
       const n = nextTag(state);
       core.upsertDailyLog({ spaceId, dateKey, contentMd: `Log entry ${n}` });
@@ -1619,7 +1619,8 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
     weight: 3,
     run(core, rng, state) {
       const spaces = core.listSpaces({ includeArchived: false });
-      const spaceId = spaces.length > 0 && rng.bool(0.6) ? rng.pick(spaces).id : null;
+      if (spaces.length === 0) return null;
+      const spaceId = rng.pick(spaces).id;
       const n = nextTag(state);
       const numeric = rng.bool(0.45);
       const h = core.createHabit({
@@ -2331,9 +2332,16 @@ describe("Seeded random undo/redo property tests (#66)", () => {
       const { core, advanceClock } = createPreparedCore(
         Date.UTC(2026, 11, 22, 10, 0, 0) + run * 86_400_000,
       );
+      // Pre-initialize the workspace default Personal Space + Inbox list before step 0 so
+      // untargeted createItem/createPage/createHabit actions don't perform a one-time system
+      // Space bootstrap mid-trace outside the user undo stack.
+      const personalSeed = core.createSpace({ name: "Personal", template: "life_area" }).space;
+      const inboxSeed = core.createList({ spaceId: personalSeed.id, name: "Inbox" });
+      core.setInboxListId(inboxSeed.id);
+      core.conn.db.exec("DELETE FROM event_log");
       const state: GeneratorState = {
         counter: 0,
-        knownSpaceIds: [],
+        knownSpaceIds: [personalSeed.id],
         knownItemIds: [],
         knownPageIds: [],
         knownHabitIds: [],
@@ -2344,6 +2352,7 @@ describe("Seeded random undo/redo property tests (#66)", () => {
       const snapshots: DbSnapshot[] = [captureSnapshot(core)];
       const trace: string[] = [];
       const completedWithoutDoneIds = new Set<string>();
+      const completedWithoutDoneAtStep: Array<Set<string>> = [new Set()];
 
       try {
         let attempts = 0;
@@ -2366,6 +2375,7 @@ describe("Seeded random undo/redo property tests (#66)", () => {
               `run=${run} seed=${seed} forward step=${trace.length} (${desc})`,
               { knownCompletedWithoutDoneIds: completedWithoutDoneIds },
             );
+            completedWithoutDoneAtStep.push(new Set(completedWithoutDoneIds));
           } catch (err) {
             if (err instanceof B4WorkError) {
               // Refused mutations must NEVER leave partial writes behind
@@ -2398,7 +2408,7 @@ describe("Seeded random undo/redo property tests (#66)", () => {
             `run=${run} seed=${seed} undo->step=${step} (undid ${trace[step]})`,
           );
           assertInvariants(core, `run=${run} seed=${seed} undo->step=${step}`, {
-            knownCompletedWithoutDoneIds: completedWithoutDoneIds,
+            knownCompletedWithoutDoneIds: new Set(completedWithoutDoneAtStep[step]),
           });
         }
         expect(
@@ -2419,7 +2429,7 @@ describe("Seeded random undo/redo property tests (#66)", () => {
             `run=${run} seed=${seed} redo->step=${step} (redid ${trace[step - 1]})`,
           );
           assertInvariants(core, `run=${run} seed=${seed} redo->step=${step}`, {
-            knownCompletedWithoutDoneIds: completedWithoutDoneIds,
+            knownCompletedWithoutDoneIds: new Set(completedWithoutDoneAtStep[step]),
           });
         }
         expect(

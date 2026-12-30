@@ -132,7 +132,7 @@ describe("Everyday filters parity & upgrades (#98)", () => {
 
     // Build browser-side lookup tables
     const allItems = core.listItems({ includeCompleted: true });
-    const allStatuses = [...kitchen.statuses, ...garden.statuses];
+    const allStatuses = core.listSpacesWithMeta().flatMap((s) => s.statuses);
     const statusGroupById = new Map(allStatuses.map((s) => [s.id, s.group]));
     const closedStatusIds = new Set(
       allStatuses.filter((s) => s.group === "done" || s.group === "canceled").map((s) => s.id),

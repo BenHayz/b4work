@@ -840,8 +840,8 @@ describe("the labels of an item", () => {
     expect(textbox("Find or add a label").value).toBe("");
 
     type("  for the   kitchen ");
-    screen.getByRole("button", { name: "Add “for the kitchen” (for all Spaces)" });
-    pressEnter();
+    screen.getByRole("button", { name: "Add “for the kitchen”" });
+    fireEvent.click(screen.getByRole("button", { name: "Add “for the kitchen” for all Spaces" }));
     await screen.findByText("Added the label “for the kitchen” for all Spaces");
     await waitFor(() => expect(names()).toEqual(["big", "for the kitchen"]));
     const { labels } = await api.getBootstrap(TODAY);

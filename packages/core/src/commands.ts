@@ -1394,12 +1394,15 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
         "text",
       );
       if (hasTargetedEdit) {
-        const existing = core.listPages({
-          kind: "daily_log",
-          spaceId: input.spaceId ?? null,
-          dateKey: input.dateKey,
-          limit: 1,
-        })[0];
+        const targetSpaceId = input.spaceId ?? core.peekDefaultSpaceId("pages");
+        const existing = targetSpaceId
+          ? core.listPages({
+              kind: "daily_log",
+              spaceId: targetSpaceId,
+              dateKey: input.dateKey,
+              limit: 1,
+            })[0]
+          : undefined;
         if (!existing) {
           throw new B4WorkError(
             "NOT_FOUND",

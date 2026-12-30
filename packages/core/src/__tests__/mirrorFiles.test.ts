@@ -46,7 +46,10 @@ describe("Files in the Markdown folder", () => {
   const addPage = (title: string, contentMd: string) => {
     const page = core.createPage({ title, contentMd });
     const name = title.toLowerCase().replaceAll(" ", "-");
-    return { id: page.id, note: join("Pages", `${name}-${page.id.slice(0, 8)}.md`) };
+    return {
+      id: page.id,
+      note: join("Spaces", "personal", "Pages", `${name}-${page.id.slice(0, 8)}.md`),
+    };
   };
   const textOf = (id: string) => core.getPage(id)?.contentMd;
 
@@ -80,8 +83,10 @@ describe("Files in the Markdown folder", () => {
     });
 
     expect(exportVaultMirror(core, folder).filesCopied).toBe(2);
-    expect(read(note)).toContain(`![Shot](../Files/Screenshot-1-${mark(shot)}.png)`);
-    expect(read(note)).toContain(`[the offer](../Files/Büro-final-${mark(offer)}.pdf "Offer")`);
+    expect(read(note)).toContain(`![Shot](../../../Files/Screenshot-1-${mark(shot)}.png)`);
+    expect(read(note)).toContain(
+      `[the offer](../../../Files/Büro-final-${mark(offer)}.pdf "Offer")`,
+    );
     expect(read(join("Spaces", "house", "Items", `paint-${item.id.slice(0, 8)}.md`))).toContain(
       `![](../../../Files/Screenshot-1-${mark(shot)}.png)`,
     );
@@ -124,7 +129,7 @@ describe("Files in the Markdown folder", () => {
     const { id, note } = addPage("Trip", "Photos");
     exportVaultMirror(core, folder);
     write("Pasted image 20261224.png", "a beach");
-    write("Pages/map (1).png", "a map");
+    write("Spaces/personal/Pages/map (1).png", "a map");
     write("Documents/tickets.pdf", "tickets");
     change(
       note,
@@ -150,13 +155,15 @@ describe("Files in the Markdown folder", () => {
     expect(stored(tickets ?? "")).toBe("tickets");
     expect(beach).toMatch(/\/Pasted-image-20261224\.png$/);
 
-    expect(read(note)).toContain("![Pasted image 20261224](../Pasted%20image%2020261224.png)");
+    expect(read(note)).toContain(
+      "![Pasted image 20261224](../../../Pasted%20image%2020261224.png)",
+    );
     expect(read(note)).toContain("![Map](map%20%281%29.png)");
     expect(exportVaultMirror(core, folder).filesCopied).toBe(0);
     expect(allFiles()).toEqual([
       "Documents/tickets.pdf",
-      "Pages/map (1).png",
       "Pasted image 20261224.png",
+      "Spaces/personal/Pages/map (1).png",
     ]);
   });
 
@@ -189,14 +196,16 @@ describe("Files in the Markdown folder", () => {
     expect(stored(now)).toBe("with a red arrow");
     expect(stored(shot)).toBe("the content of shot.png");
     expect(textOf(other.id)).toBe("No picture");
-    expect(read(note)).toContain(`![Shot](../${copy})`);
+    expect(read(note)).toContain(`![Shot](../../../${copy})`);
 
     // The old picture gets another place when a text needs it again
     if (!result.batchId) throw new Error("Expected a batch");
     core.undoBatch(result.batchId);
     exportVaultMirror(core, folder);
     expect(read(copy)).toBe("with a red arrow");
-    expect(read(note)).toContain(`![Shot](../Files/shot-${shot.split("/")[2]?.slice(0, 16)}.png)`);
+    expect(read(note)).toContain(
+      `![Shot](../../../Files/shot-${shot.split("/")[2]?.slice(0, 16)}.png)`,
+    );
   });
 
   it("can bring back the picture that was changed there", () => {
@@ -246,14 +255,14 @@ describe("Files in the Markdown folder", () => {
     write(".hidden/secret.png", "secret");
     if (process.platform !== "win32") symlinkSync(join(dir, "secret.png"), inFolder("link.png"));
     const text = [
-      "![](../../secret.png)",
+      "![](../../../../secret.png)",
       `![](${dir}/secret.png)`,
-      "![](../.hidden/secret.png)",
-      "![](../link.png)",
+      "![](../../../.hidden/secret.png)",
+      "![](../../../link.png)",
       "![[link.png]]",
       "![[secret.png]]",
       "![](https://example.com/secret.png)",
-      "[note](../B4WORK_INDEX.md)",
+      "[note](../../../B4WORK_INDEX.md)",
     ].join("\n\n");
     change(note, "Text", text);
     expect(importVaultMirror(core, folder)).toMatchObject({ pagesUpdated: 1, filesAdded: 0 });
@@ -263,8 +272,8 @@ describe("Files in the Markdown folder", () => {
   it("says when a file is too large", () => {
     const { id, note } = addPage("Film", "Text");
     exportVaultMirror(core, folder);
-    write("Pages/film.mov", "film");
-    truncateSync(inFolder("Pages/film.mov"), MAX_FILE_BYTES + 1);
+    write("Spaces/personal/Pages/film.mov", "film");
+    truncateSync(inFolder("Spaces/personal/Pages/film.mov"), MAX_FILE_BYTES + 1);
     change(note, "Text", "[Film](film.mov)");
     const result = importVaultMirror(core, folder);
     expect(result).toMatchObject({ pagesUpdated: 1, filesAdded: 0 });
@@ -281,7 +290,7 @@ describe("Files in the Markdown folder", () => {
     expect(existsSync(folder)).toBe(false);
 
     exportVaultMirror(core, folder);
-    write("Pages/new.png", "a new picture");
+    write("Spaces/personal/Pages/new.png", "a new picture");
     change(note, "![Shot]", "![New](new.png) ![Shot]");
     const before = readdirSync(core.filesDir ?? "");
     expect(importVaultMirror(core, folder, { dryRun: true })).toMatchObject({

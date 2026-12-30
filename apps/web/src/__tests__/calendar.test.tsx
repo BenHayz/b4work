@@ -217,11 +217,13 @@ describe("the calendar", () => {
       "All Spaces",
       "House",
       "Work",
-      "No Space",
+      "Personal",
     ]);
     fireEvent.change(places, { target: { value: work.id } });
     await waitFor(() => expect(on(TODAY)).toEqual(["Meeting"]));
-    fireEvent.change(places, { target: { value: "none" } });
+    const personalOption = [...places.options].find(({ text }) => text === "Personal");
+    expect(personalOption?.value).toBeTruthy();
+    fireEvent.change(places, { target: { value: personalOption?.value ?? "" } });
     await waitFor(() => expect(on(TODAY)).toEqual(["Alone"]));
   });
 });

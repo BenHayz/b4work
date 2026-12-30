@@ -46,7 +46,7 @@ import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { ensureDefaultSpace, peekDefaultSpaceId } from "./inbox.ts";
 import { deepEqual, type HabitEntryRow, type HabitRow, mapHabitRow } from "./mappers.ts";
-import { formatModuleDisabledMessage } from "./modules.ts";
+import { assertAgentsAllowedForUntargetedAgent, formatModuleDisabledMessage } from "./modules.ts";
 import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 
 function assertValidDateKey(dateKey: string): void {
@@ -605,7 +605,11 @@ export function createHabit(
     typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
   const candidateSpaceId = explicitSpaceId ?? peekDefaultSpaceId(ctx, "habits");
   if (options.actor?.type === "agent" && !options.humanApproved) {
-    ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    if (explicitSpaceId === null) {
+      assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
+    } else {
+      ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    }
     assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
   }
   assertHabitsEnabledForScope(ctx, candidateSpaceId);
@@ -621,7 +625,11 @@ export function createHabit(
       spaceId = ensureDefaultSpace(ctx, "habits").id;
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
-      ctx.assertAgentsAllowedForAgent(spaceId);
+      if (explicitSpaceId === null) {
+        assertAgentsAllowedForUntargetedAgent(ctx, spaceId);
+      } else {
+        ctx.assertAgentsAllowedForAgent(spaceId);
+      }
       assertSpaceNotArchivedForAgent(ctx, spaceId, options);
     }
     assertHabitsEnabledForScope(ctx, spaceId);

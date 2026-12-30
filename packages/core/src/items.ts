@@ -120,7 +120,11 @@ import {
   type StatusRow,
   toIdRange,
 } from "./mappers.ts";
-import { buildAgentScopeSql, getAgentAccess } from "./modules.ts";
+import {
+  assertAgentsAllowedForUntargetedAgent,
+  buildAgentScopeSql,
+  getAgentAccess,
+} from "./modules.ts";
 import { isPagesEnabledForScope, listSameSpaceLinkedDocPages, movePageToSpace } from "./pages.ts";
 import {
   diffDateKeys,
@@ -1496,6 +1500,7 @@ function createItemInternal(
 
     const explicitSpaceId =
       typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
+    const isUntargetedSpace = explicitSpaceId === null && !parentForSpace && !resolvedList;
     const targetSpaceCandidate =
       explicitSpaceId ??
       parentForSpace?.spaceId ??
@@ -1503,7 +1508,11 @@ function createItemInternal(
       peekDefaultSpaceId(ctx);
 
     if (options.actor?.type === "agent" && !options.humanApproved) {
-      ctx.assertAgentsAllowedForAgent(targetSpaceCandidate);
+      if (isUntargetedSpace) {
+        assertAgentsAllowedForUntargetedAgent(ctx, targetSpaceCandidate);
+      } else {
+        ctx.assertAgentsAllowedForAgent(targetSpaceCandidate);
+      }
       if (parentForSpace) ctx.assertAgentsAllowedForAgent(parentForSpace.spaceId);
       assertAgentCanReferenceItemFields(ctx, {
         statusId: input.statusId,
@@ -1522,7 +1531,7 @@ function createItemInternal(
     if (input.parentId) {
       assertValidParent(ctx, id, input.parentId);
     }
-    if (parentForSpace && explicitSpaceId !== null && explicitSpaceId !== parentForSpace.spaceId) {
+    if (parentForSpace && input.spaceId !== undefined && input.spaceId !== parentForSpace.spaceId) {
       throw crossSpaceSubtaskError(ctx, parentForSpace.spaceId);
     }
     if ((explicitSpaceId !== null || parentForSpace !== null) && input.listId === null) {
@@ -1553,7 +1562,11 @@ function createItemInternal(
     }
 
     if (options.actor?.type === "agent" && !options.humanApproved) {
-      ctx.assertAgentsAllowedForAgent(spaceId);
+      if (isUntargetedSpace) {
+        assertAgentsAllowedForUntargetedAgent(ctx, spaceId);
+      } else {
+        ctx.assertAgentsAllowedForAgent(spaceId);
+      }
       assertSpaceNotArchivedForAgent(ctx, spaceId, options);
     }
 
@@ -6029,7 +6042,7 @@ export function createItemsPlan(
       } else {
         const candidateSpaceId = peekDefaultSpaceId(ctx);
         if (options.actor?.type === "agent" && !options.humanApproved) {
-          ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+          assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
           assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
         }
         const isUntargetedIntake =

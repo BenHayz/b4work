@@ -109,7 +109,7 @@ describe("the search window", () => {
     const options = within(found).getAllByRole("option");
     const read = (option: HTMLElement) => option.textContent?.trim().replaceAll(/\s+/g, " ");
     expect(options.map(read)).toEqual([
-      "Blueprint Personal Archived",
+      "Blueprint ArchivedPersonal",
       "Paint the fence In a comment: The blue one from the shed Website",
       "Colors Blue for the kitchen Website",
     ]);
@@ -219,7 +219,7 @@ describe("the search window", () => {
     expect(field().value).toBe("in:website is:open paint");
     type("is:done");
     await found("Paint the door");
-    type("is:done in:none");
+    type("is:done priority:urgent");
     await screen.findByText("There are no items, pages or habits like that.");
   });
 
@@ -328,7 +328,10 @@ describe("the search window", () => {
     expect(names(await group("Items"))).toEqual(["Paint the fence"]);
     expect(screen.queryByText("With an agent")).toBeNull();
     // Without Intake and Today, a new item has to go to a Space
-    expect(names(await group("Something new"))).toEqual(["Add “paint” to Website"]);
+    expect(names(await group("Something new"))).toEqual([
+      "Add “paint” to Website",
+      "Add “paint” to Personal",
+    ]);
   });
 
   it("only leads to pages where they can be seen", async () => {
@@ -396,7 +399,7 @@ describe("the search window", () => {
 
     // When there are zero options (empty Add mode or filtered empty results), aria-expanded is false
     // and empty-state Note lives outside role="listbox"
-    type("is:done in:none");
+    type("is:done priority:urgent");
     const emptyNote = await screen.findByText("There are no items, pages or habits like that.");
     expect(field().getAttribute("aria-expanded")).toBe("false");
     expect(document.querySelector("[role='listbox']")?.contains(emptyNote)).toBe(false);
