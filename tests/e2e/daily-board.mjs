@@ -510,11 +510,11 @@ test("bulk multi-select in List, Intake, and Later clears waitingOn='date' and u
     waitingOn: "date",
     scheduledFor: null,
   });
-  const { item: mixMe } = await api("POST", "/api/items", {
+  const { item: mixSecond } = await api("POST", "/api/items", {
     spaceId: null,
     type: "task",
-    title: "v115 Mix Me",
-    waitingOn: "me",
+    title: "v115 Mix Personal Later",
+    waitingOn: "date",
     scheduledFor: null,
   });
   await page.reload({ waitUntil: "networkidle" });
@@ -532,7 +532,7 @@ test("bulk multi-select in List, Intake, and Later clears waitingOn='date' and u
   );
 
   await page.getByLabel('Select "v115 Mix Date"').click();
-  await page.getByLabel('Select "v115 Mix Me"').click();
+  await page.getByLabel('Select "v115 Mix Personal Later"').click();
   await page.getByRole("button", { name: "Bulk set schedule" }).click();
   await page
     .getByRole("listbox", { name: "Bulk set schedule" })
@@ -541,7 +541,7 @@ test("bulk multi-select in List, Intake, and Later clears waitingOn='date' and u
   const mixToast = page.getByRole("status").filter({ hasText: "Scheduled for today (2 items)" });
   await mixToast.waitFor();
   await mixToast.getByRole("button", { name: "Undo" }).click();
-  for (const item of [mixDate, mixMe]) {
+  for (const item of [mixDate, mixSecond]) {
     await waitUntil(
       () => readItem(item.id),
       ({ scheduledFor, waitingOn }) => scheduledFor === null && waitingOn === item.waitingOn,

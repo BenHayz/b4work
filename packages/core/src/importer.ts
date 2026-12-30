@@ -513,6 +513,7 @@ interface NormalizedImportPlan {
   /** Custom field definitions per original file Space key (`bh_sp_<oldId>`), also kept when targeting another Space. */
   sourceFieldDefsBySpaceKey?: Map<string, PlannedFieldDef[]>;
   lists?: PlannedList[];
+  inboxListRefKey?: string;
   labels: PlannedLabel[];
   cycles?: PlannedCycle[];
   items: PlannedItem[];
@@ -4694,10 +4695,19 @@ function parseB4WorkJson(
 
   const truncated = lossWarnings.length > 0;
 
+  const rawInboxListId =
+    obj.appState &&
+    typeof obj.appState === "object" &&
+    typeof (obj.appState as Record<string, unknown>).inbox_list_id === "string"
+      ? ((obj.appState as Record<string, unknown>).inbox_list_id as string).trim()
+      : "";
+  const inboxListRefKey = rawInboxListId ? oldListIdToRef.get(rawInboxListId) : undefined;
+
   return {
     detectedFormat: "b4work_json",
     spaces,
     ...(sourceFieldDefsBySpaceKey.size > 0 ? { sourceFieldDefsBySpaceKey } : {}),
+    ...(inboxListRefKey ? { inboxListRefKey } : {}),
     labels,
     ...(lists.length > 0 ? { lists } : {}),
     ...(cycles.length > 0 ? { cycles } : {}),
@@ -6839,6 +6849,22 @@ export function commitWorkspaceImport(
           existingListByKey.set(dedupKey, createdList.id);
           listRefToInfo.set(list.refKey, { id: createdList.id, spaceId: targetSpaceId });
           createdLists += 1;
+        }
+      }
+    }
+
+    if (plan.inboxListRefKey && core.getInboxSettings().inboxListId === null) {
+      const inboxTarget = listRefToInfo.get(plan.inboxListRefKey);
+      if (inboxTarget) {
+        const liveList = core.getList(inboxTarget.id);
+        const liveSpace = liveList ? core.getSpace(liveList.spaceId) : null;
+        if (
+          liveList &&
+          liveList.archivedAt === null &&
+          liveSpace &&
+          liveSpace.archivedAt === null
+        ) {
+          core.setInboxListId(liveList.id, batchOpts);
         }
       }
     }

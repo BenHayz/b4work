@@ -42,7 +42,7 @@ describe.each(["is running", "is not running"])("b4work habits, while B4Work %s"
         "Habits, Tue, Dec 22",
         `  - [x] [${walkId.slice(0, 6)}] Morning walk (Health): 2 of 5 days this week, 2 days to spare`,
         "      ↳ Along the river",
-        `  - [ ] [${read?.habit.id.slice(0, 6)}] Read 10 pages: 0 of 6 days this week`,
+        `  - [ ] [${read?.habit.id.slice(0, 6)}] Read 10 pages (Personal): 0 of 6 days this week`,
         "",
       ].join("\n"),
     });
@@ -82,13 +82,13 @@ describe.each(["is running", "is not running"])("b4work habits, while B4Work %s"
     const eveningWalk = core.createHabit({ title: "Evening walk" });
     expect(await log("walk")).toEqual({
       code: 1,
-      out: `Several habits fit "walk": "Morning walk" (Health, ${walkId.slice(0, 6)}), "Evening walk" (No Space, ${eveningWalk.id.slice(0, 6)}). Pass --space <name>, use the ID, or write more of the name.\n`,
+      out: `Several habits fit "walk": "Morning walk" (Health, ${walkId.slice(0, 6)}), "Evening walk" (Personal, ${eveningWalk.id.slice(0, 6)}). Pass --space <name>, use the ID, or write more of the name.\n`,
     });
     expect((await log("run")).out).toBe(
       'There is no habit called "run". Use Morning walk, Read 10 pages, or Evening walk.\n',
     );
     expect((await run({ spaceFlag: "work" })).out).toBe(
-      'There is no Space called "work". Use Health.\n',
+      'There is no Space called "work". Use Health or Personal.\n',
     );
     expect((await run({ dateKey: "2026-02-31" })).out).toBe(
       '"2026-02-31" is not a date. Write it as in 2026-12-24.\n',
@@ -120,7 +120,7 @@ describe.each(["is running", "is not running"])("b4work habits, while B4Work %s"
 
     expect(await log("Morning walk")).toEqual({
       code: 1,
-      out: `Several habits fit "Morning walk": "Morning walk" (Health, ${walkId.slice(0, 6)}), "Morning walk" (No Space, ${noSpaceWalk.id.slice(0, 6)}), "Morning walk" (Work, ${workWalk.id.slice(0, 6)}). Pass --space <name>, use the ID, or write more of the name.\n`,
+      out: `Several habits fit "Morning walk": "Morning walk" (Health, ${walkId.slice(0, 6)}), "Morning walk" (Personal, ${noSpaceWalk.id.slice(0, 6)}), "Morning walk" (Work, ${workWalk.id.slice(0, 6)}). Pass --space <name>, use the ID, or write more of the name.\n`,
     });
 
     // Disambiguate by --space and by 6-char ID
@@ -158,7 +158,9 @@ describe.each(["is running", "is not running"])("b4work habits, while B4Work %s"
 
     core.updateHabit(swim.id, { targetPerWeek: 4 });
     const out = (await run({ dateKey: "2026-12-22" })).out;
-    expect(out).toContain("Swim: 2 of 4 days this week, 3 days to spare, 8 weeks in a row");
+    expect(out).toContain(
+      "Swim (Personal): 2 of 4 days this week, 3 days to spare, 8 weeks in a row",
+    );
   });
 
   it("logs and displays numeric habit amounts and break status (#97, #126)", async () => {
@@ -221,7 +223,7 @@ it("b4work habits is a command of its own", async () => {
     expect(await run("log", "walk", "--date", TODAY, "--note", "Along the river")).toBe(
       'Checked off "Morning walk" for Tue, Dec 22: Along the river\n',
     );
-    expect(await run("--date", TODAY)).toContain("Morning walk: 1 of 4 days this week");
+    expect(await run("--date", TODAY)).toContain("Morning walk (Personal): 1 of 4 days this week");
     expect(await run("log", "push-ups", "--date", TODAY, "--amount", "25")).toContain(
       'Logged 25 push-ups for "Push-ups" on Tue, Dec 22 (25 of 30 push-ups)',
     );

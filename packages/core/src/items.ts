@@ -90,7 +90,7 @@ import {
   buildIntakeSql,
   ensureDefaultList,
   ensureInboxList,
-  getInboxList,
+  peekDefaultSpaceId,
   readInboxListId,
   resolveDefaultListIdForSpace,
 } from "./inbox.ts";
@@ -134,7 +134,6 @@ import {
   assertSpaceNotArchivedForAgent,
   listFieldDefinitions,
   listSpaceItemTemplates,
-  listSpaces,
 } from "./spaces.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
@@ -1427,16 +1426,6 @@ export function createItem(
   return createItemInternal(ctx, input, options);
 }
 
-function peekCandidateItemSpaceId(ctx: CoreContext): string | null {
-  const inbox = getInboxList(ctx);
-  if (inbox) return inbox.space.id;
-  const activeSpaces = listSpaces(ctx, { includeArchived: false });
-  const personal = activeSpaces.find(
-    (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
-  );
-  return personal?.id ?? activeSpaces[0]?.id ?? null;
-}
-
 function createItemInternal(
   ctx: CoreContext,
   input: CreateItemInput,
@@ -1511,7 +1500,7 @@ function createItemInternal(
       explicitSpaceId ??
       parentForSpace?.spaceId ??
       resolvedList?.spaceId ??
-      peekCandidateItemSpaceId(ctx);
+      peekDefaultSpaceId(ctx);
 
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(targetSpaceCandidate);
@@ -1551,9 +1540,13 @@ function createItemInternal(
     } else if (resolvedList) {
       spaceId = resolvedList.spaceId;
     } else {
-      // Untargeted capture: undecided items go to the configured Inbox list; scheduled or Later
-      // items go to the default non-inbox list so unscheduling later never clutters Intake.
-      const isUntargetedIntake = scheduledFor === null && waitingOn !== "date";
+      // Untargeted capture: undecided Intake captures go to the configured Inbox list; explicit
+      // tasks, scheduled items, or items already waiting on someone/date go to the default
+      // non-inbox list so unscheduling or clearing waitingOn later never clutters Intake.
+      const isUntargetedIntake =
+        scheduledFor === null &&
+        waitingOn !== "date" &&
+        (input.type === "intake" || (input.type === undefined && waitingOn === null));
       const target = isUntargetedIntake ? ensureInboxList(ctx) : ensureDefaultList(ctx);
       spaceId = target.space.id;
       resolvedList = target.list;
@@ -6034,7 +6027,7 @@ export function createItemsPlan(
       } else if (inferredListSpaceId) {
         spaceId = inferredListSpaceId;
       } else {
-        const candidateSpaceId = peekCandidateItemSpaceId(ctx);
+        const candidateSpaceId = peekDefaultSpaceId(ctx);
         if (options.actor?.type === "agent" && !options.humanApproved) {
           ctx.assertAgentsAllowedForAgent(candidateSpaceId);
           assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);

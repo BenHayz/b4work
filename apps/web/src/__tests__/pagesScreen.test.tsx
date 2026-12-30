@@ -500,28 +500,21 @@ describe("a page", () => {
     );
   });
 
-  it("navigates to /s/<slug>?view=pages or /pages when moving a page out of a Space tab in global Pages mode", async () => {
+  it("navigates to /s/<slug>?view=pages when moving a page between Space tabs in global Pages mode", async () => {
     const alpha = (await api.createSpace({ name: "Alpha", template: "project" })).space;
     const beta = (await api.createSpace({ name: "Beta", template: "project" })).space;
 
     const noteA = await addPage("Alpha Note", "Text", alpha.id);
     await open(noteA, alpha.id);
 
-    // Global enabled mode offers No Space and navigates Space A -> Space B cleanly
+    // Strict Space root omits "No Space" and navigates Space A -> Space B cleanly
     await click("Space: Alpha");
     const menu = within(screen.getByRole("menu"));
-    expect(menu.getByText("No Space")).toBeTruthy();
+    expect(menu.queryByText("No Space")).toBeNull();
     fireEvent.click(menu.getByText("Beta"));
 
     await waitFor(async () => expect((await saved(noteA)).spaceId).toBe(beta.id));
     await waitFor(() => expect(address()).toBe(`/s/beta?view=pages&page=${noteA.id}`));
-
-    // Moving Space B -> No Space from Space B's tab navigates to /pages?page=<id>
-    cleanup();
-    await open(await saved(noteA), beta.id);
-    await pick("Space: Beta", "No Space");
-    await waitFor(async () => expect((await saved(noteA)).spaceId).toBeNull());
-    await waitFor(() => expect(address()).toBe(`/pages?page=${noteA.id}`));
   });
 
   it("has an outline as soon as there are two headings", async () => {

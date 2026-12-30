@@ -44,10 +44,10 @@ import { countOf } from "@b4work/contracts/words";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
-import { ensureDefaultSpace, getInboxList } from "./inbox.ts";
+import { ensureDefaultSpace, peekDefaultSpaceId } from "./inbox.ts";
 import { deepEqual, type HabitEntryRow, type HabitRow, mapHabitRow } from "./mappers.ts";
 import { formatModuleDisabledMessage } from "./modules.ts";
-import { assertSpaceNotArchivedForAgent, listSpaces } from "./spaces.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 
 function assertValidDateKey(dateKey: string): void {
   const parsed = DateKeySchema.safeParse(dateKey);
@@ -596,16 +596,6 @@ function parseDailyTargetInput(raw: number | null | undefined): number | null {
   return rounded;
 }
 
-function peekCandidateHabitSpaceId(ctx: CoreContext): string | null {
-  const inbox = getInboxList(ctx);
-  if (inbox) return inbox.space.id;
-  const activeSpaces = listSpaces(ctx, { includeArchived: false });
-  const personal = activeSpaces.find(
-    (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
-  );
-  return personal?.id ?? activeSpaces[0]?.id ?? null;
-}
-
 export function createHabit(
   ctx: CoreContext,
   input: CreateHabitInput,
@@ -613,7 +603,7 @@ export function createHabit(
 ): Habit {
   const explicitSpaceId =
     typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
-  const candidateSpaceId = explicitSpaceId ?? peekCandidateHabitSpaceId(ctx);
+  const candidateSpaceId = explicitSpaceId ?? peekDefaultSpaceId(ctx, "habits");
   if (options.actor?.type === "agent" && !options.humanApproved) {
     ctx.assertAgentsAllowedForAgent(candidateSpaceId);
     assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
@@ -628,7 +618,7 @@ export function createHabit(
       }
       spaceId = explicitSpaceId;
     } else {
-      spaceId = ensureDefaultSpace(ctx).id;
+      spaceId = ensureDefaultSpace(ctx, "habits").id;
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(spaceId);

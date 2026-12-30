@@ -1600,8 +1600,8 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         const info = core.getSpaceDeleteInfo(oldFlat.space.id);
         expect(info.externalLinkedPages).toEqual([
           { spaceId: kitchen.space.id, spaceName: "Kitchen", pageCount: 2, itemCount: 2 },
-          { spaceId: null, spaceName: null, pageCount: 1, itemCount: 1 },
           { spaceId: newFlat.space.id, spaceName: "New flat", pageCount: 1, itemCount: 1 },
+          { spaceId: noSpaceItem.spaceId, spaceName: "Personal", pageCount: 1, itemCount: 1 },
         ]);
         expect(core.getSpaceDeleteInfo(newFlat.space.id)).toEqual({
           externalLinkedPages: [],

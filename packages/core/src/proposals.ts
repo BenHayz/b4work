@@ -64,6 +64,7 @@ import {
   pushCustomFieldChanges,
   subtaskStatusLookup,
 } from "./fieldChanges.ts";
+import { peekDefaultSpaceId } from "./inbox.ts";
 import { createItemUpdateEffects } from "./items.ts";
 import { deepEqual, mapProposalRow, type ProposalRow, safeJsonParse } from "./mappers.ts";
 import { type AgentAccess, getAgentAccess } from "./modules.ts";
@@ -2913,16 +2914,23 @@ function computeSingleProposalDiff(
 
   if (cmd === "pages.create" || cmd === "pages.upsert_daily_log") {
     const dateKey = getStringProp(payload, "dateKey");
-    const spaceId = typeof payload.spaceId === "string" ? payload.spaceId : null;
+    const rawSpaceId = typeof payload.spaceId === "string" ? payload.spaceId : null;
+    const effectiveDailySpaceId =
+      cmd === "pages.upsert_daily_log"
+        ? (rawSpaceId ?? peekDefaultSpaceId(ctx, "pages"))
+        : rawSpaceId;
     const existingLog =
-      cmd === "pages.upsert_daily_log" && dateKey && isSpaceInAgentScope(spaceId, agentSpaceScope)
+      cmd === "pages.upsert_daily_log" &&
+      dateKey &&
+      effectiveDailySpaceId !== null &&
+      isSpaceInAgentScope(effectiveDailySpaceId, agentSpaceScope)
         ? (ctx.conn.db
             .prepare(
               `SELECT id, title, content_md, version FROM pages
-               WHERE kind = 'daily_log' AND COALESCE(space_id, '') = ? AND date_key = ? AND deleted_at IS NULL
+               WHERE kind = 'daily_log' AND space_id = ? AND date_key = ? AND deleted_at IS NULL
                LIMIT 1`,
             )
-            .get(spaceId ?? "", dateKey) as
+            .get(effectiveDailySpaceId, dateKey) as
             | { id: string; title: string; content_md: string; version: number }
             | undefined)
         : undefined;

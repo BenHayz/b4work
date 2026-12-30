@@ -273,7 +273,8 @@ describe("The sample project", () => {
       ]);
       expect(allItems().map((item) => item.id)).toEqual([flour.id]);
       expect(core.getItem(flour.id)).toMatchObject({
-        spaceId: null,
+        spaceId: flour.spaceId,
+        listId: core.getInboxSettings().inboxListId,
         title: "Find out what tyres cost",
         description: "- Shop A: 35\n- Shop B: 42\n- Shop C: 39",
       });

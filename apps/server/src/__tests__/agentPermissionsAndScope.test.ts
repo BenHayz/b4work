@@ -717,15 +717,15 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       };
 
       // Case 1: Unrestricted (all Spaces open, allowsGlobal === true)
-      // Agent today.laterCount must STILL include the unscheduled No-Space non-intake item!
+      // Later is strictly waitingOn === "date" (open later + closed later = 2)
       const humanBootAll = core.getBootstrap({ dateKey: TODAY });
       const humanTodayAll = core.getTodaySummary(TODAY);
       const agentBootAll = await fetchAgentBootstrap();
       const agentTodayAll = await fetchAgentToday();
       expect(agentBootAll.counts.later).toBe(humanBootAll.counts.later);
-      expect(agentBootAll.counts.later).toBe(3); // open later + closed later + personal unscheduled task
+      expect(agentBootAll.counts.later).toBe(2);
       expect(agentTodayAll.laterCount).toBe(humanTodayAll.laterCount);
-      expect(agentTodayAll.laterCount).toBe(3);
+      expect(agentTodayAll.laterCount).toBe(2);
 
       // Case 2: Global enabled (allowsGlobal === true) with Closed Space turned off
       core.setModuleConfig("agents", { spaceId: closedSpace.id, enabled: false });
@@ -738,9 +738,9 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       expect(bootWithClosed.counts.todayAttention).toBe(5);
       expect(bootWithClosed.counts.needsMe).toBe(1);
       expect(bootWithClosed.counts.intake).toBe(1);
-      // Allowed later: Open later (waitingOn: date) + Personal unscheduled non-intake task = 2
-      expect(bootWithClosed.counts.later).toBe(2);
-      expect(todayWithClosed.laterCount).toBe(2);
+      // Allowed later: Open later (waitingOn: date) = 1
+      expect(bootWithClosed.counts.later).toBe(1);
+      expect(todayWithClosed.laterCount).toBe(1);
       expect(todayWithClosed.scheduledTotal).toBe(3);
       expect(todayWithClosed.scheduledOpenTotal).toBe(3);
       expect(todayWithClosed.dueTotal).toBe(1);

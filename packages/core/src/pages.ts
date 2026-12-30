@@ -42,7 +42,7 @@ import { scrubSqliteStorage, withSecureDelete } from "./db.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { excerptAroundLink } from "./excerpts.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
-import { ensureDefaultSpace, getInboxList } from "./inbox.ts";
+import { ensureDefaultSpace, peekDefaultSpaceId } from "./inbox.ts";
 import { createItemTitleResolver } from "./itemBacklinks.ts";
 import {
   buildSafeFtsQuery,
@@ -809,16 +809,6 @@ export function getPage(ctx: CoreContext, id: string): Page | null {
   return page;
 }
 
-function peekCandidateDefaultSpaceId(ctx: CoreContext): string | null {
-  const inbox = getInboxList(ctx);
-  if (inbox) return inbox.space.id;
-  const activeSpaces = listSpaces(ctx, { includeArchived: false });
-  const personal = activeSpaces.find(
-    (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
-  );
-  return personal?.id ?? activeSpaces[0]?.id ?? null;
-}
-
 export function createPage(
   ctx: CoreContext,
   input: CreatePageInput,
@@ -839,7 +829,7 @@ export function createPage(
   const resolvedList = explicitListId ? ctx.getList(explicitListId) : null;
 
   const candidateSpaceId =
-    explicitSpaceId ?? resolvedList?.spaceId ?? peekCandidateDefaultSpaceId(ctx);
+    explicitSpaceId ?? resolvedList?.spaceId ?? peekDefaultSpaceId(ctx, "pages");
   if (options.actor?.type === "agent" && !options.humanApproved) {
     if (resolvedList) ctx.assertAgentsAllowedForAgent(resolvedList.spaceId);
     ctx.assertAgentsAllowedForAgent(candidateSpaceId);
@@ -864,7 +854,7 @@ export function createPage(
     } else if (resolvedList) {
       spaceId = resolvedList.spaceId;
     } else {
-      spaceId = ensureDefaultSpace(ctx).id;
+      spaceId = ensureDefaultSpace(ctx, "pages").id;
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(spaceId);
@@ -1735,7 +1725,7 @@ export function upsertDailyLog(
 ): Page {
   const explicitSpaceId =
     typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
-  const candidateSpaceId = explicitSpaceId ?? peekCandidateDefaultSpaceId(ctx);
+  const candidateSpaceId = explicitSpaceId ?? peekDefaultSpaceId(ctx, "pages");
   if (options.actor?.type === "agent" && !options.humanApproved) {
     ctx.assertAgentsAllowedForAgent(candidateSpaceId);
     assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
@@ -1749,7 +1739,7 @@ export function upsertDailyLog(
   }
 
   return ctx.conn.transaction(() => {
-    const spaceId = explicitSpaceId ?? ensureDefaultSpace(ctx).id;
+    const spaceId = explicitSpaceId ?? ensureDefaultSpace(ctx, "pages").id;
     const existingRow = ctx.conn.db
       .prepare(
         `SELECT * FROM pages

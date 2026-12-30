@@ -24,7 +24,7 @@ import { daysOfWeek, daysOfWeekContaining, weeklyPageTitle } from "@b4work/contr
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { listCycles } from "./cycles.ts";
 import { listDueItems } from "./deadlines.ts";
-import { ensureDefaultSpace, getInboxList } from "./inbox.ts";
+import { ensureDefaultSpace, getInboxList, peekDefaultSpaceId } from "./inbox.ts";
 import { getLastChangeAt } from "./itemEvents.ts";
 import { IS_OPEN_SQL, ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { countItems, getActiveBlockerCounts, listItems } from "./items.ts";
@@ -405,7 +405,7 @@ function savePage(
     const summary = [startOf(week), ...describeWeek(ctx, week), END].join("\n");
     const page = findWeeklyPage(ctx, week);
     if (!page) {
-      const targetSpace = ensureDefaultSpace(ctx);
+      const targetSpace = ensureDefaultSpace(ctx, "pages");
       assertPagesEnabledForScope(ctx, targetSpace.id);
       const contentMd = `${summary}\n\n## Notes\n${notes || QUESTIONS}\n`;
       const title = weeklyPageTitle(week.from);
@@ -519,13 +519,6 @@ function listDone(ctx: CoreContext, items: readonly DoneItem[], total: number): 
 
 /** Whether Pages can hold a weekly review page in the default Space. */
 function isPagesOn(ctx: CoreContext): boolean {
-  const inbox = getInboxList(ctx);
-  const defaultSpaceId =
-    inbox?.space.id ??
-    listSpaces(ctx, { includeArchived: false }).find(
-      (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
-    )?.id ??
-    listSpaces(ctx, { includeArchived: false })[0]?.id ??
-    null;
+  const defaultSpaceId = peekDefaultSpaceId(ctx, "pages");
   return isModuleEnabledForScope(ctx, "pages", defaultSpaceId);
 }

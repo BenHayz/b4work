@@ -2163,6 +2163,10 @@ export class B4WorkCore {
     return inboxDomain.getInboxList(this.ctx);
   }
 
+  peekDefaultSpaceId(moduleId?: ModuleId): string | null {
+    return inboxDomain.peekDefaultSpaceId(this.ctx, moduleId);
+  }
+
   setInboxListId(listId: string | null, options: MutationOptions = {}): InboxSettings {
     return inboxDomain.setInboxListId(this.ctx, listId, options);
   }

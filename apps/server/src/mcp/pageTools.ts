@@ -86,11 +86,11 @@ async function findPageToRead(
   }
   const loadedNames = space ? (names ?? (await Names.load(api))) : names;
   const spaceEntry = space && loadedNames ? await loadedNames.findSpace(space) : undefined;
-  const spaceId = spaceEntry ? spaceEntry.space.id : undefined;
+  const spaceId = spaceEntry ? spaceEntry.space.id : "null";
   const query = {
     kind: "daily_log",
     dateKey: dailyLog,
-    ...(spaceId !== undefined ? { spaceId } : {}),
+    spaceId,
     includeContent: true,
     limit: 1,
   };

@@ -554,11 +554,10 @@ describe("Linear CSV importer (#60)", () => {
       });
 
       // Open items list MUST NOT include the canceled issue!
-      const openItems = core.listItems({ spaceId: null });
+      const openItems = core.listItems();
       expect(openItems.some((i) => i.title === "WEB-3 Try a dark theme")).toBe(false);
 
       const allItems = core.listItems({
-        spaceId: null,
         includeCompleted: true,
         includeArchived: true,
       });

@@ -99,7 +99,7 @@ describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Tr
       expect(exported.events).toBeUndefined();
       expect(exported.pageRevisions).toBeUndefined();
       expect(exported.modules.length).toBeGreaterThan(0);
-      expect(exported.spaces).toHaveLength(46);
+      expect(exported.spaces).toHaveLength(47);
       expect(exported.spaces.every((sp) => !("modules" in sp))).toBe(true);
 
       // Opt-in includeHistory still provides events & pageRevisions when requested internally
@@ -117,7 +117,7 @@ describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Tr
       expect(preview.detectedFormat).toBe("b4work_json");
       expect(preview.truncated).toBeUndefined();
       expect(preview.warnings).toEqual([]);
-      expect(preview.counts.spacesToCreate).toBe(46);
+      expect(preview.counts.spacesToCreate).toBe(47);
       expect(preview.counts.items + preview.counts.subtasks).toBe(1219);
       expect(preview.counts.pages).toBe(1);
       expect(preview.counts.habits).toBe(1);
@@ -130,7 +130,7 @@ describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Tr
       const committed = commitWorkspaceImport(dst, { format: "auto", content: jsonText });
       expect(committed.truncated).toBeUndefined();
       expect(committed.warnings).toEqual([]);
-      expect(committed.created.spaces).toBe(46);
+      expect(committed.created.spaces).toBe(47);
       expect(committed.created.items + committed.created.subtasks).toBe(1219);
       expect(committed.created.pages).toBe(1);
       expect(committed.created.habits).toBe(1);
@@ -138,8 +138,8 @@ describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Tr
       expect(committed.created.comments).toBe(1);
       expect(committed.created.focusSessions).toBe(1);
 
-      // ZERO orphaned items in Intake (only the 2 true Intake items have spaceId === null)
-      const intakeItems = dst.listItems({ spaceId: null, includeCompleted: true, limit: 1000 });
+      // ZERO orphaned items in Intake (only the 2 true Intake items are in the Inbox list)
+      const intakeItems = dst.listItems({ intakeOnly: true, includeCompleted: true, limit: 1000 });
       expect(intakeItems.map((i) => i.title).sort()).toEqual([
         "True Intake One",
         "True Intake Two",
@@ -332,34 +332,37 @@ describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Tr
 
       const exported = JSON.stringify(buildWorkspaceJsonExport(src));
 
-      // Force maxSpaces: 2 so "Warehouse" is skipped
+      // Force maxSpaces: 3 (Personal + Kitchen + Garage) so "Warehouse" is skipped
       const preview = previewWorkspaceImport(
         dst,
         { format: "b4work_json", content: exported },
-        { limits: { maxSpaces: 2 } },
+        { limits: { maxSpaces: 3 } },
       );
       expect(preview.truncated).toBe(true);
-      expect(preview.counts.spacesToCreate).toBe(2);
+      expect(preview.counts.spacesToCreate).toBe(3);
       expect(preview.counts.items + preview.counts.subtasks).toBe(3); // 1 Kitchen + 1 Garage + 1 Intake
       expect(preview.counts.pages).toBe(0);
-      expect(preview.inFile?.spaces).toBe(3);
+      expect(preview.inFile?.spaces).toBe(4);
       expect(preview.inFile?.items).toBe(6);
       expect(preview.inFile?.pages).toBe(1);
-      expect(preview.warnings[0]).toBe("1 Space was left out (limit is 2 per import).");
+      expect(preview.warnings[0]).toBe("1 Space was left out (limit is 3 per import).");
       expect(preview.warnings[1]).toContain("3 items and 1 page were left out");
       expect(preview.warnings[1]).toContain("Space was skipped");
 
       const committed = commitWorkspaceImport(
         dst,
         { format: "b4work_json", content: exported },
-        { limits: { maxSpaces: 2 } },
+        { limits: { maxSpaces: 3 } },
       );
       expect(committed.truncated).toBe(true);
-      // Warehouse's 3 items and 1 page MUST NOT land in Intake or No Space!
-      const noSpaceItems = dst.listItems({ spaceId: null, includeCompleted: true });
-      expect(noSpaceItems.map((i) => i.title)).toEqual(["Actual Intake Task"]);
-      const noSpacePages = dst.listPages({ spaceId: null });
-      expect(noSpacePages).toHaveLength(0);
+      // Warehouse's 3 items and 1 page MUST NOT land in Intake or Personal!
+      const allDstItems = dst.listItems({ includeCompleted: true });
+      expect(allDstItems.map((i) => i.title).sort()).toEqual([
+        "Actual Intake Task",
+        "Garage item 1",
+        "Kitchen item 1",
+      ]);
+      expect(dst.listPages()).toHaveLength(0);
 
       // Third-party CSV with 600 rows produces ONE grouped warning ("100 items were left out"), not 100 warnings!
       const csvRows = ["Title,Priority"];

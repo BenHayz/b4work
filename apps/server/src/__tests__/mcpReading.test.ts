@@ -87,7 +87,14 @@ describe("What agents read in B4Work", () => {
     const { items, ...rest } = await agent.use("list_items");
     expect(rest).toEqual({ total: 2 });
     expect(items).toEqual([
-      { id: shortIdOf(milk), title: "Buy milk", scheduledFor: TODAY },
+      {
+        id: shortIdOf(milk),
+        title: "Buy milk",
+        space: "Personal",
+        list: "General",
+        status: "Next",
+        scheduledFor: TODAY,
+      },
       {
         id: shortIdOf(menu),
         title: "Fix the menu",
@@ -148,6 +155,24 @@ describe("What agents read in B4Work", () => {
           },
         ],
         hasRepository: true,
+      },
+      {
+        name: "Personal",
+        description: "Everyday goals, life admin, habits, and notes.",
+        openItems: 2,
+        statuses: ["Next", "Active", "Done", "Dropped"],
+        lists: [
+          {
+            id: expect.stringMatching(/^[0-9a-f]{8}$/),
+            name: "General",
+            openItems: 1,
+          },
+          {
+            id: expect.stringMatching(/^[0-9a-f]{8}$/),
+            name: "Inbox",
+            openItems: 1,
+          },
+        ],
       },
     ]);
   });
@@ -297,7 +322,7 @@ describe("What agents read in B4Work", () => {
     expect(await find({ priority: ["high", "urgent"] })).toEqual(["Fix the menu"]);
     expect(await find({ waitingOn: "user" })).toEqual(["Fix the menu"]);
     expect(await find({ space: "Website", waitingOn: "nobody" })).toEqual(["Choose a font"]);
-    expect((await find({ space: null })).sort()).toEqual(["An idea", "Buy milk"]);
+    expect((await find({ space: "Personal" })).sort()).toEqual(["An idea", "Buy milk"]);
     expect(await find({ intake: true })).toContain("An idea");
     // Planned or due
     expect((await find({ to: "2026-12-24" })).sort()).toEqual(["Buy milk", "Fix the menu"]);
@@ -377,13 +402,14 @@ describe("What agents read in B4Work", () => {
       kind: "item",
       id: shortIdOf(old),
       title: "Zephyr trial",
+      space: "Personal",
       done: true,
     });
 
     const find = async (input: Record<string, unknown>) =>
       titles((await agent.use("search", { query: "zephyr", ...input })).results ?? []);
     expect(await find({ space: "website", kind: "item" })).toEqual(["Fix the menu"]);
-    expect(await find({ space: null })).toEqual(["Zephyr trial"]);
+    expect(await find({ space: "Personal" })).toEqual(["Zephyr trial"]);
     expect(await find({ onlyOpen: true, kind: "item" })).toEqual(["Fix the menu"]);
     expect(await agent.use("search", { query: "unheard-of" })).toEqual({ found: 0 });
   });
@@ -553,6 +579,7 @@ describe("What agents read in B4Work", () => {
         {
           id: id.slice(0, 8),
           title: "Read",
+          space: "Personal",
           daysPerWeek: 5,
           daysThisWeekGoal: 4,
           doneToday: true,
@@ -944,6 +971,7 @@ describe("What agents read in B4Work", () => {
             {
               id: read.id.slice(0, 8),
               title: "Read",
+              space: "Personal",
               daysPerWeek: 5,
               doneToday: false,
               doneThisWeek: 0,
@@ -1089,6 +1117,7 @@ describe("What agents read in B4Work", () => {
           kind: "habit",
           id: pushups.id.slice(0, 8),
           title: "Push-ups",
+          space: "Personal",
           date: TODAY,
           text: "Elbow felt tight",
         },
@@ -1390,12 +1419,15 @@ describe("What agents read in B4Work", () => {
     const allTodo = await agent.use("list_items", { status: "To do" });
     expect(titles(allTodo.items).sort()).toEqual(["Buy postage stamps", "Write landing copy"]);
 
-    // space: null + status: "todo" | "done" returns matching No-Space items cleanly
-    const personalDone = await agent.use("list_items", { space: null, status: "done" });
+    // space: "Personal" + status: "todo" | "done" returns matching untargeted items cleanly
+    const personalDone = await agent.use("list_items", { space: "Personal", status: "done" });
     expect(titles(personalDone.items)).toEqual(["Renew library card"]);
-    const personalTodo = await agent.use("list_items", { space: null, status: "todo" });
+    const personalTodo = await agent.use("list_items", { space: "Personal", status: "todo" });
     expect(titles(personalTodo.items)).toEqual(["Buy postage stamps"]);
-    const personalBoth = await agent.use("list_items", { space: null, status: ["To do", "Done"] });
+    const personalBoth = await agent.use("list_items", {
+      space: "Personal",
+      status: ["To do", "Done"],
+    });
     expect(titles(personalBoth.items).sort()).toEqual(["Buy postage stamps", "Renew library card"]);
 
     // space: null rejects stage-only / Space-only statuses, cycles, projects, and Space-scoped labels
@@ -1417,8 +1449,11 @@ describe("What agents read in B4Work", () => {
     expect(await agent.fail("list_items", { space: null, label: "frontend" })).toContain(
       'There is no label called "frontend" for items without a Space',
     );
-    // Global labels work cleanly on space: null
-    const personalLabeled = await agent.use("list_items", { space: null, label: "errands" });
+    // Global labels work cleanly across Personal items
+    const personalLabeled = await agent.use("list_items", {
+      space: "Personal",
+      label: "errands",
+    });
     expect(titles(personalLabeled.items)).toEqual(["Buy postage stamps"]);
 
     // Still works cleanly with >100 statuses across many Spaces (no statusId array limit failure)

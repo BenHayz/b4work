@@ -261,8 +261,11 @@ test("typing a Space or status name into action pickers waits for Enter and move
   const listbox = page.getByRole("listbox", { name: 'Move "Order brake pads" to Space' });
   await listbox.waitFor();
   assert.deepEqual(await listbox.getByRole("option").allTextContents(), ["Bike shop two"]);
+  const inboxListId = first.listId;
+  assert.ok(inboxListId);
   // Nothing moved yet before Enter
-  assert.equal((await api("GET", `/api/items/${first.id}`)).item.spaceId, null);
+  assert.equal((await api("GET", `/api/items/${first.id}`)).item.listId, inboxListId);
+  assert.equal((await api("GET", `/api/items/${first.id}`)).item.spaceId, first.spaceId);
 
   await page.keyboard.press("Enter");
   await page.getByText('Moved "Order brake pads" to Bike shop two').waitFor();
@@ -273,10 +276,10 @@ test("typing a Space or status name into action pickers waits for Enter and move
   const afterThird = (await api("GET", `/api/items/${third.id}`)).item;
   assert.equal(afterFirst.spaceId, bikeTwo.id);
   assert.notEqual(afterFirst.spaceId, bikeOne.id);
-  assert.equal(afterSecond.spaceId, null);
+  assert.equal(afterSecond.listId, inboxListId);
   assert.equal(afterSecond.archivedAt, null);
   assert.equal(afterSecond.scheduledFor, null);
-  assert.equal(afterThird.spaceId, null);
+  assert.equal(afterThird.listId, inboxListId);
   assert.equal(afterThird.archivedAt, null);
   assert.equal(afterThird.scheduledFor, null);
 

@@ -267,9 +267,9 @@ describe("Markdown folder & backup folder validation (Issue #124)", () => {
           );
         }
 
-        // 5. Mid-write EACCES inside a writable vault root (unwritable Pages/ subfolder) -> translated plain-language STORAGE_ERROR naming the vault folder!
+        // 5. Mid-write EACCES inside a writable vault root (unwritable Spaces/personal/Pages/ subfolder) -> translated plain-language STORAGE_ERROR naming the vault folder!
         const partialVault = join(root, "partial-vault");
-        const lockedPages = join(partialVault, "Pages");
+        const lockedPages = join(partialVault, "Spaces", "personal", "Pages");
         mkdirSync(lockedPages, { recursive: true });
         chmodSync(lockedPages, 0o555);
         restoreModes.push({ path: lockedPages, mode: 0o755 });

@@ -235,6 +235,7 @@ export {
   getInboxList,
   getInboxSettings,
   INBOX_LIST_ID_KEY,
+  peekDefaultSpaceId,
   readInboxListId,
   resolveDefaultListIdForSpace,
   setInboxListId,

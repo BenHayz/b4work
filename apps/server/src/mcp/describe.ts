@@ -238,10 +238,19 @@ export function describeItem(
   const subtasks = counts.subtaskCounts?.[item.id];
   const openQuestions = readOpenQuestions(item);
   const startTime = readItemStartTime(item.meta);
+  const isIntake = Boolean(
+    names.inboxListId &&
+      item.listId === names.inboxListId &&
+      item.scheduledFor === null &&
+      item.waitingOn !== "date" &&
+      item.parentId === null &&
+      item.completedAt === null &&
+      item.archivedAt === null,
+  );
   return {
     id: shortId(item.id),
     title: cleanLine(item.title),
-    intake: item.type === "intake" || undefined,
+    intake: isIntake || undefined,
     // From an email or another service. Someone else may have written part or all of it
     fromOutside: item.source === "sense" || undefined,
     email: describeEmailProvenance(item, Boolean(options.includeEmailText)),

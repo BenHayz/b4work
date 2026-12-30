@@ -1,9 +1,10 @@
-import type { InboxSettings, Space, SpaceList } from "@b4work/contracts";
+import type { InboxSettings, ModuleId, Space, SpaceList } from "@b4work/contracts";
 import { readAppState, writeAppState } from "./appState.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { IS_TOP_LEVEL_SQL } from "./itemSql.ts";
 import { createList, getDefaultListForSpace, getList, listLists } from "./lists.ts";
+import { isModuleEnabledForScope } from "./modules.ts";
 import { createSpace, getSpace, listSpaces } from "./spaces.ts";
 
 export const INBOX_LIST_ID_KEY = "inbox_list_id";
@@ -110,20 +111,40 @@ export function resolveDefaultListIdForSpace(ctx: CoreContext, spaceId: string):
 }
 
 /**
- * Resolves the default Space for untargeted entities (Pages, Daily Logs, Habits, and non-intake
- * Items). Prefers the Space holding `inboxListId`, then an active "Personal" Space, then the first
- * active Space; only auto-creates "Personal" when zero active Spaces exist.
+ * Non-mutating lookup of the default Space ID for untargeted entities (Pages, Daily Logs, Habits,
+ * and untargeted Items). Prefers the Space holding `inboxListId` (when `moduleId` is omitted or
+ * enabled there), then an active "Personal" Space; returns `null` when neither exists yet so
+ * callers never hijack unrelated user Spaces (e.g. a "Work" or "Website" project Space).
  */
-export function ensureDefaultSpace(ctx: CoreContext): Space {
+export function peekDefaultSpaceId(ctx: CoreContext, moduleId?: ModuleId): string | null {
   const inbox = getInboxList(ctx);
-  if (inbox) return inbox.space;
+  if (inbox && (!moduleId || isModuleEnabledForScope(ctx, moduleId, inbox.space.id))) {
+    return inbox.space.id;
+  }
+  const activeSpaces = listSpaces(ctx, { includeArchived: false });
+  const personal = activeSpaces.find(
+    (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
+  );
+  return personal?.id ?? null;
+}
+
+/**
+ * Resolves the default Space for untargeted entities (Pages, Daily Logs, Habits, and non-intake
+ * Items). Prefers the Space holding `inboxListId` (when `moduleId` is omitted or enabled there),
+ * then an active "Personal" Space; lazily creates "Personal" (`life_area`) when neither exists so
+ * untargeted work never hijacks an unrelated project Space.
+ */
+export function ensureDefaultSpace(ctx: CoreContext, moduleId?: ModuleId): Space {
+  const inbox = getInboxList(ctx);
+  if (inbox && (!moduleId || isModuleEnabledForScope(ctx, moduleId, inbox.space.id))) {
+    return inbox.space;
+  }
 
   const activeSpaces = listSpaces(ctx, { includeArchived: false });
   const personal = activeSpaces.find(
     (s) => s.slug === "personal" || s.name.trim().toLowerCase() === "personal",
   );
   if (personal) return personal;
-  if (activeSpaces[0]) return activeSpaces[0];
 
   const created = createSpace(
     ctx,

@@ -185,9 +185,10 @@ describe("B4WorkCore (hardened)", () => {
     expect(core.getBootstrap().counts.intake).toBe(0);
     expect(core.getBootstrap().counts.today).toBe(1);
 
-    // Intake capture enters Intake, then triage into Space promotes it to task + assigns default status
+    // Intake capture enters Intake (backed by inboxListId), then triage into Space moves it out of Intake + assigns default status
     const captured = core.createItem({ title: "Fix onboarding copy" });
-    expect(captured.type).toBe("intake");
+    expect(captured.type).toBe("task");
+    expect(captured.listId).toBe(core.getInboxSettings().inboxListId);
     expect(core.getBootstrap().counts.intake).toBe(1);
 
     const triaged = core.updateItem(captured.id, { spaceId: spaceA.space.id });
@@ -301,6 +302,10 @@ describe("B4WorkCore (hardened)", () => {
 
   it("buffers events until COMMIT and isolates listener errors", () => {
     const received: string[] = [];
+    // Seed Personal Space once before listening so lazy Space creation events aren't mixed into item assertion
+    const seed = core.createItem({ title: "Seed" });
+    core.deleteItem(seed.id);
+
     core.onEvent(() => {
       throw new Error("Broken SSE stream");
     });
@@ -345,7 +350,6 @@ describe("B4WorkCore (hardened)", () => {
     const spC = core.createSpace({ name: "Log Space C", template: "project" });
     const globalLog = core.listPages({
       kind: "daily_log",
-      spaceId: null,
       dateKey: "2026-12-20",
     })[0];
     expect(globalLog).toBeTruthy();
@@ -958,7 +962,7 @@ describe("B4WorkCore (hardened)", () => {
       const exported = exportVaultMirror(core, vaultDir);
       expect(exported.pagesWritten).toBe(2);
       expect(exported.itemsWritten).toBe(1);
-      expect(existsSync(join(vaultDir, "Daily", `${todayKey}.md`))).toBe(true);
+      expect(existsSync(join(vaultDir, "Daily", `${todayKey}-personal.md`))).toBe(true);
 
       // Edit exported page markdown on disk (like in Obsidian)
       const pagePath = join(
@@ -1119,7 +1123,8 @@ describe("B4WorkCore (hardened)", () => {
       expect(core.getPage(pg.id)?.contentMd).toContain("Obsidian edit 2");
 
       // Symlink escape attempt inside vault must be rejected!
-      symlinkSync(outsideDir, join(vaultDir, "Pages"));
+      mkdirSync(join(vaultDir, "Spaces", "personal"), { recursive: true });
+      symlinkSync(outsideDir, join(vaultDir, "Spaces", "personal", "Pages"));
       core.createPage({ spaceId: null, title: "Global Escape Test", contentMd: "nope" });
       expect(() => exportVaultMirror(core, vaultDir)).toThrow(B4WorkError);
     } finally {
@@ -5702,7 +5707,8 @@ describe("B4WorkCore (hardened)", () => {
           .listPages({ spaceId: sp.space.id })
           .find((p) => p.title === "Space Spec");
         const dailyPage = core.listPages({ kind: "daily_log", dateKey: "2026-12-25" })[0];
-        expect(globalPage?.spaceId).toBeNull();
+        const personalId = core.listSpaces().find((s) => s.slug === "personal")?.id;
+        expect(globalPage?.spaceId).toBe(personalId);
         expect(spacePage?.spaceId).toBe(sp.space.id);
         expect(dailyPage?.contentMd).toContain("Calm day.");
         expect(core.listPages().some((p) => p.title === "Outside Secret")).toBe(false);
@@ -6008,7 +6014,8 @@ describe("B4WorkCore (hardened)", () => {
       exportVaultMirror(core, vaultDir);
       core.setModuleConfig("pages", { globalMode: "per_space" });
       core.setModuleConfig("pages", { spaceId: sp.space.id, enabled: true });
-      const gPageFile = join(vaultDir, "Pages", readdirSync(join(vaultDir, "Pages"))[0] ?? "");
+      const personalPagesDir = join(vaultDir, "Spaces", "personal", "Pages");
+      const gPageFile = join(personalPagesDir, readdirSync(personalPagesDir)[0] ?? "");
       writeFileSync(gPageFile, `${readFileSync(gPageFile, "utf8")}\nEdited global\n`, "utf8");
       const itemsDir = join(vaultDir, "Spaces", sp.space.slug, "Items");
       const itFile = join(

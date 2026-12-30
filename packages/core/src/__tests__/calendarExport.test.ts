@@ -166,11 +166,10 @@ describe("Wave 20C: Hardened Outbound RFC 5545 Calendar Export (.ics)", () => {
       const personalSpaceIcs = core.exportCalendarIcs({ spaceId: personal.id });
       expect(personalSpaceIcs).toContain("X-WR-CALNAME:B4Work — Personal\r\n");
       expect(personalSpaceIcs).toContain("SUMMARY:Buy milk");
-      expect(personalSpaceIcs).not.toContain("SUMMARY:Loose item");
+      expect(personalSpaceIcs).toContain("SUMMARY:Loose item");
 
       const noSpaceIcs = core.exportCalendarIcs({ spaceId: null });
       expect(noSpaceIcs).toContain("X-WR-CALNAME:B4Work — No Space\r\n");
-      expect(noSpaceIcs).toContain("SUMMARY:Loose item");
       expect(noSpaceIcs).not.toContain("SUMMARY:Buy milk");
 
       core.setModuleConfig("calendar", { globalMode: "per_space" });

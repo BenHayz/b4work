@@ -326,11 +326,11 @@ describe("with T3 Code", () => {
       },
     );
 
-    it("without a Space is only asked about for itself", async () => {
+    it("routed to Personal can remember a project for Personal", async () => {
       await openWork(await addItem("Fix the shop", { spaceId: null }));
       fireEvent.click(await inPanel("Work on it"));
       await askedAbout("Fix the shop");
-      expect(dialog().queryByRole("checkbox")).toBeNull();
+      expect(dialog().getByRole("checkbox")).toBeTruthy();
       start();
       await screen.findByText('Started an agent on "Fix the shop" in Shop');
     });

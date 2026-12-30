@@ -168,7 +168,7 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
       results: Array<{ id: string }>;
     };
     expect(personalJson.source).toBe("sqlite");
-    expect(personalJson.filters.spaceId).toBeNull();
+    expect(personalJson.filters.spaceId).toBe(personalItem.spaceId);
     expect(personalJson.filters.waitingOn).toBe("me");
     expect(personalJson.results.map((r) => r.id)).toEqual([personalItem.id]);
 
@@ -233,7 +233,7 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
     const looseMilk = core.createItem({ spaceId: null, type: "task", title: "Loose milk note" });
     core.close();
 
-    // 1. `--space personal` targets the Space named Personal, NOT unspaced items
+    // 1. `--space personal` targets the Space named Personal, including untargeted items routed there
     const personalSpaceBuf = makeCaptureIo();
     expect(
       await runSearchCommand({
@@ -246,9 +246,9 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
     ).toBe(0);
     expect(personalSpaceBuf.stdout()).toContain("[space:Personal]");
     expect(personalSpaceBuf.stdout()).toContain(milkInPersonal.title);
-    expect(personalSpaceBuf.stdout()).not.toContain(looseMilk.title);
+    expect(personalSpaceBuf.stdout()).toContain(looseMilk.title);
 
-    // 2. `--space none` targets unspaced items and prints `[space:No Space]`
+    // 2. `--space none` returns no items under strict Space root and prints `[space:No Space]`
     const noneSpaceBuf = makeCaptureIo();
     expect(
       await runSearchCommand({
@@ -260,7 +260,6 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
       }),
     ).toBe(0);
     expect(noneSpaceBuf.stdout()).toContain("[space:No Space]");
-    expect(noneSpaceBuf.stdout()).toContain(looseMilk.title);
     expect(noneSpaceBuf.stdout()).not.toContain(milkInPersonal.title);
 
     // 3. Unknown `--space` suggests `(or "none")` instead of repeating `"personal"`

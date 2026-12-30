@@ -512,8 +512,12 @@ export const createItem = defineTool({
         batchId,
       };
     }
+    const describeNames =
+      !names.space(result.item.spaceId) || (!names.inboxListId && !input.space)
+        ? await Names.load(api)
+        : names;
     return {
-      ...describeItem(result.item, names),
+      ...describeItem(result.item, describeNames),
       subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),
       subtasksLeftOut: result.truncatedSubtaskCount || undefined,
       batchId,
