@@ -83,7 +83,12 @@ import {
   PAGE_TEMPLATE_PATCH_KEYS,
 } from "./pageTemplates.ts";
 import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
-import { applyProjectFieldMap, applyProjectsOrderPatchReverse, getProjectRaw } from "./projects.ts";
+import {
+  applyProjectFieldMap,
+  applyProjectsOrderPatchReverse,
+  countActiveListsInSpace,
+  getProjectRaw,
+} from "./projects.ts";
 import {
   applySmartViewPatchReverse,
   getSmartViewRaw,
@@ -317,8 +322,17 @@ export function listBatches(
        FROM event_log
        WHERE batch_id IS NOT NULL AND action != 'event.undone' ${whereActor}
        GROUP BY batch_id
-       -- A single click in the app also has a batch, so that it can be undone from its message
-       HAVING COUNT(*) > 1
+       -- A single click in the app also has a batch, so that it can be undone from its message;
+       -- creating a Space also auto-creates its default General list in the same batch, which is still one action.
+       HAVING (
+         COUNT(*) > 1
+         AND NOT (
+           COUNT(*) = 2
+           AND MAX(actor_type = 'user')
+           AND SUM(CASE WHEN action = 'space.created' THEN 1 ELSE 0 END) = 1
+           AND SUM(CASE WHEN action = 'project.created' THEN 1 ELSE 0 END) = 1
+         )
+       )
          OR MAX(actor_type = 'agent')
          OR MAX(actor_type = 'system' AND actor_id = 'upgrade')
        ORDER BY max_seq DESC
@@ -1016,6 +1030,7 @@ function undoEventRow(
           row.action,
           patchBefore,
           patchAfter,
+          pendingDeletedSpaceIds,
         );
         if (deletedAt) {
           reverseBefore = { deletedAt: null };
@@ -1477,10 +1492,21 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         return others;
       }
       return listItemsThatLostIt();
-    case "project.deleted":
-      return listItemsThatLostProject();
+    case "space.created":
+      return others.filter((row) => {
+        if (row.action !== "project.created") return false;
+        const afterObj = row.patch_after_json
+          ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+          : null;
+        return afterObj?.spaceId === id;
+      });
+    case "project.deleted": {
+      const deletedItems = others.filter((row) => row.action === "item.deleted");
+      return deletedItems.length > 0 ? deletedItems : listItemsThatLostProject();
+    }
     case "project.restored":
       return others.filter((row) => {
+        if (row.action === "item.restored") return true;
         if (row.action !== "item.updated") return false;
         const beforeObj = row.patch_before_json
           ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
@@ -1896,10 +1922,10 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
       return `Detached ${countOf(detached, "subtask")} that moved to another Space`;
     }
   }
-  // An item is deleted after its subtasks, and a label, status, cycle, or project after its items lost it
+  // An item is deleted after its subtasks, and a label, status, cycle, list, or project after its items
   const isLast =
     first.summary.startsWith("Deleted subtask") ||
-    /^(Deleted (the )?(label|status|cycle|project) |Merged )/.test(last.summary);
+    /^(Deleted (the )?(label|status|cycle|list|project) |Merged )/.test(last.summary);
   if (isLast) return last.summary;
 
   // Exclude approval audit rows when real entity changes are present in the same batch
@@ -1916,6 +1942,15 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
   const firstEntity = entityRows[0];
   const secondEntity = entityRows[1];
   if (!firstEntity || !secondEntity) return first.summary;
+
+  // Creating a Space auto-creates its default General list in the same batch
+  if (
+    firstEntity.action === "space.created" &&
+    entityRows.length === 2 &&
+    secondEntity.action === "project.created"
+  ) {
+    return firstEntity.summary;
+  }
 
   // Replying, approving, or handing off updates the item first, then adds the comment that says what happened
   if (
@@ -3056,6 +3091,51 @@ function findUserCreationProtection(
       return {
         id: row.entity_id,
         entityType: "cycle",
+        title,
+        spaceId,
+        reason: `“${title}” stays, because it still has items you kept or added`,
+      };
+    }
+    return null;
+  }
+
+  if (row.action === "project.created") {
+    const current = getEntityStateForPlan(ctx, "project", row.entity_id, virtual);
+    if (!current || current.deletedAt !== null) return null;
+    const title = String(current.name ?? row.entity_id);
+    const spaceId = (current.spaceId as string | null | undefined) ?? null;
+
+    const activeItems = ctx.conn.db
+      .prepare(
+        `SELECT i.id FROM items i
+         LEFT JOIN spaces s ON s.id = i.space_id
+         WHERE i.project_id = ?
+           AND i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR s.deleted_at IS NULL)`,
+      )
+      .all(row.entity_id) as Array<{ id: string }>;
+    const remainingIds = new Set<string>();
+    for (const itemRow of activeItems) {
+      const key = stateKey("item", itemRow.id);
+      if (virtual?.deletedIds.has(key)) continue;
+      if (virtual?.states.has(key)) {
+        const v = virtual.states.get(key);
+        if (!v || v.deletedAt !== null || v.projectId !== row.entity_id) continue;
+      }
+      remainingIds.add(itemRow.id);
+    }
+    if (virtual) {
+      for (const [key, state] of virtual.states) {
+        if (!key.startsWith("item:") || virtual.deletedIds.has(key)) continue;
+        if (state && state.deletedAt === null && state.projectId === row.entity_id) {
+          remainingIds.add(key.slice("item:".length));
+        }
+      }
+    }
+    if (remainingIds.size > 0) {
+      return {
+        id: row.entity_id,
+        entityType: "project",
         title,
         spaceId,
         reason: `“${title}” stays, because it still has items you kept or added`,
@@ -6154,20 +6234,33 @@ function applyItemPatchReverse(
         "projectId" in appliedPatch
           ? (appliedPatch.projectId as string | null)
           : (current.projectId ?? null);
-      if (typeof effectiveProjectId === "string" && effectiveProjectId) {
-        const project = getProjectRaw(ctx, effectiveProjectId);
-        const projectValid =
-          Boolean(project) &&
-          project?.deletedAt === null &&
-          targetSpaceId !== null &&
-          project?.spaceId === targetSpaceId;
-        if (!projectValid) {
+      if (targetSpaceId === null) {
+        if (effectiveProjectId !== null) {
           appliedPatch.projectId = null;
           effectiveAfter = appliedPatch;
           effectiveBefore = {
             ...(effectiveBefore ?? patchAfter ?? {}),
             projectId: current.projectId ?? null,
           };
+        }
+      } else {
+        const project =
+          typeof effectiveProjectId === "string" && effectiveProjectId
+            ? getProjectRaw(ctx, effectiveProjectId)
+            : null;
+        const projectValid =
+          Boolean(project) && project?.deletedAt === null && project?.spaceId === targetSpaceId;
+        if (!projectValid) {
+          const fallbackList = ctx.getDefaultListForSpace(targetSpaceId);
+          const nextId = fallbackList?.id ?? null;
+          if (nextId !== effectiveProjectId) {
+            appliedPatch.projectId = nextId;
+            effectiveAfter = appliedPatch;
+            effectiveBefore = {
+              ...(effectiveBefore ?? patchAfter ?? {}),
+              projectId: current.projectId ?? null,
+            };
+          }
         }
       }
       const effectiveCycleId =
@@ -7000,14 +7093,26 @@ function applyProjectPatchReverse(
   action: string,
   patchBefore: Record<string, unknown> | null,
   patchAfter: Record<string, unknown> | null,
+  pendingDeletedSpaceIds?: ReadonlySet<string>,
 ): string | null {
   const current = getProjectRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", "That project no longer exists.");
+    throw new B4WorkError("NOT_FOUND", "That list no longer exists.");
   }
+  const spaceBeingDeleted = Boolean(pendingDeletedSpaceIds?.has(current.spaceId));
   if (action === "project.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "That project is already in the Trash.");
+      throw new B4WorkError("CONFLICT", "That list is already in the Trash.");
+    }
+    if (
+      !spaceBeingDeleted &&
+      current.archivedAt === null &&
+      countActiveListsInSpace(ctx, current.spaceId) <= 1
+    ) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't undo creating this list because it is the only active list in its Space.",
+      );
     }
     const deletedAt = ctx.nowIso();
     applyProjectFieldMap(ctx, current, { deletedAt });
@@ -7016,21 +7121,41 @@ function applyProjectPatchReverse(
   if (!patchBefore) {
     throw new B4WorkError(
       "VALIDATION",
-      "Can't undo this because the previous state of the project wasn't saved.",
+      "Can't undo this because the previous state of the list wasn't saved.",
     );
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
+  const isRedoingDelete =
+    current.deletedAt === null &&
+    typeof patchBefore.deletedAt === "string" &&
+    patchBefore.deletedAt.length > 0;
+  const isRedoingArchive =
+    current.deletedAt === null &&
+    current.archivedAt === null &&
+    typeof patchBefore.archivedAt === "string" &&
+    patchBefore.archivedAt.length > 0;
   if (current.deletedAt !== null && !isRestoringDeleted) {
     throw new B4WorkError(
       "CONFLICT",
-      "Can't undo or redo a change on a deleted project. Restore it from Trash first.",
+      "Can't undo or redo a change on a deleted list. Restore it from Trash first.",
+    );
+  }
+  if (
+    (isRedoingDelete || isRedoingArchive) &&
+    !spaceBeingDeleted &&
+    current.archivedAt === null &&
+    countActiveListsInSpace(ctx, current.spaceId) <= 1
+  ) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo this because a Space needs at least one active list.",
     );
   }
   if (isRestoringDeleted && !ctx.getSpace(current.spaceId)) {
     throw new B4WorkError(
       "CONFLICT",
-      "Can't put this project back because its Space is in the Trash. Restore the Space first.",
+      "Can't put this list back because its Space is in the Trash. Restore the Space first.",
     );
   }
   if (isRestoringDeleted) {

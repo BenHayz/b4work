@@ -149,7 +149,7 @@ describe("the overview of a Space", () => {
     const { id } = await addItem("Buy a name");
     await addItem("Choose photos");
     const { sync } = await open();
-    expect(parts()).toEqual(["Items2", "Up next", "Pages", "Instructions for agents"]);
+    expect(parts()).toEqual(["Items2", "Up next", "Lists", "Pages", "Instructions for agents"]);
 
     await ask(id, "Is .com fine?");
     await sync();
@@ -262,16 +262,17 @@ describe("the overview of a Space", () => {
     });
   });
 
-  it("shows active projects when the Space has them, and links to each project", async () => {
+  it("shows active lists and projects on Overview, links to each, and lets a list turn into a project", async () => {
     const { project } = await api.createProject(spaceId, {
       name: "Website launch",
       targetDate: "2027-01-03",
     });
     await addItem("Choose photos", { projectId: project.id });
     const { history } = await open();
-    const projectsRegion = part("Projects");
-    projectsRegion.getByText("0 of 1 done");
-    fireEvent.click(projectsRegion.getByRole("link", { name: /^Website launch/ }));
+    const listsRegion = part("Lists");
+    listsRegion.getByText("General");
+    listsRegion.getByText("0 of 1 done");
+    fireEvent.click(listsRegion.getByRole("link", { name: /^Website launch/ }));
     await waitFor(() => expect(history.location.href).toBe(`/s/website/p/${project.slug}`));
   });
 
@@ -295,7 +296,7 @@ describe("the overview of a Space", () => {
     await api.createHabit({ title: "Read the news", spaceId, targetPerWeek: 7 });
     for (const id of ["board", "cycles", "habits", "pages", "agents"] as const) await switchOff(id);
     await open();
-    expect(parts()).toEqual(["Items1", "Up next"]);
+    expect(parts()).toEqual(["Items1", "Up next", "Lists"]);
     // Without a list, there is nothing the numbers could open
     expect(numbers()).toEqual(["Todo 1"]);
     expect(part("Items").queryByRole("button")).toBeNull();

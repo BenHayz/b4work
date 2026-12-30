@@ -7,6 +7,7 @@ import {
   cleanLine,
   cleanText,
   type DaySlot,
+  DEFAULT_LIST_NAME,
   type DetectedImportFormat,
   FieldKeySchema,
   type FieldType,
@@ -32,6 +33,8 @@ import {
   OrderKeySchema,
   PAGE_TEMPLATE_ICON_IDS,
   type PageTemplateIcon,
+  type ProjectKind,
+  ProjectKindSchema,
   type ProjectStatus,
   ProjectStatusSchema,
   parseScheduledForInput,
@@ -385,6 +388,7 @@ interface PlannedProject {
   name: string;
   description: string;
   color?: string;
+  kind?: ProjectKind;
   status?: ProjectStatus;
   targetDate?: string | null;
   position?: string;
@@ -3655,6 +3659,7 @@ function parseB4WorkJson(
           : undefined;
       if (originalId) seenProjectOriginalIds.add(originalId);
       const targetDate = extractDateKey(typeof p.targetDate === "string" ? p.targetDate : null);
+      const parsedKind = ProjectKindSchema.safeParse(p.kind);
       const parsedStatus = ProjectStatusSchema.safeParse(p.status);
       const rawArchived = typeof p.archivedAt === "string" ? p.archivedAt.trim() : "";
       const archivedAt = rawArchived ? parseStrictIsoTimestamp(rawArchived) : null;
@@ -3672,6 +3677,7 @@ function parseB4WorkJson(
         ...(typeof p.color === "string" && p.color.trim()
           ? { color: sanitizeLabelColor(p.color) }
           : {}),
+        kind: parsedKind.success ? parsedKind.data : "project",
         ...(parsedStatus.success ? { status: parsedStatus.data } : {}),
         ...(targetDate ? { targetDate } : {}),
         ...(position ? { position } : {}),
@@ -6628,6 +6634,9 @@ export function commitWorkspaceImport(
         inTrashSpaces += 1;
         skipped += 1;
       } else {
+        const hasImportedActiveList =
+          input.targetSpaceId === undefined &&
+          (plan.projects ?? []).some((p) => p.spaceRefKey === sp.refKey && !p.archivedAt);
         const res = core.createSpace(
           {
             ...(resolved.createWithId ? { id: resolved.createWithId } : {}),
@@ -6636,9 +6645,11 @@ export function commitWorkspaceImport(
             ...(sp.icon ? { icon: sp.icon } : {}),
             color: sp.color,
             template: sp.template,
+            ...(!hasImportedActiveList && sp.targetDate ? { targetDate: sp.targetDate } : {}),
           },
           {
             ...batchOpts,
+            ...(hasImportedActiveList ? { skipDefaultList: true } : {}),
             ...(sp.initialStatuses && sp.initialStatuses.length > 0
               ? { initialStatuses: sp.initialStatuses }
               : {}),
@@ -6830,6 +6841,7 @@ export function commitWorkspaceImport(
               name: proj.name,
               description: proj.description,
               ...(proj.color ? { color: proj.color } : {}),
+              ...(proj.kind ? { kind: proj.kind } : {}),
               ...(proj.status ? { status: proj.status } : {}),
               ...(proj.targetDate !== undefined ? { targetDate: proj.targetDate } : {}),
               ...(proj.position ? { position: proj.position } : {}),
@@ -6844,6 +6856,24 @@ export function commitWorkspaceImport(
           projectRefToInfo.set(proj.refKey, { id: createdProject.id, spaceId: targetSpaceId });
           createdProjects += 1;
         }
+      }
+    }
+
+    // Ensure every newly created Space has at least one active List even if imported lists were skipped.
+    for (const spId of spaceRefToId.values()) {
+      const liveSpace = core.getSpace(spId);
+      if (!liveSpace) continue;
+      const activeLists = core.listProjects(spId, { includeArchived: false });
+      if (activeLists.length === 0) {
+        core.createProject(
+          {
+            spaceId: spId,
+            name: DEFAULT_LIST_NAME,
+            color: liveSpace.color,
+            kind: "list",
+          },
+          batchOpts,
+        );
       }
     }
 

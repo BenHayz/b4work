@@ -1746,12 +1746,13 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
       if (targetDate) lines.push(`- Target date: ${targetDate}`);
       if (entry.projects && entry.projects.length > 0) {
         const projList = entry.projects
-          .map(
-            (p) =>
-              `${p.name} (${p.status}${p.targetDate ? `, target ${p.targetDate}` : ""}${p.archivedAt ? ", archived" : ""})`,
+          .map((p) =>
+            p.kind === "list"
+              ? `${p.name} (list${p.archivedAt ? ", archived" : ""})`
+              : `${p.name} (${p.status}${p.targetDate ? `, target ${p.targetDate}` : ""}${p.archivedAt ? ", archived" : ""})`,
           )
           .join(", ");
-        lines.push(`- Projects: ${projList}`);
+        lines.push(`- Lists: ${projList}`);
       }
       if (entry.space.repoPath) lines.push(`- Repo: \`${entry.space.repoPath}\``);
       const instr = readSpaceAgentInstructions(entry.space.settings);

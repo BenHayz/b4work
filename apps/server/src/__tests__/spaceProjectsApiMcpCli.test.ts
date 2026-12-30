@@ -13,6 +13,12 @@ const AGENT_TOKEN = "space-projects-agent-token-67890";
 
 const at = (dateKey: string, time = "12:00") => new Date(`${dateKey}T${time}:00`);
 
+function firstProject<T extends { id: string }>(projects?: readonly T[]): T {
+  const first = projects?.[0];
+  if (!first) throw new Error("Expected default list on Space");
+  return first;
+}
+
 describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () => {
   let core: B4WorkCore;
   let app: ReturnType<typeof createApp>;
@@ -37,13 +43,18 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
     });
   }
 
-  it("supports HTTP project CRUD, item filtering by projectId, and All-Projects overview", async () => {
-    const { space: workshop } = core.createSpace({ name: "Workshop", template: "life_area" });
-    const { space: moving } = core.createSpace({
+  it("supports HTTP list/project CRUD, kind filtering, item filtering by projectId, and All-Projects overview", async () => {
+    const { space: workshop, projects: workshopLists } = core.createSpace({
+      name: "Workshop",
+      template: "life_area",
+    });
+    const general = firstProject(workshopLists);
+    const { projects: movingLists } = core.createSpace({
       name: "Moving house",
       template: "project",
       targetDate: "2027-02-01",
     });
+    const movingProj = firstProject(movingLists);
 
     // POST /api/spaces/:spaceId/projects
     const createRes = await req(HUMAN_TOKEN, "POST", `/api/spaces/${workshop.id}/projects`, {
@@ -54,17 +65,31 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
     });
     expect(createRes.status).toBe(201);
     const { project } = (await createRes.json()) as {
-      project: { id: string; slug: string; name: string; status: string };
+      project: { id: string; slug: string; name: string; kind: string; status: string };
     };
     expect(project.slug).toBe("website-launch");
+    expect(project.kind).toBe("project");
 
-    // GET /api/spaces/:spaceId/projects
+    // GET /api/spaces/:spaceId/projects returns both General (list) and Website launch (project),
+    // and supports ?kind=list / ?kind=project filtering
     const listRes = await req(HUMAN_TOKEN, "GET", `/api/spaces/${workshop.id}/projects`);
     expect(listRes.status).toBe(200);
     const listed = (await listRes.json()) as {
-      projects: Array<{ project: { id: string }; openItems: number }>;
+      projects: Array<{ project: { id: string; kind: string }; openItems: number }>;
     };
-    expect(listed.projects.map((p) => p.project.id)).toEqual([project.id]);
+    expect(listed.projects.map((p) => p.project.id)).toEqual([general.id, project.id]);
+
+    const onlyListsRes = await req(
+      HUMAN_TOKEN,
+      "GET",
+      `/api/spaces/${workshop.id}/projects?kind=list`,
+    );
+    expect(onlyListsRes.status).toBe(200);
+    expect(
+      (
+        (await onlyListsRes.json()) as { projects: Array<{ project: { id: string } }> }
+      ).projects.map((p) => p.project.id),
+    ).toEqual([general.id]);
 
     // PATCH /api/projects/:id
     const patchRes = await req(HUMAN_TOKEN, "PATCH", `/api/projects/${project.id}`, {
@@ -75,17 +100,18 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       "paused",
     );
 
-    // Create items with and without projectId and filter GET /api/items?projectId=...
+    // Create items in Website launch and default General list and filter GET /api/items?projectId=...
     const itemInProj = await req(HUMAN_TOKEN, "POST", "/api/items", {
       spaceId: workshop.id,
       projectId: project.id,
       title: "Update homepage",
     });
     expect(itemInProj.status).toBe(201);
-    await req(HUMAN_TOKEN, "POST", "/api/items", {
+    const itemInGeneral = await req(HUMAN_TOKEN, "POST", "/api/items", {
       spaceId: workshop.id,
       title: "General maintenance",
     });
+    expect(itemInGeneral.status).toBe(201);
 
     const filteredRes = await req(
       HUMAN_TOKEN,
@@ -95,24 +121,25 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
     const filtered = (await filteredRes.json()) as { items: Array<{ title: string }> };
     expect(filtered.items.map((i) => i.title)).toEqual(["Update homepage"]);
 
-    const noneRes = await req(
+    const generalRes = await req(
       HUMAN_TOKEN,
       "GET",
-      `/api/items?spaceId=${workshop.id}&projectId=none`,
+      `/api/items?spaceId=${workshop.id}&projectId=${general.id}`,
     );
-    const none = (await noneRes.json()) as { items: Array<{ title: string }> };
-    expect(none.items.map((i) => i.title)).toEqual(["General maintenance"]);
+    const inGeneral = (await generalRes.json()) as { items: Array<{ title: string }> };
+    expect(inGeneral.items.map((i) => i.title)).toEqual(["General maintenance"]);
 
-    // GET /api/projects overview includes both Space Project and project Space
+    // GET /api/projects overview includes promoted Projects only (excludes plain General list)
     const overviewRes = await req(HUMAN_TOKEN, "GET", "/api/projects?date=2026-12-26");
     expect(overviewRes.status).toBe(200);
     const overview = (await overviewRes.json()) as {
       projects: Array<{ space: { id: string }; project?: { id: string } | null }>;
     };
     expect(overview.projects.some((p) => p.project?.id === project.id)).toBe(true);
-    expect(overview.projects.some((p) => !p.project && p.space.id === moving.id)).toBe(true);
+    expect(overview.projects.some((p) => p.project?.id === movingProj.id)).toBe(true);
+    expect(overview.projects.some((p) => p.project?.id === general.id)).toBe(false);
 
-    // DELETE /api/projects/:id detaches items
+    // DELETE /api/projects/:id soft-deletes the project and its items
     const delRes = await req(HUMAN_TOKEN, "DELETE", `/api/projects/${project.id}`);
     expect(delRes.status).toBe(200);
     expect(
@@ -185,7 +212,7 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
         name: "Budget audit",
       })) as { status: string; id: string };
       expect(queuedCreate.status).toBe("waiting");
-      expect(core.listProjects(askSpace.id).map((p) => p.name)).toEqual(["Tax prep"]);
+      expect(core.listProjects(askSpace.id).map((p) => p.name)).toEqual(["General", "Tax prep"]);
 
       const queuedUpdate = (await agent.use("update_project", {
         space: "Finance",
@@ -207,7 +234,7 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       );
       expect(await agent.fail("list_items", { project: secretProj.id })).toContain("no project");
 
-      // 4. Item tools with project (infer space, update/clear project, filter by project & "none")
+      // 4. Item tools with list/project (infer space, default to General, switch lists, reject clearing list in Space)
       const itemInProj = (await agent.use("create_item", {
         title: "Polish copy",
         project: "Website launch",
@@ -215,10 +242,11 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       expect(itemInProj.space).toBe("Workshop");
       expect(itemInProj.project).toBe("Website launch");
 
-      const itemWithoutProj = (await agent.use("create_item", {
+      const itemInGeneral = (await agent.use("create_item", {
         title: "Clean bench",
         space: "Workshop",
-      })) as { id: string };
+      })) as { id: string; project: string };
+      expect(itemInGeneral.project).toBe("General");
 
       const onlyProjItems = (await agent.use("list_items", {
         space: "Workshop",
@@ -226,17 +254,25 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       })) as { items: Array<{ title: string }> };
       expect(onlyProjItems.items.map((i) => i.title)).toEqual(["Polish copy"]);
 
-      const unassignedItems = (await agent.use("list_items", {
+      const generalItems = (await agent.use("list_items", {
         space: "Workshop",
-        project: "none",
+        project: "General",
       })) as { items: Array<{ title: string }> };
-      expect(unassignedItems.items.map((i) => i.title)).toEqual(["Clean bench"]);
+      expect(generalItems.items.map((i) => i.title)).toEqual(["Clean bench"]);
 
-      const clearedItem = (await agent.use("update_item", {
+      // Clearing project on a Space item is refused in strict mode; moving to General works
+      expect(
+        await agent.fail("update_item", {
+          itemIds: [itemInProj.id],
+          project: null,
+        }),
+      ).toContain("belongs to a list");
+
+      const movedToGeneral = (await agent.use("update_item", {
         itemIds: [itemInProj.id],
-        project: null,
+        project: "General",
       })) as { project?: string };
-      expect(clearedItem.project).toBeUndefined();
+      expect(movedToGeneral.project).toBe("General");
 
       // Re-attach for briefing/context checks
       await agent.use("update_item", {
@@ -280,7 +316,7 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
 
       // Verify delete did NOT execute yet until human approves
       expect(core.listProjects(openSpace.id).some((p) => p.name === "Website launch")).toBe(true);
-      expect(itemWithoutProj.id).toBeTruthy();
+      expect(itemInGeneral.id).toBeTruthy();
     } finally {
       await agent.close();
     }
@@ -324,10 +360,10 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       };
       expect(addedItemJson.item.projectId).toBeTruthy();
 
-      // Add a second item without project
+      // Add a second item without --project (defaults to General list)
       await ws.run(runAddCommand, { rawText: "Sweep shop floor", spaceFlag: "Workshop" });
 
-      // b4work list --project "Website launch" and --project none
+      // b4work list --project "Website launch" and --project General
       const listInProj = await ws.run(runListCommand, {
         space: "Workshop",
         project: "Website launch",
@@ -336,21 +372,25 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       expect(listInProj.out).toContain("Write launch notes");
       expect(listInProj.out).not.toContain("Sweep shop floor");
 
-      const listNone = await ws.run(runListCommand, { space: "Workshop", project: "none" });
-      expect(listNone.code).toBe(0);
-      expect(listNone.out).toContain("Sweep shop floor");
-      expect(listNone.out).not.toContain("Write launch notes");
+      const listGeneral = await ws.run(runListCommand, { space: "Workshop", project: "General" });
+      expect(listGeneral.code).toBe(0);
+      expect(listGeneral.out).toContain("Sweep shop floor");
+      expect(listGeneral.out).not.toContain("Write launch notes");
 
-      // b4work edit <id> --clear-project and --project
+      // b4work edit <id> --project General and back to Website launch (and --clear-project refused in Space)
       const clearProj = await ws.run(runEditCommand, {
         idOrPrefix: addedItemJson.item.id.slice(0, 8),
         clearProject: true,
         json: true,
       });
-      expect(clearProj.code).toBe(0);
-      expect(
-        (JSON.parse(clearProj.out) as { item: { projectId: string | null } }).item.projectId,
-      ).toBeNull();
+      expect(clearProj.code).toBe(1);
+
+      const moveToGeneral = await ws.run(runEditCommand, {
+        idOrPrefix: addedItemJson.item.id.slice(0, 8),
+        project: "General",
+        json: true,
+      });
+      expect(moveToGeneral.code).toBe(0);
 
       const setProj = await ws.run(runEditCommand, {
         idOrPrefix: addedItemJson.item.id.slice(0, 8),
@@ -362,7 +402,34 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
         (JSON.parse(setProj.out) as { item: { projectId: string | null } }).item.projectId,
       ).toBe(addedItemJson.item.projectId);
 
-      // b4work project edit, archive, delete
+      // b4work project add --list, edit --promote / --demote, archive, delete
+      const addedList = await ws.run(runProjectCommand, {
+        action: "add",
+        target: "Maintenance",
+        space: "Workshop",
+        asList: true,
+      });
+      expect(addedList.code).toBe(0);
+      expect(addedList.out).toContain("Added list");
+
+      const promotedList = await ws.run(runProjectCommand, {
+        action: "edit",
+        target: "Maintenance",
+        space: "Workshop",
+        promote: true,
+      });
+      expect(promotedList.code).toBe(0);
+      expect(promotedList.out).toContain("Updated project");
+
+      const demotedList = await ws.run(runProjectCommand, {
+        action: "edit",
+        target: "Maintenance",
+        space: "Workshop",
+        demote: true,
+      });
+      expect(demotedList.code).toBe(0);
+      expect(demotedList.out).toContain("Updated list");
+
       const editProj = await ws.run(runProjectCommand, {
         action: "edit",
         target: "Website launch",
@@ -387,17 +454,18 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       });
       expect(delProj.code).toBe(0);
       expect(delProj.out).toContain("Deleted project");
-      expect(delProj.out).toContain("1 item detached");
+      expect(delProj.out).toContain("1 item moved to trash");
     } finally {
       await ws.close();
     }
   });
 
   it("covers PR #235 API/MCP/CLI audit fixes: reorder shape, MCP archive proposal in change-tier Space, CLI --done/--status/--sort, and 100-char cap", async () => {
-    const { space: workshop } = core.createSpace({
+    const { space: workshop, projects: workshopLists } = core.createSpace({
       name: "Workshop",
       template: "life_area",
     });
+    const workshopGeneral = firstProject(workshopLists);
     const p1 = core.createProject({
       spaceId: workshop.id,
       name: "Beta Project",
@@ -415,13 +483,13 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       "POST",
       `/api/spaces/${workshop.id}/projects/reorder`,
       {
-        ids: [p2.id, p1.id],
+        ids: [p2.id, p1.id, workshopGeneral.id],
       },
     );
     expect(reorderRes.status).toBe(200);
     const reorderBody = (await reorderRes.json()) as { projects: Array<{ id: string }> };
     expect(Array.isArray(reorderBody.projects)).toBe(true);
-    expect(reorderBody.projects.map((p) => p.id)).toEqual([p2.id, p1.id]);
+    expect(reorderBody.projects.map((p) => p.id)).toEqual([p2.id, p1.id, workshopGeneral.id]);
 
     // #7: b4work_update_project({ archived: true }) queues an approval in a "change"-tier Space (not 403)
     core.setModuleConfig("agents", { globalMode: "enabled" });
@@ -515,6 +583,7 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       };
       expect(byNameJson.projects.map((p) => p.project.name)).toEqual([
         "Alpha Initiative",
+        "General",
         "Zebra Initiative",
       ]);
 
@@ -530,6 +599,7 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       expect(byTargetJson.projects.map((p) => p.project.name)).toEqual([
         "Zebra Initiative",
         "Alpha Initiative",
+        "General",
       ]);
 
       // Bulk subtask promotion via CLI (`--promote-subtasks` and `--clear-parent`)

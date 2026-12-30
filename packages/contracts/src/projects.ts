@@ -4,8 +4,19 @@ import { isDateKey } from "./requests.ts";
 /** Show a project's target date on Today starting this many days ahead of it. */
 export const PROJECT_UPCOMING_DAYS = 7;
 
-/** Filter sentinel matching items in a Space that are not assigned to any Project. */
+/** Default auto-created list name whenever a new Space is created. */
+export const DEFAULT_LIST_NAME = "General";
+
+/** Filter sentinel matching items in a Space that are not assigned to any List/Project. */
 export const NO_PROJECT_FILTER = "none";
+
+export const PROJECT_KINDS = ["list", "project"] as const;
+export type ProjectKindValue = (typeof PROJECT_KINDS)[number];
+
+/** Whether a Space List has been promoted to a tracked Project. */
+export function isProjectKind(kind: string | undefined): boolean {
+  return kind !== "list";
+}
 
 export const PROJECT_STATUSES = ["planned", "active", "paused", "done", "canceled"] as const;
 export type ProjectStatusValue = (typeof PROJECT_STATUSES)[number];

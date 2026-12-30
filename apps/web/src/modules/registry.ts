@@ -36,7 +36,6 @@ const SpacePagesView = lazyRetry(() => import("./pages/SpacePagesView.tsx"));
 const TodayDailyLogSection = lazyRetry(() => import("./pages/TodayDailyLogSection.tsx"));
 const MetricsView = lazyRetry(() => import("./metrics/MetricsView.tsx"));
 export const SpaceOverviewView = lazyRetry(() => import("./overview/SpaceOverviewView.tsx"));
-export const SpaceProjectsPanel = lazyRetry(() => import("../projects/SpaceProjectsPanel.tsx"));
 
 const ALL_LIGHTWEIGHT_MODULES = [
   TodayView,
@@ -57,12 +56,10 @@ const ALL_LIGHTWEIGHT_MODULES = [
   TodayDailyLogSection,
   MetricsView,
   SpaceOverviewView,
-  SpaceProjectsPanel,
 ] as const;
 
 const SPACE_VIEW_PRELOADERS: Record<string, { preload: () => Promise<void> }> = {
   overview: SpaceOverviewView,
-  projects: SpaceProjectsPanel,
   list: BoardListView,
   kanban: BoardKanbanView,
   table: BoardTableView,
@@ -188,15 +185,11 @@ export function spaceViews({ modules }: Pick<SpaceWithMeta, "modules">): SpaceVi
     .flatMap(({ manifest }) => getWebModule(manifest.id).spaceViews ?? []);
 }
 
-/** The tabs on the page of a Space. It always has the overview and projects. */
+/** The tabs on the page of a Space. Lists and Projects live in the sidebar and Overview. */
 export function spaceTabs(
   entry: Pick<SpaceWithMeta, "modules">,
 ): Pick<SpaceViewSlot, "id" | "label" | "icon">[] {
-  return [
-    { id: "overview", label: "Overview", icon: LayoutDashboard },
-    { id: "projects", label: "Projects", icon: FolderKanban },
-    ...spaceViews(entry),
-  ];
+  return [{ id: "overview", label: "Overview", icon: LayoutDashboard }, ...spaceViews(entry)];
 }
 
 /** Preloads all lightweight module views (leaving the rich-text editor separate). */

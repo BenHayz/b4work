@@ -12,7 +12,6 @@ import {
   type ItemPriority,
   ItemPrioritySchema,
   inferItemLinkKind,
-  isProjectSpace,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINKS,
   normalizeDueAtToDayIso,
@@ -20,7 +19,6 @@ import {
   type Page,
   readItemLinks,
   readItemStartTime,
-  readSpaceTargetDate,
   type UpdateItemInput,
   type VaultMirrorConflict,
   type VaultMirrorExportResult,
@@ -2041,14 +2039,22 @@ export function exportVaultMirror(
   // Write B4Work-owned index file (NEVER overwrites a project's README.md!)
   if (!dryRun && !onlySet) {
     const projectTargets = spaces
-      .filter((entry) => entry.space.archivedAt === null && isProjectSpace(entry.space))
+      .filter((entry) => entry.space.archivedAt === null)
       .flatMap((entry) => {
-        const targetDate = readSpaceTargetDate(entry.space.settings);
-        return targetDate
-          ? [
-              `- **${entry.space.name}** (\`Spaces/${slugifyFileSegment(entry.space.slug, "space")}/\`) — Target date: ${targetDate}`,
-            ]
-          : [];
+        const spaceDir = `Spaces/${slugifyFileSegment(entry.space.slug, "space")}/`;
+        return (entry.projects ?? [])
+          .filter(
+            (proj) =>
+              proj.archivedAt === null &&
+              proj.kind === "project" &&
+              proj.targetDate !== null &&
+              proj.status !== "done" &&
+              proj.status !== "canceled",
+          )
+          .map(
+            (proj) =>
+              `- **${proj.name}** (${entry.space.name}, \`${spaceDir}\`) — Target date: ${proj.targetDate}`,
+          );
       });
     const indexLines = [
       "# B4Work",
@@ -2786,13 +2792,14 @@ export function importVaultMirror(
       if (!metaError && "b4work_project" in parsed.meta && existing.spaceId) {
         const rawProj = parsed.meta.b4work_project;
         const projVal = typeof rawProj === "string" ? rawProj.trim() : "";
+        const spaceProjects = core.listProjects(existing.spaceId, { includeArchived: true });
         if (!projVal) {
-          if ((existing.projectId ?? null) !== null) {
-            itemPatch.projectId = null;
+          const defaultList = spaceProjects.find((p) => p.archivedAt === null) ?? spaceProjects[0];
+          if (defaultList && defaultList.id !== (existing.projectId ?? null)) {
+            itemPatch.projectId = defaultList.id;
             metaChanged = true;
           }
         } else {
-          const spaceProjects = core.listProjects(existing.spaceId, { includeArchived: true });
           const lowerProj = projVal.toLowerCase();
           const matchedProject = spaceProjects.find(
             (p) =>
@@ -2801,7 +2808,7 @@ export function importVaultMirror(
               p.id === projVal,
           );
           if (!matchedProject) {
-            metaError = `Unknown project "${projVal}" for this Space`;
+            metaError = `Unknown list or project "${projVal}" for this Space`;
           } else if (matchedProject.id !== (existing.projectId ?? null)) {
             itemPatch.projectId = matchedProject.id;
             metaChanged = true;
@@ -2811,11 +2818,14 @@ export function importVaultMirror(
         !metaError &&
         !("b4work_project" in parsed.meta) &&
         existing.spaceId &&
-        (existing.projectId ?? null) !== null &&
         (prevManifestEntry?.fmVersion ?? 0) >= 5
       ) {
-        itemPatch.projectId = null;
-        metaChanged = true;
+        const spaceProjects = core.listProjects(existing.spaceId, { includeArchived: true });
+        const defaultList = spaceProjects.find((p) => p.archivedAt === null) ?? spaceProjects[0];
+        if (defaultList && defaultList.id !== (existing.projectId ?? null)) {
+          itemPatch.projectId = defaultList.id;
+          metaChanged = true;
+        }
       }
 
       if (!metaError && "b4work_labels" in parsed.meta) {

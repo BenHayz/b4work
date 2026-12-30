@@ -712,16 +712,16 @@ function SpaceProjectRoutePage() {
   if (!project) {
     return (
       <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
-        <h1 className="text-lg font-semibold text-ink-primary">This project isn't here</h1>
+        <h1 className="text-lg font-semibold text-ink-primary">This list isn't here</h1>
         <p className="text-sm text-ink-secondary">
-          It may have been renamed or deleted. You can check the Projects tab in {entry.space.name}{" "}
-          or restore it from the trash.
+          It may have been renamed or deleted. You can check the lists in {entry.space.name} or
+          restore it from the trash.
         </p>
         <div className="flex flex-wrap gap-2">
           <Link
             to="/s/$slug"
             params={{ slug: entry.space.slug }}
-            search={{ view: "projects" }}
+            search={{ view: "overview" }}
             className={SECONDARY_BUTTON}
           >
             Back to {entry.space.name}
@@ -736,7 +736,7 @@ function SpaceProjectRoutePage() {
 
   return (
     <ErrorBoundary key={`${entry.space.id}:${project.id}`} label={project.name}>
-      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading project...</p>}>
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading...</p>}>
         <LazySpaceProjectView
           key={project.id}
           entry={entry}
@@ -750,7 +750,7 @@ function SpaceProjectRoutePage() {
             void navigate({
               to: "/s/$slug",
               params: { slug: entry.space.slug },
-              search: { view: "projects" },
+              search: { view: "overview" },
             });
           }}
           onProjectRenamed={(nextSlug) => {

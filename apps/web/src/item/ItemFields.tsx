@@ -74,26 +74,25 @@ export function ItemFields(
         </Field>
       )}
       {entry && projects.length > 0 && (
-        <Field label="Project">
+        <Field label="List">
           {(id) => (
             <ActionPicker
               id={id}
-              label="Project"
-              placeholder="No project"
-              searchPlaceholder="Filter projects…"
+              label="List"
+              placeholder="Choose list"
+              searchPlaceholder="Filter lists…"
               variant="quiet"
               isEmpty={!item.projectId}
               value={item.projectId ?? ""}
-              options={[
-                { value: "", label: "No project" },
-                ...projects.map((project) => ({
-                  value: project.id,
-                  label: project.archivedAt ? `${project.name} (archived)` : project.name,
-                  color: project.color,
-                })),
-              ]}
+              options={projects.map((project) => ({
+                value: project.id,
+                label: project.archivedAt ? `${project.name} (archived)` : project.name,
+                color: project.color,
+              }))}
               onSelect={(projectId) => {
-                void save({ projectId: projectId || null });
+                if (projectId && projectId !== item.projectId) {
+                  void save({ projectId });
+                }
               }}
             />
           )}

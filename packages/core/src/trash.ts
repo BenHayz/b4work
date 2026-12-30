@@ -440,11 +440,11 @@ export function listTrash(
     }
     if (likeParam) {
       where.push(
-        `(fold_search(p.id) LIKE ? ESCAPE '\\' OR fold_search(p.name) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(p.status) LIKE ? ESCAPE '\\' OR 'project' LIKE ? ESCAPE '\\')`,
+        `(fold_search(p.id) LIKE ? ESCAPE '\\' OR fold_search(p.name) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(p.status) LIKE ? ESCAPE '\\' OR fold_search(p.kind) LIKE ? ESCAPE '\\' OR 'project' LIKE ? ESCAPE '\\' OR 'list' LIKE ? ESCAPE '\\')`,
       );
-      params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
+      params.push(likeParam, likeParam, likeParam, likeParam, likeParam, likeParam, likeParam);
     }
-    const sql = `SELECT p.id, p.name, p.space_id, p.status, p.target_date, p.deleted_at
+    const sql = `SELECT p.id, p.name, p.space_id, p.kind, p.status, p.target_date, p.deleted_at
        FROM projects p
        LEFT JOIN spaces s ON s.id = p.space_id
        WHERE ${where.join(" AND ")}
@@ -455,6 +455,7 @@ export function listTrash(
       id: string;
       name: string;
       space_id: string;
+      kind: string;
       status: string;
       target_date: string | null;
       deleted_at: string;
@@ -462,6 +463,8 @@ export function listTrash(
 
     for (const r of rows) {
       const sp = spaceMap.get(r.space_id);
+      const meta =
+        r.kind === "list" ? "List" : r.target_date ? `${r.status} · ${r.target_date}` : r.status;
       entries.push({
         entityType: "project",
         id: r.id,
@@ -471,7 +474,7 @@ export function listTrash(
         spaceColor: sp?.color ?? null,
         parentSpaceDeleted: Boolean(!sp || sp.deleted_at !== null),
         deletedAt: r.deleted_at,
-        meta: r.target_date ? `${r.status} · ${r.target_date}` : r.status,
+        meta,
       });
     }
   }
@@ -780,13 +783,18 @@ export function restoreFromTrash(
             );
           }
 
+          const itemsDeletedWithProject = findItemsDeletedWithProjectDelete(
+            ctx,
+            project.id,
+            project.spaceId,
+          );
           const itemsToRelink = findItemsDetachedWithProjectDelete(
             ctx,
             project.id,
             project.spaceId,
           );
-          const willRelink = itemsToRelink.length > 0;
-          const effectiveBatchId = willRelink
+          const willTouchItems = itemsDeletedWithProject.length > 0 || itemsToRelink.length > 0;
+          const effectiveBatchId = willTouchItems
             ? (options.batchId ?? randomUUID())
             : (options.batchId ?? null);
           const effectiveOpts: MutationOptions = effectiveBatchId
@@ -796,24 +804,45 @@ export function restoreFromTrash(
           const patchBefore = { deletedAt: project.deletedAt };
           const patchAfter = { deletedAt: null };
           applyProjectFieldMap(ctx, project, patchAfter);
+          const noun = project.kind === "list" ? "list" : "project";
           ctx.recordEvent({
             options: effectiveOpts,
             action: "project.restored",
             entityType: "project",
             entityId: project.id,
-            summary: `Restored project "${project.name}"`,
+            summary: `Restored ${noun} "${project.name}"`,
             patchBefore,
             patchAfter,
           });
 
-          let relinkedItemCount = 0;
+          const warnings: string[] = [];
+          let restoredItemCount = 0;
+          for (const trashedItem of itemsDeletedWithProject) {
+            const fresh = getItemRaw(ctx, trashedItem.id);
+            if (!fresh || fresh.deletedAt === null) continue;
+            try {
+              const itemWarnings: string[] = [];
+              restoreSingleItemRecord(ctx, fresh, effectiveOpts, itemWarnings);
+              restoredItemCount += 1;
+              for (const w of itemWarnings) {
+                warnings.push(`For "${fresh.title}": ${w}`);
+              }
+            } catch (err) {
+              if (err instanceof B4WorkError) {
+                warnings.push(`Item "${fresh.title}" couldn't be restored: ${err.message}`);
+              } else {
+                throw err;
+              }
+            }
+          }
+
+          let relinkedItemCount = restoredItemCount;
           for (const itemId of itemsToRelink) {
             const current = ctx.getItem(itemId);
-            if (
-              !current ||
-              current.spaceId !== project.spaceId ||
-              (current.projectId ?? null) !== null
-            ) {
+            if (!current || current.spaceId !== project.spaceId) {
+              continue;
+            }
+            if ((current.projectId ?? null) !== null && current.projectId !== project.id) {
               continue;
             }
             ctx.updateItem(itemId, { projectId: project.id }, effectiveOpts);
@@ -824,7 +853,7 @@ export function restoreFromTrash(
             entityType: "project",
             id: project.id,
             title: project.name,
-            warnings: [],
+            warnings,
             ...(relinkedItemCount > 0 ? { relinkedItemCount } : {}),
             ...(relinkedItemCount > 0 && effectiveBatchId ? { batchId: effectiveBatchId } : {}),
           };
@@ -963,6 +992,57 @@ function findCoDeletedSubtasks(ctx: CoreContext, parentId: string): Item[] {
     }
   }
   return descendants;
+}
+
+function findItemsDeletedWithProjectDelete(
+  ctx: CoreContext,
+  projectId: string,
+  spaceId: string,
+): Item[] {
+  const deleteBatchId = findLatestDeleteBatchId(ctx, "project", projectId);
+  if (!deleteBatchId) return [];
+
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT seq, entity_id
+       FROM event_log
+       WHERE batch_id = ?
+         AND entity_type = 'item'
+         AND (action = 'item.deleted'
+              OR (action = 'event.undone'
+                  AND json_extract(patch_after_json, '$.deletedAt') IS NOT NULL))
+       ORDER BY seq ASC`,
+    )
+    .all(deleteBatchId) as Array<{ seq: number; entity_id: string }>;
+
+  const candidates = new Map<string, Item>();
+  for (const row of rows) {
+    if (candidates.has(row.entity_id) || isUndone(ctx, row.seq)) continue;
+    if (findLatestDeleteBatchId(ctx, "item", row.entity_id) !== deleteBatchId) continue;
+    const raw = getItemRaw(ctx, row.entity_id);
+    if (!raw || raw.deletedAt === null || raw.spaceId !== spaceId) continue;
+    if (raw.projectId !== projectId) continue;
+    candidates.set(raw.id, raw);
+  }
+  if (candidates.size === 0) return [];
+
+  // Order parents before subtasks so parent links stay intact on restore.
+  const depthOf = (item: Item): number => {
+    let depth = 0;
+    let cur = item.parentId;
+    const seen = new Set<string>([item.id]);
+    while (cur && candidates.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      depth += 1;
+      cur = candidates.get(cur)?.parentId ?? null;
+    }
+    return depth;
+  };
+  return Array.from(candidates.values()).sort((a, b) => {
+    const d = depthOf(a) - depthOf(b);
+    if (d !== 0) return d;
+    return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+  });
 }
 
 function findItemsDetachedWithProjectDelete(
@@ -1178,21 +1258,29 @@ function restoreSingleItemRecord(
     }
   }
 
-  // 2b) Heal projectId if project is deleted or belongs to a different Space
-  if (item.projectId !== null && item.projectId !== undefined) {
-    const project = getProjectRaw(ctx, item.projectId);
-    const projectValid =
-      Boolean(project) &&
-      project?.deletedAt === null &&
-      item.spaceId !== null &&
-      project?.spaceId === item.spaceId;
-    if (!projectValid) {
+  // 2b) Strict Space -> List invariant: Space items must reference a live list in the same Space
+  if (item.spaceId === null) {
+    if (item.projectId !== null && item.projectId !== undefined) {
       patchBefore.projectId = item.projectId;
       patchAfter.projectId = null;
-      if (project) {
-        warnings.push(`Its project "${project.name}" is gone, so it's in no project.`);
-      } else {
-        warnings.push("Its project is gone, so it's in no project.");
+    }
+  } else {
+    const project = item.projectId ? getProjectRaw(ctx, item.projectId) : null;
+    const projectValid =
+      Boolean(project) && project?.deletedAt === null && project?.spaceId === item.spaceId;
+    if (!projectValid) {
+      const fallback = ctx.getDefaultListForSpace(item.spaceId);
+      patchBefore.projectId = item.projectId ?? null;
+      patchAfter.projectId = fallback?.id ?? null;
+      if (fallback) {
+        if (project) {
+          const noun = project.kind === "list" ? "list" : "project";
+          warnings.push(
+            `Its ${noun} "${project.name}" is gone, so it's in "${fallback.name}" now.`,
+          );
+        } else if (item.projectId) {
+          warnings.push(`Its list is gone, so it's in "${fallback.name}" now.`);
+        }
       }
     }
   }

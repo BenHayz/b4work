@@ -39,7 +39,7 @@ export const FIELD_LABELS: Record<string, string> = {
   waitingOn: "Waiting on",
   waitingNote: "What for",
   agentRef: "Agent",
-  projectId: "Project",
+  projectId: "List",
   cycleId: "Cycle",
   parentId: "Part of",
   labelIds: "Labels",
@@ -235,6 +235,10 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
     }
     if (key === "projectId") return nameOf("project", trimmed);
     if (key === "cycleId") return nameOf("cycle", trimmed);
+    if (key === "kind") {
+      if (trimmed === "list") return "List";
+      if (trimmed === "project") return "Project";
+    }
     if (key === "status") {
       if (trimmed === "planned") return "Planned";
       if (trimmed === "active") return "Active";
