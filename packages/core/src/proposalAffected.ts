@@ -647,6 +647,7 @@ export function findSpaceMoveDrops(
       const project = ctx.getProject(item.projectId);
       if (
         project &&
+        project.kind === "project" &&
         project.spaceId !== nextSpaceId &&
         isSpaceInAgentScope(project.spaceId, agentSpaceScope)
       ) {
@@ -1367,17 +1368,18 @@ export function describeAffectedItems(
       );
     }
     case "projects.delete": {
+      const proj = id ? ctx.getProject(id) : null;
       if (agentSpaceScope) {
-        const proj = id ? ctx.getProject(id) : null;
         if (!proj || !isSpaceInAgentScope(proj.spaceId, agentSpaceScope)) return undefined;
       }
+      const noun = proj?.kind === "list" ? "list" : "project";
       return describeReach(
         ctx,
         liveItems("i.project_id = ?", [id], agentSpaceScope),
         (total) =>
           total > 0
-            ? `Takes ${countOf(total, "item")} out of this project`
-            : "No items are in this project",
+            ? `Moves ${countOf(total, "item")} to the trash with this ${noun}`
+            : `No items are in this ${noun}`,
         agentSpaceScope,
       );
     }

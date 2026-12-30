@@ -12,6 +12,12 @@ const AGENT_TOKEN = "projects-agent-token-0987654321";
 
 const at = (dateKey: string, time = "12:00") => new Date(`${dateKey}T${time}:00`);
 
+function firstProjectId(projects?: ReadonlyArray<{ id: string }>): string {
+  const first = projects?.[0];
+  if (!first) throw new Error("Expected default list on Space");
+  return first.id;
+}
+
 describe("project target dates & all-projects overview across HTTP, MCP, and CLI (#120)", () => {
   let core: B4WorkCore;
   let app: ReturnType<typeof createApp>;
@@ -36,39 +42,50 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
     });
   }
 
-  it("serves GET /api/projects to humans, rejects agents with 403, and enforces project-only target dates", async () => {
-    const { space: project } = core.createSpace({
+  it("serves GET /api/projects to humans, rejects agents with 403, and filters promoted projects vs all Spaces", async () => {
+    const { space: project, projects: movingLists } = core.createSpace({
       name: "Moving house",
       template: "project",
       targetDate: "2027-03-01",
     });
+    core.updateProject(firstProjectId(movingLists), { name: "Moving house" });
     const { space: area } = core.createSpace({ name: "Health", template: "life_area" });
     core.createItem({ spaceId: project.id, title: "Book movers" });
     core.createItem({ spaceId: area.id, title: "Annual checkup" });
 
-    // Human GET /api/projects returns project Spaces by default, or all with includeAll=true
+    // Human GET /api/projects returns promoted Projects by default, or all Spaces + Projects with includeAll=true
     const res = await req(HUMAN_TOKEN, "GET", "/api/projects?date=2026-12-26");
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       dateKey: string;
-      projects: Array<{ space: { name: string }; targetDate: string | null }>;
+      projects: Array<{
+        space: { name: string };
+        project?: { name: string } | null;
+        targetDate: string | null;
+      }>;
     };
     expect(body.dateKey).toBe("2026-12-26");
-    expect(body.projects.map((p) => p.space.name)).toEqual(["Moving house"]);
+    expect(body.projects.map((p) => p.project?.name)).toEqual(["Moving house"]);
     expect(body.projects[0]?.targetDate).toBe("2027-03-01");
 
     const allRes = await req(HUMAN_TOKEN, "GET", "/api/projects?date=2026-12-26&includeAll=true");
     expect(allRes.status).toBe(200);
     const allBody = (await allRes.json()) as {
-      projects: Array<{ space: { name: string } }>;
+      projects: Array<{ space: { name: string }; project?: { name: string } | null }>;
     };
-    expect(allBody.projects.map((p) => p.space.name).sort()).toEqual(["Health", "Moving house"]);
+    expect(
+      allBody.projects
+        .filter((p) => !p.project)
+        .map((p) => p.space.name)
+        .sort(),
+    ).toEqual(["Health", "Moving house"]);
+    expect(allBody.projects.some((p) => p.project?.name === "Moving house")).toBe(true);
 
     // Scoped agent token is refused on GET /api/projects
     const agentRes = await req(AGENT_TOKEN, "GET", "/api/projects");
     expect(agentRes.status).toBe(403);
 
-    // Setting a targetDate on a life_area via HTTP returns 422 VALIDATION
+    // Setting a targetDate on a life_area Space via HTTP returns 422 VALIDATION
     const badPatch = await req(HUMAN_TOKEN, "PATCH", `/api/spaces/${area.id}`, {
       targetDate: "2027-03-01",
     });
@@ -76,11 +93,12 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
   });
 
   it("exposes targetDate, progress, upcoming projects, and quiet projects in MCP strictly within agent-enabled Spaces", async () => {
-    const { space: openProject } = core.createSpace({
+    const { space: openProject, projects: openLists } = core.createSpace({
       name: "Moving house",
       template: "project",
       targetDate: "2027-01-20",
     });
+    const movingProj = core.updateProject(firstProjectId(openLists), { name: "Moving house" });
     const { space: closedProject } = core.createSpace({
       name: "Secret project",
       template: "project",
@@ -109,30 +127,38 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
       const spaceCtx = await agent.use("get_space_context", { space: "Moving house" });
       expect(spaceCtx).toMatchObject({
         name: "Moving house",
-        targetDate: "2027-01-20",
         progress: "1 of 2 done",
-        dueAfterTarget: 1,
+        projects: [
+          expect.objectContaining({
+            name: "Moving house",
+            kind: "project",
+            targetDate: "2027-01-20",
+            progress: "1 of 2 done",
+            dueAfterTarget: 1,
+          }),
+        ],
       });
 
       const briefing = await agent.use("get_briefing", { week: "this" });
       expect(briefing.spaces).toEqual([
         expect.objectContaining({
           name: "Moving house",
-          targetDate: "2027-01-20",
           progress: "1 of 2 done",
         }),
       ]);
       expect(briefing.upcomingProjects).toEqual([
-        {
+        expect.objectContaining({
+          project: "Moving house",
           space: "Moving house",
           targetDate: "2027-01-20",
           progress: "1 of 2 done",
           openItems: 1,
           dueAfterTarget: 1,
-        },
+        }),
       ]);
       expect(briefing.weeklyReview.quietProjects).toEqual([
         expect.objectContaining({
+          project: "Moving house",
           space: "Moving house",
           openItems: 1,
           progress: "1 of 2 done",
@@ -152,8 +178,8 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
 
       // Agents can propose updating a project's targetDate, applied only after human approval
       const proposed = await agent.use("propose_action", {
-        action: "update_space",
-        input: { space: "Moving house", targetDate: "2027-02-01" },
+        action: "update_project",
+        input: { space: "Moving house", project: "Moving house", targetDate: "2027-02-01" },
         title: "Move target date to Feb 1",
       });
       expect(proposed.id).toBeTruthy();
@@ -181,7 +207,7 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
         `/api/proposals/${pendingProposal.id}/approve`,
       );
       expect(approveRes.status).toBe(200);
-      expect(core.getSpace(openProject.id)?.settings.targetDate).toBe("2027-02-01");
+      expect(core.getProject(movingProj.id)?.targetDate).toBe("2027-02-01");
     } finally {
       await agent.close();
     }
@@ -190,9 +216,14 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
   it("supports target dates and all-projects listing in CLI commands", async () => {
     const workspace = await openCliWorkspace({ isRunning: true });
     try {
-      const { space: project } = workspace.core.createSpace({
+      const { space: project, projects: movingLists } = workspace.core.createSpace({
         name: "Moving house",
         template: "project",
+      });
+      workspace.core.updateProject(firstProjectId(movingLists), {
+        name: "Moving house",
+        kind: "project",
+        targetDate: "2026-12-25",
       });
       workspace.core.createSpace({ name: "Health", template: "life_area" });
       workspace.core.createItem({
@@ -203,15 +234,6 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
       const done = workspace.core.createItem({ spaceId: project.id, title: "Sign lease" });
       workspace.core.updateItem(done.id, { completedAt: workspace.core.nowIso() });
 
-      // Set target date via b4work space --target-date
-      const setRes = await workspace.run(runSpaceCommand, {
-        space: "Moving house",
-        targetDate: "2026-12-25",
-      });
-      expect(setRes.code).toBe(0);
-      expect(setRes.out).toContain("1 of 2 done");
-      expect(setRes.out).toContain("1 item is due later");
-
       // b4work today includes upcoming project target date (within 7 days of 2026-12-22)
       const todayRes = await workspace.run(runTodayCommand, {
         dateKey: "2026-12-22",
@@ -220,7 +242,7 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
       expect(todayRes.out).toContain("Projects (1)");
       expect(todayRes.out).toContain("Moving house");
 
-      // b4work projects lists projects only by default, and all Spaces with --all
+      // b4work projects lists promoted projects only by default, and all Spaces with --all
       const projRes = await workspace.run(runProjectsCommand, {});
       expect(projRes.code).toBe(0);
       expect(projRes.out).toContain("Projects (1)");
@@ -229,16 +251,13 @@ describe("project target dates & all-projects overview across HTTP, MCP, and CLI
 
       const allRes = await workspace.run(runProjectsCommand, { includeAll: true });
       expect(allRes.code).toBe(0);
-      expect(allRes.out).toContain("Spaces (2)");
+      expect(allRes.out).toContain("Spaces (3)");
       expect(allRes.out).toContain("Health");
 
-      // Clear target date via --clear-target-date
-      const clearRes = await workspace.run(runSpaceCommand, {
-        space: "Moving house",
-        clearTargetDate: true,
-      });
-      expect(clearRes.code).toBe(0);
-      expect(clearRes.out).not.toContain("Done by");
+      // b4work space still renders Space overview cleanly
+      const spaceRes = await workspace.run(runSpaceCommand, { space: "Moving house" });
+      expect(spaceRes.code).toBe(0);
+      expect(spaceRes.out).toContain("Moving house");
     } finally {
       await workspace.close();
     }

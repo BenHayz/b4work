@@ -1446,10 +1446,19 @@ function createItemInternal(
     if (spaceId !== null && !ctx.getSpace(spaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
-    if (resolvedProject && (spaceId === null || resolvedProject.spaceId !== spaceId)) {
-      throw new B4WorkError("VALIDATION", "Choose a project from the same Space as this item.");
+    if (spaceId !== null && input.projectId === null) {
+      throw new B4WorkError("VALIDATION", "Every item in a Space belongs to a list.");
     }
-    const projectId = resolvedProject?.id ?? null;
+    if (resolvedProject && (spaceId === null || resolvedProject.spaceId !== spaceId)) {
+      throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
+    }
+    if (spaceId !== null && !resolvedProject) {
+      resolvedProject = ctx.getDefaultListForSpace(spaceId);
+      if (!resolvedProject) {
+        throw new B4WorkError("VALIDATION", "This Space has no list yet.");
+      }
+    }
+    const projectId = spaceId !== null ? (resolvedProject?.id ?? null) : null;
 
     let parsedScheduledFor: string | null = null;
     let parsedInlineStartTime: string | null = null;
@@ -2353,11 +2362,28 @@ function updateItemInternal(
     const endedThisItemRepeat =
       hadLiveRepeat && !willSpawnNext && (transitionedToCanceled || transitionedToArchived);
 
-    // Clear projectId automatically if item moves to another Space unless explicitly reassigned,
-    // and inherit the new parent's projectId when re-parenting without an explicit projectId.
+    // Strict Space -> List hierarchy: every item in a Space always belongs to a list.
+    // Moving to another Space defaults to the destination Space's default list unless explicitly set;
+    // moving out of a Space clears projectId; re-parenting inherits the new parent's list.
     const existingProjectId = existing.projectId ?? null;
-    let nextProjectId =
-      patch.projectId !== undefined ? patch.projectId : spaceChanged ? null : existingProjectId;
+    let nextProjectId: string | null;
+    if (nextSpaceId === null) {
+      if (patch.projectId !== undefined && patch.projectId !== null) {
+        throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
+      }
+      nextProjectId = null;
+    } else if (patch.projectId === null) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Every item in a Space belongs to a list. Move it to another list or remove it from the Space instead.",
+      );
+    } else if (patch.projectId !== undefined) {
+      nextProjectId = patch.projectId;
+    } else if (spaceChanged) {
+      nextProjectId = ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
+    } else {
+      nextProjectId = existingProjectId ?? ctx.getDefaultListForSpace(nextSpaceId)?.id ?? null;
+    }
     if (
       !cascade.fromParent &&
       patch.projectId === undefined &&
@@ -2366,8 +2392,8 @@ function updateItemInternal(
       patch.parentId !== existing.parentId
     ) {
       const nextParent = getItem(ctx, patch.parentId);
-      if (nextParent && nextParent.spaceId === nextSpaceId) {
-        nextProjectId = nextParent.projectId ?? null;
+      if (nextParent && nextParent.spaceId === nextSpaceId && nextParent.projectId) {
+        nextProjectId = nextParent.projectId;
       }
     }
     if (
@@ -2376,12 +2402,12 @@ function updateItemInternal(
       (nextProjectId !== existingProjectId || spaceChanged)
     ) {
       const proj = ctx.getProject(nextProjectId);
-      if (!proj) throw new B4WorkError("NOT_FOUND", `Project not found: ${nextProjectId}`);
+      if (!proj) throw new B4WorkError("NOT_FOUND", `List not found: ${nextProjectId}`);
       if (options.actor?.type === "agent" && !options.humanApproved) {
         ctx.assertAgentsAllowedForAgent(proj.spaceId);
       }
-      if (nextSpaceId === null || proj.spaceId !== nextSpaceId) {
-        throw new B4WorkError("VALIDATION", "Choose a project from the same Space as this item.");
+      if (proj.spaceId !== nextSpaceId) {
+        throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this item.");
       }
     }
 
@@ -2445,13 +2471,15 @@ function updateItemInternal(
         ? (ctx.getCycle(existing.cycleId)?.name ?? null)
         : null;
 
-    const droppedProjectName =
-      spaceChanged &&
-      patch.projectId === undefined &&
-      existingProjectId !== null &&
-      nextProjectId === null
-        ? (ctx.getProject(existingProjectId)?.name ?? null)
-        : null;
+    const droppedProjectName = (() => {
+      if (!spaceChanged || patch.projectId !== undefined || existingProjectId === null) {
+        return null;
+      }
+      const existingProj = ctx.getProject(existingProjectId);
+      if (!existingProj) return null;
+      // Only mention a promoted Project staying behind (plain lists automatically map to the destination's default list).
+      return existingProj.kind === "project" ? existingProj.name : null;
+    })();
 
     const droppedLabelNames = spaceMoveRemap ? spaceMoveRemap.droppedLabelNames : [];
 
@@ -3273,25 +3301,28 @@ function resolveCarriedCycleId(
 }
 
 /**
- * Carries a project forward to a spawned occurrence only while the project still exists in the
- * same Space, is not archived, and has an open status (`planned`, `active`, or `paused`).
+ * Carries a list/project forward to a spawned occurrence while it still exists in the same Space,
+ * is not archived, and (for tracked projects) has an open status (`planned`, `active`, or `paused`).
+ * Otherwise falls back to the Space's active default list so Space items never lose their list.
  */
 function resolveCarriedProjectId(
   ctx: CoreContext,
   spaceId: string | null,
   projectId: string | null | undefined,
 ): string | null {
-  if (!projectId || !spaceId) return null;
-  const project = ctx.getProject(projectId);
-  if (
-    !project ||
-    project.spaceId !== spaceId ||
-    project.archivedAt !== null ||
-    !isOpenProjectStatus(project.status)
-  ) {
-    return null;
+  if (!spaceId) return null;
+  if (projectId) {
+    const project = ctx.getProject(projectId);
+    if (
+      project &&
+      project.spaceId === spaceId &&
+      project.archivedAt === null &&
+      (project.kind === "list" || isOpenProjectStatus(project.status))
+    ) {
+      return project.id;
+    }
   }
-  return project.id;
+  return ctx.getDefaultListForSpace(spaceId)?.id ?? null;
 }
 
 /**

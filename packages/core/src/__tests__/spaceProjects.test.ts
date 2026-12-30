@@ -18,7 +18,7 @@ function must<T>(value: T | null | undefined, label: string): T {
   return value;
 }
 
-describe("First-class Projects inside Spaces (core:28)", () => {
+describe("Space Lists & Promotable Projects (core:28 + core:31)", () => {
   let core: B4WorkCore;
   let now: Date;
   const tempDirs: string[] = [];
@@ -36,12 +36,53 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     }
   });
 
-  it("creates projects schema & indexes, enforces unique slugs per Space, and supports CRUD + reorder + progress", () => {
-    const { space: workshop, statuses } = core.createSpace({
+  it("auto-creates a renameable General list on every Space, supports promoting/demoting to Project, and supports CRUD + reorder + progress", () => {
+    const {
+      space: workshop,
+      statuses,
+      projects: initialWorkshopLists,
+    } = core.createSpace({
       name: "Workshop",
       template: "life_area",
     });
     const { space: studio } = core.createSpace({ name: "Studio", template: "life_area" });
+
+    // Every new Space auto-creates a plain "General" list that can be renamed or promoted to a Project
+    const general = must(initialWorkshopLists?.[0], "auto-created General list");
+    expect(general.name).toBe("General");
+    expect(general.slug).toBe("general");
+    expect(general.kind).toBe("list");
+    expect(core.listProjects(workshop.id).map((p) => p.id)).toEqual([general.id]);
+    // Plain lists do not show up in global Projects overview
+    expect(core.listProjectsOverview({ dateKey: "2026-12-26" })).toEqual([]);
+
+    // Renaming and promoting/demoting the auto-created list works with Undo/Redo & History diffs
+    const renamedGeneral = core.updateProject(general.id, { name: "Inbox & General" });
+    expect(renamedGeneral.name).toBe("Inbox & General");
+    const promoteBatch = "batch-promote-general";
+    const promoted = core.updateProject(
+      general.id,
+      { kind: "project", targetDate: "2027-02-01" },
+      { batchId: promoteBatch },
+    );
+    expect(promoted.kind).toBe("project");
+    expect(core.listProjectsOverview({ dateKey: "2026-12-26" }).map((p) => p.project?.id)).toEqual([
+      general.id,
+    ]);
+    core.undoBatch(promoteBatch);
+    expect(core.getProject(general.id)?.kind).toBe("list");
+    expect(core.listProjectsOverview({ dateKey: "2026-12-26" })).toEqual([]);
+    // Rename back to General for clarity
+    core.updateProject(general.id, { name: "General" });
+
+    // Creating a Space and undoing the batch removes both Space and its auto-created list
+    const { space: tempSpace } = core.createSpace(
+      { name: "Temp Space", template: "blank" },
+      { batchId: "batch-temp-space" },
+    );
+    expect(core.listProjects(tempSpace.id)).toHaveLength(1);
+    core.undoBatch("batch-temp-space");
+    expect(core.getSpace(tempSpace.id)).toBeNull();
 
     // Schema & FK check
     expect(core.conn.db.prepare("PRAGMA foreign_key_check;").all()).toEqual([]);
@@ -93,16 +134,17 @@ describe("First-class Projects inside Spaces (core:28)", () => {
       }),
     ).toThrow(/changed|version/i);
 
-    // Reorder + undo
+    // Reorder + undo (includes auto-created General list at the front)
     const reordered = core.reorderProjects({
       spaceId: workshop.id,
-      ids: [cleanup.id, launch.id, launch2.id],
+      ids: [cleanup.id, launch.id, launch2.id, general.id],
     });
-    expect(reordered.map((p) => p.id)).toEqual([cleanup.id, launch.id, launch2.id]);
+    expect(reordered.map((p) => p.id)).toEqual([cleanup.id, launch.id, launch2.id, general.id]);
     const reorderEvents = core.listEvents({ entityType: "projects", limit: 1 });
     expect(reorderEvents[0]?.action).toBe("projects.reordered");
     core.undoChange(must(reorderEvents[0], "reorder event").id);
     expect(core.listProjects(workshop.id).map((p) => p.id)).toEqual([
+      general.id,
       launch.id,
       cleanup.id,
       launch2.id,
@@ -176,8 +218,19 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     expect(overview.projects?.map((p) => p.project.id)).toContain(launch.id);
   });
 
-  it("soft-deletes a project, detaches items, and re-attaches them on single undo, batch undo/redo, and Trash restore", () => {
-    const { space: workshop } = core.createSpace({ name: "Workshop", template: "life_area" });
+  it("soft-deletes a list/project together with its items, guards the last active list, and restores both on undo, batch undo/redo, and Trash restore", () => {
+    const { space: workshop, projects: initialLists } = core.createSpace({
+      name: "Workshop",
+      template: "life_area",
+    });
+    const general = must(initialLists?.[0], "auto-created General list");
+
+    // Last active list in a Space cannot be deleted or archived
+    expect(() => core.deleteProject(general.id)).toThrow(/at least one list/i);
+    expect(() => core.updateProject(general.id, { archivedAt: now.toISOString() })).toThrow(
+      /at least one active list/i,
+    );
+
     const proj = core.createProject({ spaceId: workshop.id, name: "Q2 cleanup" });
     const itemA = core.createItem({
       spaceId: workshop.id,
@@ -186,13 +239,13 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     });
     const itemB = core.createItem({ spaceId: workshop.id, projectId: proj.id, title: "Trim deps" });
 
-    // 1. Delete + single-event undoChange re-attaches items
+    // 1. Delete soft-deletes both project and its items; single-event undoChange restores both
     const delRes = core.deleteProject(proj.id, { batchId: "batch-del-1" });
     expect(delRes.deleted).toBe(true);
     expect(delRes.affectedItems).toBe(2);
     expect(core.getProject(proj.id)).toBeNull();
-    expect(core.getItem(itemA.id)?.projectId).toBeNull();
-    expect(core.getItem(itemB.id)?.projectId).toBeNull();
+    expect(core.getItem(itemA.id)).toBeNull();
+    expect(core.getItem(itemB.id)).toBeNull();
 
     const deleteEvent = must(
       core
@@ -207,7 +260,7 @@ describe("First-class Projects inside Spaces (core:28)", () => {
 
     // 2. Delete + batch undo + batch redo
     core.deleteProject(proj.id, { batchId: "batch-del-2" });
-    expect(core.getItem(itemA.id)?.projectId).toBeNull();
+    expect(core.getItem(itemA.id)).toBeNull();
     const undoBatchRes = core.undoBatch("batch-del-2");
     expect(undoBatchRes.undoneCount).toBeGreaterThanOrEqual(1);
     expect(core.getProject(proj.id)).not.toBeNull();
@@ -216,36 +269,61 @@ describe("First-class Projects inside Spaces (core:28)", () => {
 
     core.redoUndoBatch(must(undoBatchRes.undoBatchId, "undoBatchId"));
     expect(core.getProject(proj.id)).toBeNull();
-    expect(core.getItem(itemA.id)?.projectId).toBeNull();
+    expect(core.getItem(itemA.id)).toBeNull();
 
-    // 3. Trash listing + Trash restore re-attaches items
+    // 3. Trash listing + Trash restore restores both project and its co-deleted items
     const trash = core.listTrash({ entityType: "project" });
     expect(trash.map((t) => t.id)).toContain(proj.id);
     const restored = core.restoreFromTrash({ entityType: "project", id: proj.id });
     expect(restored.id).toBe(proj.id);
+    expect(restored.relinkedItemCount).toBe(2);
     expect(core.getProject(proj.id)).not.toBeNull();
     expect(core.getItem(itemA.id)?.projectId).toBe(proj.id);
     expect(core.getItem(itemB.id)?.projectId).toBe(proj.id);
 
-    // 4. Permanent purge from Trash removes row and event log
+    // 4. Restoring an individual trashed item whose list is still trashed heals it to General
     core.deleteProject(proj.id);
+    const healed = core.restoreFromTrash({ entityType: "item", id: itemA.id });
+    expect(healed.warnings.some((w) => w.includes("General"))).toBe(true);
+    expect(core.getItem(itemA.id)?.projectId).toBe(general.id);
+
+    // 5. Permanent purge from Trash removes row and event log
     const purged = core.purgeFromTrash({ entityType: "project", id: proj.id });
     expect(purged.entityType).toBe("project");
     expect(
       core.conn.db.prepare("SELECT * FROM projects WHERE id = ?").get(proj.id),
     ).toBeUndefined();
-    expect(core.getItem(itemA.id)?.projectId).toBeNull();
+    expect(core.getItem(itemA.id)?.projectId).toBe(general.id);
   });
 
-  it("enforces item projectId invariants: space inference, same-Space validation, cross-Space clear + non-harmless proposal, recurrence carry-forward, and bulk subtask promotion", () => {
+  it("enforces strict Space -> List invariants: auto-default list, no null projectId in Space, space inference, cross-Space default list, recurrence fallback, and bulk subtask promotion", () => {
     const registry = new CommandRegistry(core);
-    const { space: workshop, statuses: wStatuses } = core.createSpace({
+    const {
+      space: workshop,
+      statuses: wStatuses,
+      projects: workshopLists,
+    } = core.createSpace({
       name: "Workshop",
       template: "life_area",
     });
-    const { space: home } = core.createSpace({ name: "Home", template: "life_area" });
+    const workshopGeneral = must(workshopLists?.[0], "workshop General list");
+    const { space: home, projects: homeLists } = core.createSpace({
+      name: "Home",
+      template: "life_area",
+    });
+    const homeGeneral = must(homeLists?.[0], "home General list");
     const launch = core.createProject({ spaceId: workshop.id, name: "Website launch" });
     const cleanup = core.createProject({ spaceId: workshop.id, name: "Backend cleanup" });
+
+    // Creating a Space item without projectId auto-assigns the Space's default list
+    const homeTask = core.createItem({ spaceId: home.id, title: "Buy paint" });
+    expect(homeTask.projectId).toBe(homeGeneral.id);
+
+    // Explicit projectId: null inside a Space is rejected in strict mode
+    expect(() =>
+      core.createItem({ spaceId: home.id, projectId: null, title: "Orphan item" }),
+    ).toThrow(/belongs to a list/i);
+    expect(() => core.updateItem(homeTask.id, { projectId: null })).toThrow(/belongs to a list/i);
 
     // Infer spaceId when only projectId is provided
     const inferred = core.createItem({ projectId: launch.id, title: "Write changelog" });
@@ -259,17 +337,16 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     expect(() =>
       core.createItem({ spaceId: null, projectId: launch.id, title: "No space" }),
     ).toThrow(/Space/i);
-    const homeTask = core.createItem({ spaceId: home.id, title: "Buy paint" });
     expect(() => core.updateItem(homeTask.id, { projectId: launch.id })).toThrow(/same Space/i);
 
-    // Cross-Space move clears projectId and surfaces droppedProjectName
+    // Cross-Space move auto-assigns destination Space's default list and notes promoted Project stayed behind
     const moveEffects = createItemUpdateEffects();
     const moved = core.updateItem(inferred.id, { spaceId: home.id }, { itemEffects: moveEffects });
     expect(moved.spaceId).toBe(home.id);
-    expect(moved.projectId).toBeNull();
+    expect(moved.projectId).toBe(homeGeneral.id);
     expect(moveEffects.droppedProjectName).toBe("Website launch");
 
-    // Cross-Space move proposal that drops projectId is NOT harmless
+    // Cross-Space move proposal that leaves a project is NOT harmless
     const keepInProj = core.createItem({
       spaceId: workshop.id,
       projectId: launch.id,
@@ -288,7 +365,7 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     );
     expect(core.findHarmlessProposals([proposal])).toEqual([]);
 
-    // Recurrence: carries projectId while project is open, stops once project is done/canceled/archived
+    // Recurrence: carries projectId while project is open, falls back to Space's default list once project is done
     const doneStatus = must(
       wStatuses.find((s) => s.group === "done"),
       "done status",
@@ -305,15 +382,16 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     const next1 = must(recEffects1.nextOccurrence, "next occurrence 1");
     expect(core.getItem(next1.id)?.projectId).toBe(launch.id);
 
-    // Mark project done -> next occurrence should NOT carry projectId
+    // Mark project done -> next occurrence falls back to Workshop's default list (never null in a Space)
     core.updateProject(launch.id, { status: "done" });
     const recEffects2 = createItemUpdateEffects();
     core.updateItem(next1.id, { statusId: doneStatus.id }, { itemEffects: recEffects2 });
     const next2 = must(recEffects2.nextOccurrence, "next occurrence 2");
-    expect(core.getItem(next2.id)?.projectId).toBeNull();
+    expect(core.getItem(next2.id)?.projectId).toBe(workshopGeneral.id);
 
     // Bulk promote subtasks of a parent item to top-level items in a Project
     const parent = core.createItem({ spaceId: workshop.id, title: "Big refactor" });
+    expect(parent.projectId).toBe(workshopGeneral.id);
     const sub1 = core.createItem({
       spaceId: workshop.id,
       parentId: parent.id,
@@ -334,22 +412,31 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     expect(core.getItem(sub2.id)?.parentId).toBeNull();
     expect(core.getItem(sub2.id)?.projectId).toBe(cleanup.id);
 
-    // Filter items by projectId and "none"
+    // Filter items by list/project ID
     const inCleanup = core.listItems({ spaceId: workshop.id, projectId: cleanup.id });
     expect(inCleanup.map((i) => i.title).sort()).toEqual(["Refactor auth", "Refactor billing"]);
-    const unassigned = core.listItems({ spaceId: workshop.id, projectId: "none" });
-    expect(unassigned.map((i) => i.id)).toContain(parent.id);
-    expect(unassigned.map((i) => i.id)).not.toContain(sub1.id);
+    const inGeneral = core.listItems({ spaceId: workshop.id, projectId: workshopGeneral.id });
+    expect(inGeneral.map((i) => i.id)).toContain(parent.id);
+    expect(inGeneral.map((i) => i.id)).not.toContain(sub1.id);
   });
 
-  it("integrates Space Projects alongside project Spaces in All-Projects overview, Today, Weekly review, .ics, JSON export/import, and Vault Mirror", () => {
+  it("integrates promoted Projects (and excludes plain Lists) in All-Projects overview, Today, Weekly review, .ics, JSON export/import, and Vault Mirror", () => {
     now = at("2026-12-10");
-    const { space: workshop } = core.createSpace({ name: "Workshop", template: "life_area" });
-    const { space: legacyProject } = core.createSpace({
+    const { space: workshop, projects: workshopLists } = core.createSpace({
+      name: "Workshop",
+      template: "life_area",
+    });
+    const workshopGeneral = must(workshopLists?.[0], "workshop General list");
+    const { space: movingSpace, projects: movingLists } = core.createSpace({
       name: "Moving house",
       template: "project",
       targetDate: "2026-12-30",
     });
+    const movingProj = must(movingLists?.[0], "moving General promoted project");
+    expect(movingProj.kind).toBe("project");
+    expect(movingProj.targetDate).toBe("2026-12-30");
+    core.updateProject(movingProj.id, { name: "Moving house" });
+
     const activeProj = core.createProject({
       spaceId: workshop.id,
       name: "Website launch",
@@ -368,29 +455,36 @@ describe("First-class Projects inside Spaces (core:28)", () => {
       title: "Finalize DNS",
     });
     core.createItem({ spaceId: workshop.id, projectId: pausedProj.id, title: "Archive mocks" });
-    core.createItem({ spaceId: legacyProject.id, title: "Pack boxes" });
+    core.createItem({
+      spaceId: workshop.id,
+      projectId: workshopGeneral.id,
+      title: "General chore",
+    });
+    core.createItem({ spaceId: movingSpace.id, title: "Pack boxes" });
 
     // Advance clock > 7 days so active projects with untouched open items become quiet
     now = at("2026-12-26");
 
-    // 1. All-Projects overview includes both active Space Projects and project Spaces
+    // 1. All-Projects overview includes promoted Projects only (plain General list excluded)
     const overview = core.listProjectsOverview({ dateKey: "2026-12-26" });
     expect(overview.some((p) => p.project?.id === activeProj.id)).toBe(true);
-    expect(overview.some((p) => !p.project && p.space.id === legacyProject.id)).toBe(true);
+    expect(overview.some((p) => p.project?.id === movingProj.id)).toBe(true);
     expect(overview.some((p) => p.project?.id === pausedProj.id)).toBe(true);
+    expect(overview.some((p) => p.project?.id === workshopGeneral.id)).toBe(false);
 
-    // 2. Today upcoming project targets include both
+    // 2. Today upcoming project targets include both promoted projects
     const today = core.getTodaySummary("2026-12-26");
     expect(today.upcomingProjects?.map((p) => p.projectName ?? p.spaceName)).toEqual([
       "Website launch",
       "Moving house",
     ]);
 
-    // 3. Weekly review quiet projects include active Space Project & project Space, but NOT paused
+    // 3. Weekly review quiet projects include active promoted Projects, but NOT paused or plain lists
     const quiet = core.getWeeklyReview({ date: "2026-12-26", week: "this" }).quietProjects;
     expect(quiet.map((p) => p.projectName ?? p.spaceName)).toContain("Website launch");
     expect(quiet.map((p) => p.projectName ?? p.spaceName)).toContain("Moving house");
     expect(quiet.map((p) => p.projectName ?? p.spaceName)).not.toContain("Old redesign");
+    expect(quiet.map((p) => p.projectName ?? p.spaceName)).not.toContain("General");
 
     // Leave Space Project as is -> disappears from quiet list
     core.updateProject(activeProj.id, { settings: { leftAsItIsOn: "2026-12-26" } });
@@ -400,14 +494,14 @@ describe("First-class Projects inside Spaces (core:28)", () => {
         .quietProjects.map((p) => p.projectName),
     ).not.toContain("Website launch");
 
-    // 4. Calendar .ics export includes Space Project target milestone
+    // 4. Calendar .ics export includes promoted Project target milestone
     const ics = core.exportCalendarIcs({ includeCycles: false });
     expect(ics).toContain(`UID:b4work-project-target-${activeProj.id}@local`);
     expect(ics).toContain("SUMMARY:Website launch (target day)");
     expect(ics).toContain("/s/workshop/p/website-launch");
     expect(ics).toContain("CATEGORIES:Workshop");
 
-    // 5. JSON export + import round-trip preserves projects and item.projectId
+    // 5. JSON export + import round-trip preserves lists, projects, kind, and item.projectId without duplicating General
     const exportedJson = JSON.stringify(buildWorkspaceJsonExport(core));
     const dst = new B4WorkCore(":memory:", { clock: () => now });
     try {
@@ -415,20 +509,28 @@ describe("First-class Projects inside Spaces (core:28)", () => {
         format: "b4work_json",
         content: exportedJson,
       });
-      expect(preview.counts.projects).toBe(2);
+      expect(preview.counts.projects).toBe(4);
       const committed = commitWorkspaceImport(dst, {
         format: "b4work_json",
         content: exportedJson,
       });
-      expect(committed.created.projects).toBe(2);
+      expect(committed.created.projects).toBe(4);
       const dstWorkshop = must(
         dst.listSpaces().find((s) => s.name === "Workshop"),
         "dst workshop",
       );
+      const dstWorkshopLists = dst.listProjects(dstWorkshop.id);
+      expect(dstWorkshopLists.map((p) => p.name)).toEqual([
+        "General",
+        "Website launch",
+        "Old redesign",
+      ]);
+      expect(dstWorkshopLists.find((p) => p.name === "General")?.kind).toBe("list");
       const dstLaunch = must(
-        dst.listProjects(dstWorkshop.id).find((p) => p.name === "Website launch"),
+        dstWorkshopLists.find((p) => p.name === "Website launch"),
         "dst launch",
       );
+      expect(dstLaunch.kind).toBe("project");
       expect(dstLaunch.targetDate).toBe("2026-12-29");
       const dstItem = must(
         dst.listItems({ spaceId: dstWorkshop.id }).find((i) => i.title === "Finalize DNS"),
@@ -479,15 +581,24 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     }
     const verified = verifySqliteBackup(dbPath);
     expect(verified.ok).toBe(true);
-    expect(verified.counts.projects).toBe(1);
+    expect(verified.counts.projects).toBe(2); // General + Website launch
   });
 
   it("covers PR #235 audit fixes: redaction, settings/create undo+redo, subtask inheritance, archive-done scope, mirror clear, view import remap, batch undo, and standing orders", () => {
-    const { space: workshop, statuses } = core.createSpace({
+    const {
+      space: workshop,
+      statuses,
+      projects: workshopLists,
+    } = core.createSpace({
       name: "Workshop",
       template: "life_area",
     });
-    const { space: studio } = core.createSpace({ name: "Studio", template: "life_area" });
+    const workshopGeneral = must(workshopLists?.[0], "workshop General list");
+    const { space: studio, projects: studioLists } = core.createSpace({
+      name: "Studio",
+      template: "life_area",
+    });
+    const studioGeneral = must(studioLists?.[0], "studio General list");
     const todo = must(
       statuses.find((s) => s.group === "todo"),
       "todo",
@@ -541,7 +652,7 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     core.redoBatch(leaveBatch);
     expect(core.getProject(secretProj.id)?.settings.leftAsItIsOn).toBe("2026-12-26");
 
-    // #5: Undoing project.created does not wipe items.project_id via raw SQL, so Redo restores membership
+    // #5: Undoing project.created is skipped while items still live in it, and succeeds once empty (with Redo restoring it)
     const tempProj = core.createProject(
       { spaceId: workshop.id, name: "Undoable Launch" },
       { batchId: "batch-proj-create" },
@@ -553,17 +664,13 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     expect(
       core.listItems({ spaceId: workshop.id, projectId: tempProj.id }).map((i) => i.id),
     ).toEqual([member.id]);
+    const blockedPreview = core.previewUndoBatch("batch-proj-create");
+    expect(blockedPreview.keptCreated.some((s) => s.id === tempProj.id)).toBe(true);
+    core.updateItem(member.id, { projectId: workshopGeneral.id });
     core.undoBatch("batch-proj-create");
     expect(core.getProject(tempProj.id)).toBeNull();
-    // Soft-deleted project's item reads as unassigned while project is in Trash
-    expect(
-      core.listItems({ spaceId: workshop.id, projectId: "none" }).some((i) => i.id === member.id),
-    ).toBe(true);
     core.redoBatch("batch-proj-create");
     expect(core.getProject(tempProj.id)).not.toBeNull();
-    expect(
-      core.listItems({ spaceId: workshop.id, projectId: tempProj.id }).map((i) => i.id),
-    ).toEqual([member.id]);
 
     // #6: Subtasks inherit parent projectId, follow parent project changes, and count in overview/due/search
     const alpha = core.createProject({
@@ -655,7 +762,7 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     expect(core.getItem(doneBeta.id)?.archivedAt).toBeNull();
     expect(core.getItem(doneNone.id)?.archivedAt).toBeNull();
 
-    // #11: Vault Mirror v5 clears item.projectId when b4work_project is removed from frontmatter
+    // #11: Vault Mirror v5 moves item back to Space's default list when b4work_project is removed from frontmatter
     const mirrorDir = mkdtempSync(join(tmpdir(), "b4work-mirror-clear-proj-"));
     tempDirs.push(mirrorDir);
     exportVaultMirror(core, mirrorDir);
@@ -672,7 +779,7 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     writeFileSync(taskFile, strippedMd, "utf8");
     const impClear = importVaultMirror(core, mirrorDir, { force: true });
     expect(impClear.conflicts).toEqual([]);
-    expect(core.getItem(parentTask.id)?.projectId).toBeNull();
+    expect(core.getItem(parentTask.id)?.projectId).toBe(workshopGeneral.id);
 
     // #12: JSON import remaps Saved View & Smart View projectIds when project dedupes by name
     const savedView = {
@@ -749,7 +856,7 @@ describe("First-class Projects inside Spaces (core:28)", () => {
       title: "Cross-space move item",
     });
     core.updateItem(moveItem.id, { spaceId: studio.id }, { batchId: "batch-space-move" });
-    expect(core.getItem(moveItem.id)?.projectId).toBeNull();
+    expect(core.getItem(moveItem.id)?.projectId).toBe(studioGeneral.id);
     const { space: attic } = core.createSpace({ name: "Attic", template: "life_area" });
     core.updateItem(moveItem.id, { spaceId: attic.id });
     const moveVersionBeforeUndo = must(core.getItem(moveItem.id), "moveItem").version;

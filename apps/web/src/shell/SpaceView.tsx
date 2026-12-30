@@ -22,12 +22,7 @@ import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
 import { NO_FILTERS } from "../modules/board/spaceFilters.ts";
 import { useSpaceFilters } from "../modules/board/useSpaceFilters.ts";
 import { useSpaceItems } from "../modules/board/useSpaceItems.ts";
-import {
-  SpaceOverviewView,
-  SpaceProjectsPanel,
-  spaceTabs,
-  spaceViews,
-} from "../modules/registry.ts";
+import { SpaceOverviewView, spaceTabs, spaceViews } from "../modules/registry.ts";
 import { spaceSettingsPath } from "../space-settings/sections.ts";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
@@ -83,8 +78,9 @@ export function SpaceView(props: {
   const cyclesEnabled = isEnabled("cycles");
 
   const tabs = spaceTabs(props.entry);
+  const normalizedSelectedView = selectedViewId === "projects" ? "overview" : selectedViewId;
   const activeViewId =
-    [selectedViewId, "list"].find((id) => tabs.some((tab) => tab.id === id)) ?? "overview";
+    [normalizedSelectedView, "list"].find((id) => tabs.some((tab) => tab.id === id)) ?? "overview";
   const activeView = spaceViews(props.entry).find((view) => view.id === activeViewId);
 
   // The address always says which tab is open, so that the way back leads to it
@@ -356,12 +352,6 @@ export function SpaceView(props: {
                 selectView("list");
               }}
             />
-          </Suspense>
-        </ErrorBoundary>
-      ) : activeViewId === "projects" ? (
-        <ErrorBoundary label="Projects">
-          <Suspense fallback={<p className="text-sm text-ink-secondary">Loading projects...</p>}>
-            <SpaceProjectsPanel entry={props.entry} />
           </Suspense>
         </ErrorBoundary>
       ) : !activeView ? (

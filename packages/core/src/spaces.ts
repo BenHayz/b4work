@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
+  type BootstrapSpaceProject,
   type CreateFieldDefinitionInput,
   type CreateSpaceInput,
   type CreateSpaceItemTemplateInput,
   DateKeySchema,
+  DEFAULT_LIST_NAME,
   type DeletedFieldDefinitionSummary,
   type FieldDefinition,
   type FieldType,
@@ -56,7 +58,7 @@ import {
   safeJsonParse,
 } from "./mappers.ts";
 import { listEffectiveModules, setModuleConfig } from "./modules.ts";
-import { listBootstrapProjectsBySpace } from "./projects.ts";
+import { createProject, listBootstrapProjectsBySpace } from "./projects.ts";
 
 // ---------------------------------------------------------------------------
 // Spaces
@@ -216,7 +218,11 @@ export interface InitialSpaceStatusSpec {
 export function createSpace(
   ctx: CoreContext,
   input: CreateSpaceInput,
-  options: MutationOptions & { initialStatuses?: readonly InitialSpaceStatusSpec[] } = {},
+  options: MutationOptions & {
+    initialStatuses?: readonly InitialSpaceStatusSpec[];
+    /** Internal: skip auto-creating the default "General" list when an importer brings its own lists. */
+    skipDefaultList?: boolean;
+  } = {},
 ): SpaceWithMeta {
   if (options.actor?.type === "agent" && input.repoPath !== undefined) {
     throw new B4WorkError("FORBIDDEN", "Agents can't choose the project folder of a Space");
@@ -438,7 +444,11 @@ export function createSpace(
     }
 
     // Validate optional agent instructions & project target date
-    const settings: Record<string, unknown> = targetDate !== null ? { targetDate } : {};
+    // When targetDate is supplied on Space creation, it promotes the auto-created default list
+    // into a tracked Project instead of storing a duplicate Space-level targetDate.
+    const shouldCreateDefaultList = options.skipDefaultList !== true;
+    const settings: Record<string, unknown> =
+      targetDate !== null && !shouldCreateDefaultList ? { targetDate } : {};
     if (input.instructions !== undefined) {
       const checked = SpaceAgentInstructionsSchema.parse(input.instructions);
       const cleaned = checked.replace(/\r\n?/g, "\n").trim();
@@ -448,7 +458,8 @@ export function createSpace(
       settings.itemTemplates = builtTemplates;
     }
 
-    const hasExtras = preparedLabels.length > 0 || preparedFields.length > 0;
+    const hasExtras =
+      shouldCreateDefaultList || preparedLabels.length > 0 || preparedFields.length > 0;
     const batchOpts: MutationOptions = hasExtras
       ? { ...options, batchId: options.batchId ?? randomUUID() }
       : options;
@@ -523,6 +534,39 @@ export function createSpace(
       patchAfter: space as unknown as Record<string, unknown>,
     });
 
+    const createdProjects: BootstrapSpaceProject[] = [];
+    if (shouldCreateDefaultList) {
+      const defaultList = createProject(
+        ctx,
+        {
+          spaceId: id,
+          name: DEFAULT_LIST_NAME,
+          color: space.color,
+          kind: targetDate !== null ? "project" : "list",
+          ...(targetDate !== null ? { targetDate } : {}),
+        },
+        { ...batchOpts, humanApproved: true },
+      );
+      createdProjects.push({
+        id: defaultList.id,
+        spaceId: defaultList.spaceId,
+        slug: defaultList.slug,
+        name: defaultList.name,
+        description: defaultList.description,
+        color: defaultList.color,
+        kind: defaultList.kind,
+        status: defaultList.status,
+        targetDate: defaultList.targetDate,
+        position: defaultList.position,
+        version: defaultList.version,
+        archivedAt: defaultList.archivedAt,
+        openItems: 0,
+        doneItems: 0,
+        totalItems: 0,
+        inProgressItems: 0,
+      });
+    }
+
     for (const lbl of preparedLabels) {
       createLabel(
         ctx,
@@ -552,6 +596,7 @@ export function createSpace(
       statuses,
       modules: ctx.listEffectiveModules(id),
       fieldDefinitions,
+      projects: createdProjects,
       itemCount: 0,
       doneItemCount: 0,
     };

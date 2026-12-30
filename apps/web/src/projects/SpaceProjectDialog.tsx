@@ -1,4 +1,4 @@
-import type { Project, ProjectStatus } from "@b4work/contracts";
+import type { Project, ProjectKind, ProjectStatus } from "@b4work/contracts";
 import { PROJECT_STATUS_LABELS, PROJECT_STATUSES } from "@b4work/contracts/projects";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
@@ -16,16 +16,18 @@ export interface SpaceProjectDialogProps {
   spaceId: string;
   spaceName: string;
   defaultColor?: string;
-  /** Pass an existing project to edit it; omit to create a new project. */
+  /** Default kind when creating a new entry (`"list"` by default). */
+  defaultKind?: ProjectKind;
+  /** Pass an existing list or project to edit it; omit to create a new one. */
   project?: Pick<
     Project,
-    "id" | "name" | "description" | "color" | "status" | "targetDate" | "version"
+    "id" | "name" | "description" | "color" | "kind" | "status" | "targetDate" | "version"
   >;
   onSaved?: (project: Project) => void;
   onClose: () => void;
 }
 
-/** Creates or edits a Project inside a Space. */
+/** Creates or edits a List (optionally tracked as a Project) inside a Space. */
 export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
   const { spaceId, spaceName, project } = props;
   const isEditing = Boolean(project);
@@ -39,9 +41,11 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
 
   const [name, setName] = useState(project?.name ?? "");
   const [description, setDescription] = useState(project?.description ?? "");
+  const [kind, setKind] = useState<ProjectKind>(project?.kind ?? props.defaultKind ?? "list");
   const [status, setStatus] = useState<ProjectStatus>(project?.status ?? "active");
   const [color, setColor] = useState(project?.color ?? props.defaultColor ?? "#6366f1");
   const [targetDate, setTargetDate] = useState<string | null>(project?.targetDate ?? null);
+  const isProject = kind === "project";
 
   const save = useMutation({
     mutationFn: async () => {
@@ -54,9 +58,9 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
           {
             name: trimmedName,
             description: trimmedDesc,
-            status,
+            kind,
+            ...(isProject ? { status, targetDate } : {}),
             color,
-            targetDate,
             expectedVersion: project.version,
           },
           { batchId },
@@ -68,9 +72,9 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
         {
           name: trimmedName,
           description: trimmedDesc,
-          status,
+          kind,
+          ...(isProject ? { status, ...(targetDate ? { targetDate } : {}) } : {}),
           color,
-          ...(targetDate ? { targetDate } : {}),
         },
         { batchId },
       );
@@ -85,8 +89,9 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
         queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix }),
         queryClient.invalidateQueries({ queryKey: queryKeys.todayPrefix }),
       ]);
+      const noun = saved.kind === "list" ? "list" : "project";
       offerUndo(
-        isEditing ? `Updated project “${saved.name}”` : `Created project “${saved.name}”`,
+        isEditing ? `Updated ${noun} “${saved.name}”` : `Created ${noun} “${saved.name}”`,
         batchId,
       );
       props.onSaved?.(saved);
@@ -94,9 +99,11 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
     },
   });
 
+  const noun = isProject ? "project" : "list";
+
   return (
     <Dialog
-      title={isEditing ? "Edit project" : `New project in ${spaceName}`}
+      title={isEditing ? `Edit ${noun}` : `New ${noun} in ${spaceName}`}
       busy={save.isPending}
       onClose={props.onClose}
       actions={
@@ -106,7 +113,7 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
           disabled={save.isPending || !name.trim()}
           className={PRIMARY_BUTTON}
         >
-          {isEditing ? "Save" : "Create project"}
+          {isEditing ? "Save" : isProject ? "Create project" : "Create list"}
         </button>
       }
     >
@@ -121,9 +128,9 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
             project &&
             trimmedName === project.name &&
             trimmedDesc === project.description &&
-            status === project.status &&
+            kind === project.kind &&
             color === project.color &&
-            targetDate === project.targetDate
+            (!isProject || (status === project.status && targetDate === project.targetDate))
           ) {
             props.onClose();
             return;
@@ -143,7 +150,7 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
             maxLength={100}
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="e.g. Website launch"
+            placeholder={isProject ? "e.g. Website launch" : "e.g. Maintenance"}
             className={FIELD}
           />
         </div>
@@ -159,51 +166,72 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
             maxLength={2000}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
-            placeholder="What is the goal or scope?"
+            placeholder={isProject ? "What is the goal or scope?" : "What belongs in this list?"}
             className={FIELD}
           />
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label htmlFor={statusId} className="block">
-              Status
-            </label>
-            <select
-              id={statusId}
-              value={status}
-              onChange={(event) => setStatus(event.target.value as ProjectStatus)}
-              className={FIELD}
-            >
-              {PROJECT_STATUSES.map((value) => (
-                <option key={value} value={value}>
-                  {PROJECT_STATUS_LABELS[value]}
-                </option>
-              ))}
-            </select>
-          </div>
+        <label className="flex items-start gap-2.5 rounded-lg border border-border-subtle bg-surface-card/60 px-3 py-2.5 text-xs">
+          <input
+            type="checkbox"
+            checked={isProject}
+            onChange={(event) => setKind(event.target.checked ? "project" : "list")}
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
+          />
+          <span className="space-y-0.5">
+            <span className="block font-medium text-ink-primary">Track as a project</span>
+            <span className="block text-ink-secondary">
+              Adds status, a progress bar, a target date, and shows it in Views → Projects.
+            </span>
+          </span>
+        </label>
 
-          <div className="space-y-1">
-            <label htmlFor={targetDateId} className="block">
-              Target date (optional)
-            </label>
-            <div className="flex items-center gap-1.5">
-              <div className="min-w-0 flex-1">
-                <DateField
-                  id={targetDateId}
-                  value={targetDate ?? ""}
-                  onCommit={(dateKey) => setTargetDate(dateKey)}
-                  className={FIELD}
-                />
+        {isProject && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor={statusId} className="block">
+                Status
+              </label>
+              <select
+                id={statusId}
+                value={status}
+                onChange={(event) => setStatus(event.target.value as ProjectStatus)}
+                className={FIELD}
+              >
+                {PROJECT_STATUSES.map((value) => (
+                  <option key={value} value={value}>
+                    {PROJECT_STATUS_LABELS[value]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor={targetDateId} className="block">
+                Target date (optional)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <DateField
+                    id={targetDateId}
+                    value={targetDate ?? ""}
+                    onCommit={(dateKey) => setTargetDate(dateKey)}
+                    className={FIELD}
+                  />
+                </div>
+                {targetDate && (
+                  <button
+                    type="button"
+                    onClick={() => setTargetDate(null)}
+                    className={QUIET_BUTTON}
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
-              {targetDate && (
-                <button type="button" onClick={() => setTargetDate(null)} className={QUIET_BUTTON}>
-                  Clear
-                </button>
-              )}
             </div>
           </div>
-        </div>
+        )}
 
         <ColorChoice value={color} onChange={setColor} />
       </form>

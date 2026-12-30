@@ -1,12 +1,10 @@
 import type { SpaceTemplate, SpaceTemplateInfo } from "@b4work/contracts";
-import { isProjectSpace } from "@b4work/contracts/projects";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
-import { PRIMARY_BUTTON, QUIET_BUTTON } from "../ui/buttonStyles.ts";
+import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ChoiceCard } from "../ui/ChoiceCard.tsx";
-import { DateField } from "../ui/DateField.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
 
@@ -18,17 +16,13 @@ export function NewSpaceDialog(props: {
 }) {
   const queryClient = useQueryClient();
   const formId = useId();
-  const targetDateId = useId();
   const [name, setName] = useState("");
   const [template, setTemplate] = useState<SpaceTemplate>("project");
-  const [targetDate, setTargetDate] = useState<string | null>(null);
-  const showTargetDate = isProjectSpace({ template });
   const create = useMutation({
     mutationFn: () =>
       api.createSpace({
         name: name.trim(),
         template,
-        ...(showTargetDate && targetDate ? { targetDate } : {}),
       }),
     meta: { showsOwnError: true },
     onSuccess: async ({ space }) => {
@@ -54,7 +48,10 @@ export function NewSpaceDialog(props: {
         </button>
       }
     >
-      <p>A Space keeps what belongs together in one place, such as a project or your home.</p>
+      <p>
+        A Space keeps what belongs together in one place, such as work or your home. It starts with
+        a General list that you can rename or turn into a project anytime.
+      </p>
       <form
         id={formId}
         onSubmit={(event) => {
@@ -84,36 +81,11 @@ export function NewSpaceDialog(props: {
                 title={name}
                 description={description}
                 checked={template === id}
-                onSelect={() => {
-                  setTemplate(id);
-                  if (!isProjectSpace({ template: id })) setTargetDate(null);
-                }}
+                onSelect={() => setTemplate(id)}
               />
             ))}
           </div>
         </fieldset>
-        {showTargetDate && (
-          <div className="space-y-1 text-xs">
-            <label htmlFor={targetDateId} className="block">
-              Done by (optional)
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="w-48 max-w-full">
-                <DateField
-                  id={targetDateId}
-                  value={targetDate ?? ""}
-                  onCommit={(dateKey) => setTargetDate(dateKey)}
-                  className={FIELD}
-                />
-              </div>
-              {targetDate && (
-                <button type="button" onClick={() => setTargetDate(null)} className={QUIET_BUTTON}>
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </form>
       {create.error && (
         <p role="alert" className="text-danger">

@@ -907,12 +907,13 @@ async function main(): Promise<void> {
         "--host",
         "--space",
         "--name",
+        "--kind",
         "--status",
         "--target-date",
         "--description",
         "--color",
       ]),
-      new Set(["--clear-target-date", "--unarchive", "--json"]),
+      new Set(["--list", "--promote", "--demote", "--clear-target-date", "--unarchive", "--json"]),
     );
     const [subcommand, ...rest] = parsed.positionals;
     if (
@@ -925,7 +926,7 @@ async function main(): Promise<void> {
     ) {
       throw new CliExitError(
         1,
-        'Usage: b4work project add "<name>" --space <space> [--status <status>] [--target-date YYYY-MM-DD] [--description "<text>"] [--color <#hex>]\n       b4work project edit <project> [--space <space>] [--name "<name>"] [--status <status>] [--target-date YYYY-MM-DD | --clear-target-date] [--description "<text>"] [--color <#hex>]\n       b4work project archive <project> [--space <space>] [--unarchive]\n       b4work project delete <project> [--space <space>]',
+        'Usage: b4work project add "<name>" --space <space> [--list | --kind list|project] [--status <status>] [--target-date YYYY-MM-DD] [--description "<text>"] [--color <#hex>]\n       b4work project edit <list-or-project> [--space <space>] [--name "<name>"] [--promote | --demote | --kind list|project] [--status <status>] [--target-date YYYY-MM-DD | --clear-target-date] [--description "<text>"] [--color <#hex>]\n       b4work project archive <list-or-project> [--space <space>] [--unarchive]\n       b4work project delete <list-or-project> [--space <space>]',
       );
     }
     const code = await runProjectCommand({
@@ -933,6 +934,10 @@ async function main(): Promise<void> {
       target: rest.join(" "),
       space: parsed.flags.get("--space"),
       name: parsed.flags.get("--name"),
+      kind: parsed.flags.get("--kind"),
+      asList: parsed.bools.has("--list"),
+      promote: parsed.bools.has("--promote"),
+      demote: parsed.bools.has("--demote"),
       description: parsed.flags.get("--description"),
       status: parsed.flags.get("--status"),
       targetDate: parsed.flags.get("--target-date"),

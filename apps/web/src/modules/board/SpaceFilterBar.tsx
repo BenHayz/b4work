@@ -226,14 +226,16 @@ function FilterMenu(props: {
     (project) => project.archivedAt === null || filters.projectIds.includes(project.id),
   );
   const projectOptions =
-    visibleProjects.length > 0 || filters.projectIds.length > 0
+    visibleProjects.length > 1 || filters.projectIds.length > 0
       ? [
           ...visibleProjects.map((project) => ({
             value: project.id,
             label: project.archivedAt ? `${project.name} (archived)` : project.name,
             color: project.color,
           })),
-          { value: NO_PROJECT_FILTER, label: "No project" },
+          ...(filters.projectIds.includes(NO_PROJECT_FILTER)
+            ? [{ value: NO_PROJECT_FILTER, label: "No list" }]
+            : []),
         ]
       : [];
   const cycleOptions =
@@ -323,7 +325,7 @@ function FilterMenu(props: {
               }
             />
             <Choices
-              name="Project"
+              name="List"
               options={projectOptions}
               chosen={filters.projectIds}
               onChange={(projectIds) => setFilters({ projectIds })}

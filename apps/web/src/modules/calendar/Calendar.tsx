@@ -1,10 +1,6 @@
 import type { BootstrapPayload, Item, SpaceWithMeta } from "@b4work/contracts";
 import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
-import {
-  isOpenProjectStatus,
-  isProjectSpace,
-  readSpaceTargetDate,
-} from "@b4work/contracts/projects";
+import { isOpenProjectStatus } from "@b4work/contracts/projects";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -199,21 +195,10 @@ export function Calendar(props: {
       if ((shownSpaceId === null && entry.space.archivedAt !== null) || !shows(entry.space.id)) {
         continue;
       }
-      if (isProjectSpace(entry.space)) {
-        const targetDate = readSpaceTargetDate(entry.space.settings);
-        if (targetDate && targetDate >= period.from && targetDate <= period.to) {
-          addMilestone({
-            spaceId: entry.space.id,
-            spaceName: entry.space.name,
-            spaceSlug: entry.space.slug,
-            spaceColor: entry.space.color,
-            targetDate,
-          });
-        }
-      }
       for (const project of entry.projects ?? []) {
         if (
           project.archivedAt !== null ||
+          project.kind !== "project" ||
           !isOpenProjectStatus(project.status) ||
           !project.targetDate ||
           project.targetDate < period.from ||

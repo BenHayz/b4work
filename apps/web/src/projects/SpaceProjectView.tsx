@@ -23,6 +23,7 @@ import {
   Calendar,
   ChevronRight,
   Flag,
+  FolderKanban,
   Kanban,
   List,
   Pencil,
@@ -48,6 +49,7 @@ import { DateField } from "../ui/DateField.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { Menu } from "../ui/Menu.tsx";
 import { SpaceProjectDialog } from "./SpaceProjectDialog.tsx";
 
 const BoardListView = lazyRetry(() => import("../modules/board/BoardListView.tsx"));
@@ -227,37 +229,58 @@ export function SpaceProjectView(props: {
     });
   }
 
+  function toggleKind(): void {
+    const nextKind = project.kind === "list" ? "project" : "list";
+    change.mutate({
+      topic: `project:${project.id}:kind`,
+      run: async (options) => {
+        await api.updateProject(project.id, { kind: nextKind }, options);
+        invalidateProjectCaches();
+        return nextKind === "project"
+          ? `Turned “${project.name}” into a project`
+          : `Converted “${project.name}” back to a list`;
+      },
+    });
+  }
+
   function toggleArchive(): void {
     const nextArchivedAt = project.archivedAt ? null : new Date().toISOString();
+    const noun = project.kind === "list" ? "list" : "project";
     change.mutate({
       topic: `project:${project.id}:archivedAt`,
       run: async (options) => {
         await api.updateProject(project.id, { archivedAt: nextArchivedAt }, options);
         invalidateProjectCaches();
         return nextArchivedAt
-          ? `Archived project “${project.name}”`
-          : `Unarchived project “${project.name}”`;
+          ? `Archived ${noun} “${project.name}”`
+          : `Unarchived ${noun} “${project.name}”`;
       },
     });
   }
 
   function deleteProject(): void {
     setConfirmingDelete(false);
+    const noun = project.kind === "list" ? "list" : "project";
     change.mutate({
       topic: `project:${project.id}:delete`,
       run: async (options) => {
         await api.deleteProject(project.id, options);
         invalidateProjectCaches();
         props.onProjectDeleted();
-        return `Deleted project “${project.name}”`;
+        return `Deleted ${noun} “${project.name}”`;
       },
     });
   }
 
+  const isProject = project.kind === "project";
+  const noun = isProject ? "project" : "list";
+  const activeListCount = (entry.projects ?? []).filter((p) => p.archivedAt === null).length;
+  const canArchiveOrDelete = project.archivedAt !== null || activeListCount > 1;
   const activeView = PROJECT_VIEWS.find((v) => v.id === viewId) ?? PROJECT_VIEWS[0];
   const progressText = describeProjectProgress(doneItems, totalItems);
   const progressPct = totalItems > 0 ? Math.round((doneItems / totalItems) * 100) : 0;
-  const targetInfo = project.targetDate ? describeTargetDate(project.targetDate, todayKey) : null;
+  const targetInfo =
+    isProject && project.targetDate ? describeTargetDate(project.targetDate, todayKey) : null;
   const archivedDay = project.archivedAt
     ? formatHumanDateKey(getLocalDateKey(new Date(project.archivedAt)))
     : null;
@@ -281,15 +304,6 @@ export function SpaceProjectView(props: {
             <Bidi className="b4-bidi">{space.name}</Bidi>
           </Link>
           <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" />
-          <Link
-            to="/s/$slug"
-            params={{ slug: space.slug }}
-            search={{ view: "projects" }}
-            className="rounded px-1 py-0.5 focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            Projects
-          </Link>
-          <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" />
           <span className="b4-bidi truncate font-medium text-ink-primary">{project.name}</span>
         </nav>
 
@@ -301,8 +315,8 @@ export function SpaceProjectView(props: {
             <div className="flex min-w-0 items-center gap-2">
               <Archive className="h-4 w-4 shrink-0 text-ink-muted" />
               <span>
-                Archived{archivedDay ? ` on ${archivedDay}` : ""}. Hidden from the sidebar and
-                project pickers; its items stay in {space.name}.
+                Archived{archivedDay ? ` on ${archivedDay}` : ""}. Hidden from the sidebar and list
+                pickers; its items stay in {space.name}.
               </span>
             </div>
             <button type="button" onClick={toggleArchive} className={SECONDARY_BUTTON}>
@@ -315,10 +329,19 @@ export function SpaceProjectView(props: {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-1">
             <h1 className="flex items-center gap-2.5 text-xl font-semibold text-ink-primary">
-              <span
-                className="h-3 w-3 shrink-0 rounded-full"
-                style={{ backgroundColor: project.color }}
-              />
+              {isProject ? (
+                <FolderKanban
+                  aria-hidden="true"
+                  className="h-5 w-5 shrink-0"
+                  style={{ color: project.color }}
+                />
+              ) : (
+                <List
+                  aria-hidden="true"
+                  className="h-5 w-5 shrink-0"
+                  style={{ color: project.color }}
+                />
+              )}
               <span className="b4-bidi min-w-0 break-words">{project.name}</span>
             </h1>
             {project.description && (
@@ -327,22 +350,31 @@ export function SpaceProjectView(props: {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor={statusSelectId} className="sr-only">
-              Project status
-            </label>
-            <select
-              id={statusSelectId}
-              aria-label="Project status"
-              value={project.status}
-              onChange={(e) => updateStatus(e.target.value as ProjectStatus)}
-              className="rounded-md border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-primary focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              {PROJECT_STATUSES.map((value) => (
-                <option key={value} value={value}>
-                  {PROJECT_STATUS_LABELS[value]}
-                </option>
-              ))}
-            </select>
+            {isProject ? (
+              <>
+                <label htmlFor={statusSelectId} className="sr-only">
+                  Project status
+                </label>
+                <select
+                  id={statusSelectId}
+                  aria-label="Project status"
+                  value={project.status}
+                  onChange={(e) => updateStatus(e.target.value as ProjectStatus)}
+                  className="rounded-md border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-primary focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  {PROJECT_STATUSES.map((value) => (
+                    <option key={value} value={value}>
+                      {PROJECT_STATUS_LABELS[value]}
+                    </option>
+                  ))}
+                </select>
+              </>
+            ) : (
+              <button type="button" onClick={toggleKind} className={SECONDARY_BUTTON}>
+                <FolderKanban className="h-3.5 w-3.5" />
+                Turn into a project
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setEditingDialog(true)}
@@ -351,126 +383,144 @@ export function SpaceProjectView(props: {
               <Pencil className="h-3.5 w-3.5" />
               Edit
             </button>
-            <button type="button" onClick={toggleArchive} className={SECONDARY_BUTTON}>
-              {project.archivedAt ? (
-                <>
-                  <ArchiveRestore className="h-3.5 w-3.5" />
-                  Unarchive
-                </>
-              ) : (
-                <>
-                  <Archive className="h-3.5 w-3.5" />
-                  Archive
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmingDelete(true)}
-              className={`${SECONDARY_BUTTON} text-danger`}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Delete
-            </button>
+            <Menu
+              label={`Options for ${noun} "${project.name}"`}
+              groups={[
+                {
+                  entries: [
+                    {
+                      label: isProject ? "Convert back to list" : "Turn into a project",
+                      icon: isProject ? List : FolderKanban,
+                      onSelect: toggleKind,
+                    },
+                    ...(canArchiveOrDelete
+                      ? [
+                          {
+                            label: project.archivedAt ? "Unarchive" : "Archive",
+                            icon: project.archivedAt ? ArchiveRestore : Archive,
+                            onSelect: toggleArchive,
+                          },
+                        ]
+                      : []),
+                  ],
+                },
+                ...(canArchiveOrDelete
+                  ? [
+                      {
+                        entries: [
+                          {
+                            label: `Delete ${noun}`,
+                            icon: Trash2,
+                            danger: true,
+                            onSelect: () => setConfirmingDelete(true),
+                          },
+                        ],
+                      },
+                    ]
+                  : []),
+              ]}
+            />
           </div>
         </div>
 
-        <section
-          aria-label="Project progress and schedule"
-          className="space-y-2 rounded-lg border border-border-subtle bg-surface-elevated px-3.5 py-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-secondary">
-              <span className="font-medium text-ink-primary tabular-nums">
-                {progressText ?? "No items yet"}
-              </span>
-              {openItems > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{countOf(openItems, "open item")}</span>
-                </>
-              )}
-              {inProgressItems > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{inProgressItems} in progress</span>
-                </>
-              )}
-              {targetInfo && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1.5 text-ink-primary">
-                    <Flag
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: project.color }}
-                    />
-                    {targetInfo.label}
-                  </span>
-                  {dueAfterTargetCount > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-warning">
-                        {describeItemsDueAfterTarget(dueAfterTargetCount)}
-                      </span>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-            {!editingTarget && (
-              <button
-                ref={targetButtonRef}
-                type="button"
-                onClick={() => setEditingTarget(true)}
-                className={QUIET_BUTTON}
-              >
-                <Calendar aria-hidden="true" className="h-3.5 w-3.5" />
-                {project.targetDate ? "Change target date" : "Set target date"}
-              </button>
-            )}
-          </div>
-
-          <div
-            aria-hidden="true"
-            className="h-1.5 w-full overflow-hidden rounded-full bg-surface-card"
+        {isProject && (
+          <section
+            aria-label="Project progress and schedule"
+            className="space-y-2 rounded-lg border border-border-subtle bg-surface-elevated px-3.5 py-2.5"
           >
-            <div
-              className="h-full rounded-full transition-[width]"
-              style={{ width: `${progressPct}%`, backgroundColor: project.color }}
-            />
-          </div>
-
-          {editingTarget && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2 text-xs text-ink-secondary">
-              <label htmlFor={targetInputId}>Done by</label>
-              <div className="w-44 max-w-full">
-                <DateField
-                  id={targetInputId}
-                  opensItself
-                  value={project.targetDate ?? ""}
-                  onCommit={updateTargetDate}
-                  className={FIELD}
-                />
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-secondary">
+                <span className="font-medium text-ink-primary tabular-nums">
+                  {progressText ?? "No items yet"}
+                </span>
+                {openItems > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{countOf(openItems, "open item")}</span>
+                  </>
+                )}
+                {inProgressItems > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{inProgressItems} in progress</span>
+                  </>
+                )}
+                {targetInfo && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1.5 text-ink-primary">
+                      <Flag
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: project.color }}
+                      />
+                      {targetInfo.label}
+                    </span>
+                    {dueAfterTargetCount > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-warning">
+                          {describeItemsDueAfterTarget(dueAfterTargetCount)}
+                        </span>
+                      </>
+                    )}
+                  </>
+                )}
               </div>
-              {project.targetDate && (
+              {!editingTarget && (
                 <button
+                  ref={targetButtonRef}
                   type="button"
-                  onClick={() => updateTargetDate(null)}
+                  onClick={() => setEditingTarget(true)}
                   className={QUIET_BUTTON}
                 >
-                  Clear
+                  <Calendar aria-hidden="true" className="h-3.5 w-3.5" />
+                  {project.targetDate ? "Change target date" : "Set target date"}
                 </button>
               )}
-              <button type="button" onClick={closeTargetEditor} className={QUIET_BUTTON}>
-                Done
-              </button>
             </div>
-          )}
-        </section>
+
+            <div
+              aria-hidden="true"
+              className="h-1.5 w-full overflow-hidden rounded-full bg-surface-card"
+            >
+              <div
+                className="h-full rounded-full transition-[width]"
+                style={{ width: `${progressPct}%`, backgroundColor: project.color }}
+              />
+            </div>
+
+            {editingTarget && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2 text-xs text-ink-secondary">
+                <label htmlFor={targetInputId}>Done by</label>
+                <div className="w-44 max-w-full">
+                  <DateField
+                    id={targetInputId}
+                    opensItself
+                    value={project.targetDate ?? ""}
+                    onCommit={updateTargetDate}
+                    className={FIELD}
+                  />
+                </div>
+                {project.targetDate && (
+                  <button
+                    type="button"
+                    onClick={() => updateTargetDate(null)}
+                    className={QUIET_BUTTON}
+                  >
+                    Clear
+                  </button>
+                )}
+                <button type="button" onClick={closeTargetEditor} className={QUIET_BUTTON}>
+                  Done
+                </button>
+              </div>
+            )}
+          </section>
+        )}
 
         <fieldset
-          aria-label="Project views"
+          aria-label={isProject ? "Project views" : "List views"}
           className="flex min-w-0 overflow-x-auto border-b border-border-subtle text-xs"
         >
           {PROJECT_VIEWS.map(({ id, label, icon: Icon }) => (
@@ -614,6 +664,7 @@ export function SpaceProjectView(props: {
             name: project.name,
             description: project.description,
             color: project.color,
+            kind: project.kind,
             status: project.status,
             targetDate: project.targetDate,
             version: project.version,
@@ -629,7 +680,7 @@ export function SpaceProjectView(props: {
 
       {confirmingDelete && (
         <Dialog
-          title={`Delete project “${project.name}”?`}
+          title={`Delete ${noun} “${project.name}”?`}
           onClose={() => setConfirmingDelete(false)}
           actions={
             <button
@@ -637,15 +688,14 @@ export function SpaceProjectView(props: {
               onClick={deleteProject}
               className={`${SECONDARY_BUTTON} text-danger`}
             >
-              Delete project
+              Delete {noun}
             </button>
           }
         >
           <p>
-            Moves “<Bidi>{project.name}</Bidi>” to the trash.{" "}
-            {totalItems > 0
-              ? `Its ${countOf(totalItems, "item")} will stay in ${space.name} without a project (and will reconnect if you undo or restore).`
-              : "You can undo or restore it from the trash later."}
+            Moves “<Bidi>{project.name}</Bidi>”
+            {totalItems > 0 ? ` and its ${countOf(totalItems, "item")}` : ""} to the trash. You can
+            undo right away or restore {totalItems > 0 ? "them" : "it"} from Trash later.
           </p>
         </Dialog>
       )}

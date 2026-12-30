@@ -38,6 +38,7 @@ import {
   MergeLabelsInputSchema,
   ModuleIdSchema,
   PresetIdSchema,
+  ProjectKindSchema,
   PromoteLabelInputSchema,
   type ProposalDiffSummary,
   ProposalStatusSchema,
@@ -1933,9 +1934,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     }
     const includeArchived = c.req.query("includeArchived") === "true";
     const includeClosed = c.req.query("includeClosed") !== "false";
+    const rawKind = c.req.query("kind");
+    const kind = rawKind ? ProjectKindSchema.parse(rawKind) : undefined;
     const projects = core.listProjectsWithProgress(spaceId, {
       includeArchived,
       includeClosed,
+      ...(kind ? { kind } : {}),
     });
     return c.json({ projects });
   });

@@ -8,11 +8,9 @@ import {
   getLocalDateKey,
   type ItemPriority,
   isOpenProjectStatus,
-  isProjectSpace,
   multiDaySpanOf,
   normalizeStartTime,
   readItemStartTime,
-  readSpaceTargetDate,
   type SpaceWithMeta,
   shiftDateKey,
   shiftDateKeyMonths,
@@ -136,12 +134,6 @@ function normalizeCalendarBaseUrl(raw?: string): string {
 function buildItemCalendarUrl(baseOrigin: string, itemId: string): string {
   const url = new URL("/", baseOrigin);
   url.searchParams.set("item", itemId);
-  return url.toString();
-}
-
-function buildSpaceCalendarUrl(baseOrigin: string, spaceSlug: string): string {
-  const url = new URL(`/s/${encodeURIComponent(spaceSlug)}`, baseOrigin);
-  url.searchParams.set("view", "overview");
   return url.toString();
 }
 
@@ -624,45 +616,8 @@ export function exportCalendarIcs(
     }
   }
 
-  // Emit project Space target dates as all-day milestones strictly within allowedSpaceIds.
+  // Emit open promoted Project target dates as all-day milestones strictly within allowedSpaceIds.
   if (options.spaceId !== null && allowedSpaceIds.size > 0) {
-    const targetProjects = spacesWithMeta
-      .filter((entry) => allowedSpaceIds.has(entry.space.id) && isProjectSpace(entry.space))
-      .flatMap((entry) => {
-        const targetDate = readSpaceTargetDate(entry.space.settings);
-        return targetDate ? [{ entry, targetDate }] : [];
-      })
-      .sort(
-        (a, b) =>
-          a.targetDate.localeCompare(b.targetDate) ||
-          a.entry.space.name.localeCompare(b.entry.space.name) ||
-          a.entry.space.id.localeCompare(b.entry.space.id),
-      );
-
-    for (const { entry, targetDate } of targetProjects) {
-      const start = toIcsDate(targetDate);
-      const end = nextDayIcsDate(targetDate);
-      if (!start || !end) continue;
-      const done = entry.doneItemCount ?? 0;
-      const total = entry.itemCount + done;
-      const progressText = describeProjectProgress(done, total);
-      lines.push("BEGIN:VEVENT");
-      lines.push(`UID:b4work-space-target-${sanitizeUidPart(entry.space.id)}@local`);
-      lines.push(`DTSTAMP:${dtstamp}`);
-      lines.push(`DTSTART;VALUE=DATE:${start}`);
-      lines.push(`DTEND;VALUE=DATE:${end}`);
-      lines.push(`SUMMARY:${escapeIcsText(`${entry.space.name} (target day)`)}`);
-      lines.push("STATUS:CONFIRMED");
-      lines.push("TRANSP:TRANSPARENT");
-      lines.push(`URL:${buildSpaceCalendarUrl(baseOrigin, entry.space.slug)}`);
-      lines.push(`CATEGORIES:${escapeIcsText(entry.space.name)}`);
-      if (!summaryOnly && progressText) {
-        lines.push(`DESCRIPTION:${escapeIcsText(progressText)}`);
-      }
-      lines.push("END:VEVENT");
-    }
-
-    // Also emit open Space Project target dates strictly within allowedSpaceIds.
     const spaceProjectTargets = spacesWithMeta
       .filter((entry) => allowedSpaceIds.has(entry.space.id))
       .flatMap((entry) =>
@@ -670,6 +625,7 @@ export function exportCalendarIcs(
           .filter(
             (proj) =>
               proj.archivedAt === null &&
+              proj.kind === "project" &&
               proj.targetDate !== null &&
               isOpenProjectStatus(proj.status),
           )

@@ -148,11 +148,12 @@ describe("What agents ask approval for", () => {
     expect(
       core
         .listProjects(spaceId)
-        .map(({ name, status, targetDate }) => [name, status, targetDate])
+        .map(({ name, kind, status, targetDate }) => [name, kind, status, targetDate])
         .sort(([a], [b]) => String(a).localeCompare(String(b))),
     ).toEqual([
-      ["Q2 cleanup", "planned", "2027-04-01"],
-      ["Redesign", "paused", "2027-03-15"],
+      ["General", "list", "active", null],
+      ["Q2 cleanup", "project", "planned", "2027-04-01"],
+      ["Redesign", "project", "paused", "2027-03-15"],
     ]);
     expect(
       core

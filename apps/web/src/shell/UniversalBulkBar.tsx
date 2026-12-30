@@ -416,32 +416,28 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
               </>
             )}
 
-            {sharedSpace && spaceProjects.length > 0 && (
+            {sharedSpace && spaceProjects.length > 1 && (
               <BulkSelect
-                label="Bulk set project"
-                placeholder="Project…"
+                label="Bulk set list"
+                placeholder="List…"
                 disabled={busy}
-                options={[
-                  ...spaceProjects.map((project) => ({
-                    value: project.id,
-                    label: project.name,
-                    color: project.color,
-                  })),
-                  { value: "clear", label: "No project" },
-                ]}
+                options={spaceProjects.map((project) => ({
+                  value: project.id,
+                  label: project.name,
+                  color: project.color,
+                }))}
                 onPick={(projectId) => {
                   const project = spaceProjects.find((p) => p.id === projectId);
                   if (project) {
+                    const noun = project.kind === "list" ? "list" : "project";
                     change(
                       allAreSubtasks
                         ? { parentId: null, projectId: project.id }
                         : { projectId: project.id },
                       allAreSubtasks
-                        ? `Promoted to project "${project.name}"`
-                        : `Added to project "${project.name}"`,
+                        ? `Promoted to ${noun} "${project.name}"`
+                        : `Moved to ${noun} "${project.name}"`,
                     );
-                  } else {
-                    change({ projectId: null }, "Removed from project");
                   }
                 }}
               />

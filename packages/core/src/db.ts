@@ -1724,6 +1724,153 @@ const MIGRATIONS: readonly Migration[] = [
         WHERE deleted_at IS NULL;
     `,
   },
+  {
+    id: 31,
+    namespace: "core",
+    name: "space_lists",
+    // ClickUp-style Space -> List (promotable to Project) -> Item -> Subtask hierarchy:
+    // - Adds `kind` ('list' | 'project') to `projects` (existing projects default to 'project').
+    // - Ensures every active Space has at least one active List (auto-creating "General"),
+    //   migrating legacy `template = 'project'` Spaces with no sub-projects yet so their
+    //   default List starts promoted as a Project carrying over any Space targetDate / leftAsItIsOn.
+    // - Attaches any unassigned Space items (`project_id IS NULL`) to their Space's default List.
+    sql: `
+      ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'project'
+        CHECK (kind IN ('list', 'project'));
+    `,
+    run: (db, nowIso) => {
+      const spaces = db
+        .prepare(
+          `SELECT id, color, template, settings_json, created_at
+           FROM spaces
+           WHERE deleted_at IS NULL
+           ORDER BY position ASC, created_at ASC, rowid ASC`,
+        )
+        .all() as Array<{
+        id: string;
+        color: string;
+        template: string;
+        settings_json: string;
+        created_at: string;
+      }>;
+
+      const selectProjects = db.prepare(
+        `SELECT id, slug, position, archived_at
+         FROM projects
+         WHERE space_id = ? AND deleted_at IS NULL
+         ORDER BY (archived_at IS NOT NULL) ASC, position ASC, created_at ASC, rowid ASC`,
+      );
+      const countUnassignedItems = db.prepare(
+        `SELECT COUNT(*) AS cnt FROM items
+         WHERE space_id = ? AND project_id IS NULL AND deleted_at IS NULL`,
+      );
+      const slugExists = db.prepare(`SELECT 1 FROM projects WHERE space_id = ? AND slug = ?`);
+      const insertProject = db.prepare(
+        `INSERT INTO projects
+          (id, space_id, slug, name, description, color, kind, status, target_date, position,
+           settings_json, version, archived_at, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'General', '', ?, ?, 'active', ?, ?, ?, 1, NULL, NULL, ?, ?)`,
+      );
+      const attachItems = db.prepare(
+        `UPDATE items SET project_id = ?
+         WHERE space_id = ? AND project_id IS NULL AND deleted_at IS NULL`,
+      );
+      const updateSpaceSettings = db.prepare(`UPDATE spaces SET settings_json = ? WHERE id = ?`);
+      const updateProjectPos = db.prepare(`UPDATE projects SET position = ? WHERE id = ?`);
+
+      for (const space of spaces) {
+        const existing = selectProjects.all(space.id) as Array<{
+          id: string;
+          slug: string;
+          position: string;
+          archived_at: string | null;
+        }>;
+        const activeExisting = existing.filter((p) => p.archived_at === null);
+        const unassignedCount = Number(
+          (countUnassignedItems.get(space.id) as { cnt: number } | undefined)?.cnt ?? 0,
+        );
+
+        let settings: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(space.settings_json);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            settings = parsed as Record<string, unknown>;
+          }
+        } catch {
+          settings = {};
+        }
+
+        const rawTarget =
+          typeof settings.targetDate === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(settings.targetDate.trim())
+            ? settings.targetDate.trim()
+            : null;
+        const rawLeftAsItIs =
+          typeof settings.leftAsItIsOn === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(settings.leftAsItIsOn.trim())
+            ? settings.leftAsItIsOn.trim()
+            : null;
+
+        const isLegacyProjectSpace = space.template === "project" && existing.length === 0;
+        const needsGeneral = activeExisting.length === 0 || unassignedCount > 0;
+
+        if (!needsGeneral) {
+          continue;
+        }
+
+        let slug = "general";
+        let suffix = 2;
+        while (slugExists.get(space.id, slug)) {
+          slug = `general-${suffix}`;
+          suffix += 1;
+        }
+
+        let position = "aV";
+        const firstExistingPos = existing[0]?.position ?? null;
+        if (firstExistingPos !== null) {
+          try {
+            position = generateOrderKeyBetween(null, firstExistingPos);
+          } catch {
+            const keys = generateOrderKeysBetween(null, null, existing.length + 1);
+            position = keys[0] as string;
+            for (let i = 0; i < existing.length; i += 1) {
+              const row = existing[i];
+              const key = keys[i + 1];
+              if (row && key) updateProjectPos.run(key, row.id);
+            }
+          }
+        }
+
+        const listId = randomUUID();
+        const kind = isLegacyProjectSpace ? "project" : "list";
+        const targetDate = isLegacyProjectSpace ? rawTarget : null;
+        const projectSettings: Record<string, unknown> =
+          isLegacyProjectSpace && rawLeftAsItIs ? { leftAsItIsOn: rawLeftAsItIs } : {};
+
+        insertProject.run(
+          listId,
+          space.id,
+          slug,
+          space.color,
+          kind,
+          targetDate,
+          position,
+          JSON.stringify(projectSettings),
+          isLegacyProjectSpace ? space.created_at : nowIso,
+          nowIso,
+        );
+
+        if (unassignedCount > 0) {
+          attachItems.run(listId, space.id);
+        }
+
+        if (isLegacyProjectSpace && (rawTarget !== null || rawLeftAsItIs !== null)) {
+          const { targetDate: _t, leftAsItIsOn: _l, ...rest } = settings;
+          updateSpaceSettings.run(JSON.stringify(rest), space.id);
+        }
+      }
+    },
+  },
 ];
 
 /**

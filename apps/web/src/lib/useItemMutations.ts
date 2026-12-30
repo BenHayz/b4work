@@ -234,7 +234,7 @@ function withChange(item: Item, change: ItemChange): Item {
   }
   return {
     ...item,
-    ...(isMoving ? { statusId: null, projectId: null } : {}), // Every Space has its own
+    ...(isMoving ? { statusId: null, ...(rest.spaceId === null ? { projectId: null } : {}) } : {}), // Every Space has its own statuses and lists
     ...(parentChanged ? { parentTitle: null } : {}),
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
     ...(clearedScheduleOptimistically
