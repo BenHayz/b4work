@@ -522,6 +522,12 @@ export function OpenItem(props: {
             {
               entries: [
                 {
+                  label: "Duplicate",
+                  icon: Files,
+                  disabled: change.isPending,
+                  onSelect: duplicate,
+                },
+                {
                   label: item.parentId !== null ? "Move under another item…" : "Move under…",
                   icon: CornerDownRight,
                   onSelect: () => setDialog("parent"),
@@ -535,12 +541,6 @@ export function OpenItem(props: {
                       },
                     ]
                   : []),
-                {
-                  label: "Duplicate",
-                  icon: Files,
-                  disabled: change.isPending,
-                  onSelect: duplicate,
-                },
                 ...(entry
                   ? [
                       {

@@ -849,6 +849,7 @@ function SubtaskRow(props: {
             {Boolean(nestedCount?.total) && (
               <button
                 type="button"
+                title="Subtasks done"
                 aria-expanded={isExpanded}
                 aria-label={`${isExpanded ? "Collapse" : "Expand"} subtasks for "${subtask.title}" (${nestedCount?.completed} of ${nestedCount?.total} complete)`}
                 onClick={props.onToggleExpand}
