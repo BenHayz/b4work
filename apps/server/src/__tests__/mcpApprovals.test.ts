@@ -560,7 +560,7 @@ describe("What agents ask approval for", () => {
       expect(err, action).not.toContain("Books");
     }
 
-    // In per_space mode, unspaced habits refuse cleanly rather than pretending not to exist
+    // In per_space mode, habits in closed Spaces (including Personal) refuse cleanly without leaking
     core.setModuleConfig("agents", { globalMode: "per_space" });
     core.setModuleConfig("agents", { spaceId, enabled: true });
     expect(
@@ -569,7 +569,7 @@ describe("What agents ask approval for", () => {
         input: { habitId: "Read", date: TODAY, done: true },
         title: "Tick Read",
       }),
-    ).toBe("Error: Agents are only turned on in chosen Spaces, not outside of Spaces.");
+    ).toBe("Error: This habit is in a Space where Agents are switched off.");
     expect(core.listProposals()).toEqual([]);
   });
 

@@ -394,7 +394,7 @@ describe("Wave 18B & 18C (v1.1.0) Daily-Driver View Craft & Cmd+K v1.1", () => {
     });
     const b1 = bulkSpy.mock.calls[0]?.[1]?.batchId;
     expect(b1).toBeTruthy();
-    expect(bulkSpy.mock.calls[0]?.[0].ids).toEqual(["mix-me-1", "mix-date-1"]);
+    expect(bulkSpy.mock.calls[0]?.[0].ids.toSorted()).toEqual(["mix-date-1", "mix-me-1"]);
     expect(bulkSpy.mock.calls[0]?.[0].patch.waitingOn).toBeUndefined();
     expect(bulkSpy.mock.calls[0]?.[0].patch.scheduledFor).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));

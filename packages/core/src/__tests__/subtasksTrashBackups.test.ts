@@ -435,10 +435,9 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         expect(moved2.statusId).toBe(kitchenInProgress?.id);
         expect(moved2.archivedAt).not.toBeNull();
 
-        // 3) Moving a completed No-Space parent & completed No-Space subtask into a Space assigns Done status
+        // 3) Moving a completed Personal parent & completed Personal subtask into another Space assigns Done status
         const personalParent = core.createItem({ spaceId: null, title: "Personal done parent" });
         const personalSub = core.createItem({
-          spaceId: null,
           parentId: personalParent.id,
           title: "Personal done sub",
         });

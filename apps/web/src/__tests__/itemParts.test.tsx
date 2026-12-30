@@ -236,9 +236,9 @@ describe("what blocks an item", () => {
     await dialog.findByRole("button", { name: "Rent a shop" });
     expect(entries("Items")).toEqual(["Rent a shop"]); // Not itself, and nothing that is done
     fireEvent.change(dialog.getByRole("searchbox"), { target: { value: "ask" } });
-    fireEvent.click(await dialog.findByRole("button", { name: "Ask the bank" }));
+    fireEvent.click(await dialog.findByRole("button", { name: /^Ask the bank/ }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() => expect(entries("Blocked by")).toEqual(["Ask the bank"]));
+    await waitFor(() => expect(entries("Blocked by")).toEqual(["Ask the bankPersonal"]));
 
     click("Add a blocker");
     fireEvent.click(await screen.findByRole("button", { name: "Rent a shop" }));
@@ -318,7 +318,7 @@ describe("the pages of an item", () => {
     const list = within(screen.getByRole("list", { name: "Pages" }));
     expect(list.getByRole("button", { name: /^New flat notes$/ })).toBeTruthy();
     expect(list.getByText("In Old flat")).toBeTruthy();
-    expect(list.getByText("No Space")).toBeTruthy();
+    expect(list.getByText("In Personal")).toBeTruthy();
   });
 });
 

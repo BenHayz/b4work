@@ -10,10 +10,10 @@ import {
   makeItem,
   makeSpace,
   pickFromActionPicker,
-  show,
   shownItems,
   TODAY,
 } from "./fixtures.tsx";
+import { showAt } from "./showAt.tsx";
 
 interface Queues {
   intake?: Item[];
@@ -68,7 +68,10 @@ function openIntake({ intake = [], putOff = [] }: Queues) {
   });
   const module = bootstrap.modules.find(({ manifest }) => manifest.id === "intake");
   if (!module) throw new Error("Intake is missing");
-  show(<IntakeView bootstrap={bootstrap} moduleState={module} onOpenItem={() => {}} />);
+  showAt(
+    "/intake",
+    <IntakeView bootstrap={bootstrap} moduleState={module} onOpenItem={() => {}} />,
+  );
   return { updateItem };
 }
 
@@ -176,7 +179,7 @@ describe("Intake", () => {
       }),
     }));
     const capture = async (text: string) => {
-      fireEvent.change(screen.getByLabelText("Add something to Intake"), {
+      fireEvent.change(await screen.findByLabelText("Add something to Intake"), {
         target: { value: text },
       });
       fireEvent.click(button("Add"));
@@ -195,7 +198,7 @@ describe("Intake", () => {
     const createItem = vi.spyOn(api, "createItem").mockImplementation(async (input) => ({
       item: makeItem(input.title, input as Partial<Item>),
     }));
-    const input = screen.getByLabelText("Add something to Intake");
+    const input = await screen.findByLabelText("Add something to Intake");
 
     fireEvent.change(input, { target: { value: "Renew passport due:feb-3 ~9h" } });
     expect(screen.getByText(/due:feb-3 wasn't understood as a date/i)).toBeTruthy();

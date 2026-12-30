@@ -181,10 +181,10 @@ describe("Everyday filters parity & upgrades (#98)", () => {
       [doneRecently.id],
     );
 
-    // Multi-Space including No Space
+    // Multi-Space including Personal Space
     checkParity(
-      "Kitchen + No Space open",
-      { spaceIds: [kitchen.space.id, null], includeCompleted: false },
+      "Kitchen + Personal open",
+      { spaceIds: [kitchen.space.id, dueTodayNoSpace.spaceId], includeCompleted: false },
       [staleBacklog.id, startedQuick.id, day8Due.id, dueTodayNoSpace.id],
     );
 

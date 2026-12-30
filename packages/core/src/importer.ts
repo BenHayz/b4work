@@ -7302,7 +7302,7 @@ export function commitWorkspaceImport(
       const created = core.createItem(
         {
           id: res.assignedId,
-          spaceId,
+          ...(parentId && spaceId === null ? {} : { spaceId }),
           parentId,
           ...(validListId ? { listId: validListId } : {}),
           cycleId: validCycleId,
@@ -7344,7 +7344,7 @@ export function commitWorkspaceImport(
       } = {};
       if (effectiveCompletedAt && created.completedAt !== effectiveCompletedAt) {
         postPatch.completedAt = effectiveCompletedAt;
-        if (created.statusId !== null) {
+        if (spaceId !== null && created.statusId !== null) {
           postPatch.statusId = created.statusId;
         }
         if (it.undatedCompletion) {
@@ -7377,7 +7377,7 @@ export function commitWorkspaceImport(
 
       createdItemRefs.add(it.refKey);
       itemRefToId.set(it.refKey, created.id);
-      itemRefToSpaceId.set(it.refKey, spaceId);
+      itemRefToSpaceId.set(it.refKey, created.spaceId);
       if (parentId) createdSubtasks += 1;
       else createdTopItems += 1;
     }
