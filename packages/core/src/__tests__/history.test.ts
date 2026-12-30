@@ -258,7 +258,17 @@ describe("The history", () => {
     core.deleteStandingOrder(rule.id);
 
     const summaries = core.listHistory({ limit: 50 }).map((entry) => entry.summary);
-    expect(summaries.filter((summary) => !summary.endsWith("to Intake"))).toEqual([
+    expect(
+      summaries.filter(
+        (summary) =>
+          !summary.endsWith("to Intake") &&
+          !summary.startsWith('Created the Space "Personal"') &&
+          !summary.startsWith('Created list "General"') &&
+          !summary.startsWith('Created list "Inbox"') &&
+          !summary.startsWith('Added list "General"') &&
+          !summary.startsWith('Added list "Inbox"'),
+      ),
+    ).toEqual([
       'No longer allowed without asking: "codex may add items anywhere"',
       'Changed what is allowed without asking: "codex may add items anywhere"',
       'Approved "Call the bank" without asking ("codex may add items anywhere")',
@@ -487,7 +497,7 @@ describe("The history", () => {
         const orderEvent = batch?.events[0];
         expect(orderEvent?.changes).toEqual(
           expect.arrayContaining([
-            { field: "spaceId", label: "Space", before: null, after: "Shop" },
+            { field: "spaceId", label: "Space", before: "Personal", after: "Shop" },
             { field: "scheduledFor", label: "Scheduled", before: null, after: "2026-12-29" },
           ]),
         );

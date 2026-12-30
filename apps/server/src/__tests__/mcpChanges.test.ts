@@ -331,7 +331,9 @@ describe("What agents change in B4Work", () => {
       });
       expect(await change({ completed: false })).not.toHaveProperty("completedAt");
       expect(await change({ archived: true })).toHaveProperty("archivedAt");
-      expect(await change({ space: null })).not.toHaveProperty("space");
+      expect(await agent.fail("update_item", { itemIds: menu.id, space: null })).toMatch(
+        /Every item must belong to a Space/i,
+      );
     });
 
     it("keeps a planned day and Later mutually exclusive while preserving waiting on people or agents", async () => {
@@ -628,13 +630,17 @@ describe("What agents change in B4Work", () => {
       );
       await write({ text: "Only this", replace: true, expectedVersion: 2 });
       expect(await text()).toBe("Only this");
-      expect(await write({ title: "Ideas", space: null, itemId: null })).toEqual({
+      expect(await write({ title: "Ideas", itemId: null })).toEqual({
         id: page.id,
         title: "Ideas",
+        space: "Website",
         updatedAt: expect.any(String),
         version: 4,
         batchId: page.batchId,
       });
+      expect(await agent.fail("write_page", { pageId: page.id, space: null })).toMatch(
+        /Every page must belong to a Space/i,
+      );
       expect(await text()).toBe("Only this");
 
       const late = { pageId: page.id, text: "Too late", expectedVersion: 1 };
@@ -698,14 +704,14 @@ describe("What agents change in B4Work", () => {
         USER,
       );
 
-      // Default get_page({ dailyLog }) reads the workspace log (not the newer Website log)
+      // Default get_page({ dailyLog }) reads the workspace log in Personal (not the newer Website log)
       const workspaceRead = await agent.use("get_page", { dailyLog: TODAY });
       expect(workspaceRead).toMatchObject({
         dailyLog: TODAY,
+        space: "Personal",
         text: "Personal workspace log",
         version: 1,
       });
-      expect(workspaceRead).not.toHaveProperty("space");
 
       // Replacing Website's daily log via space: "Website" leaves the workspace log untouched
       const spaceRead2 = await agent.use("get_page", { dailyLog: TODAY, space: "Website" });

@@ -1491,14 +1491,12 @@ describe("the Agents page", () => {
       items = [
         makeItem("Open agent work", { spaceId: "open", waitingOn: "agent" }),
         makeItem("Closed agent work", { spaceId: "closed", waitingOn: "agent" }),
-        makeItem("No Space agent work", { spaceId: null, waitingOn: "agent" }),
       ];
 
       showPage(perSpaceBootstrap);
       const section = within(await screen.findByRole("region", { name: /^With agents/ }));
       await section.findByText("Open agent work");
       expect(section.queryByText("Closed agent work")).toBeNull();
-      expect(section.queryByText("No Space agent work")).toBeNull();
       expect(section.getByRole("heading", { name: /With agents/ }).textContent).toContain("1");
     });
   });

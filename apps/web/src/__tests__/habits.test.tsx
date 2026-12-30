@@ -149,7 +149,9 @@ describe("the list of habits", () => {
     await addHabit("Water the plants", 2, space.id);
     await addHabit("Walk", 5);
     await open();
-    screen.getByText("Garden · 0 of 2 days this week · 4 days to spare");
+    expect(screen.getByText("Garden").closest("p")?.textContent).toBe(
+      "Garden·0 of 2 days this week · 4 days to spare",
+    );
     expect(names()).toEqual(["Water the plants", "Walk"]);
     cleanup();
 
@@ -193,7 +195,7 @@ describe("a new habit", () => {
     const add = dialog().getByRole<HTMLButtonElement>("button", { name: "Add habit" });
     expect(add.disabled).toBe(true); // Not without a name
     const spaces = [...field("Space").querySelectorAll("option")];
-    expect(spaces.map((option) => option.textContent)).toEqual(["No Space", "Garden"]);
+    expect(spaces.map((option) => option.textContent)).toEqual(["Garden", "Personal"]);
     expect(field("Green").checked).toBe(true); // Blue is taken
 
     fill("Name", "  Water the plants ");
@@ -201,7 +203,7 @@ describe("a new habit", () => {
     fill("Space", space.id);
     fireEvent.click(field("Red"));
     fireEvent.click(add);
-    await screen.findByText(/^Garden · 0 of 2 days this week/);
+    await screen.findByText(/^0 of 2 days this week/);
     expect((await listed()).at(-1)).toMatchObject({
       title: "Water the plants",
       targetPerWeek: 2,

@@ -368,17 +368,17 @@ describe("Server backup integrity, corrupt DB recovery, status counting, and doc
 
     try {
       core.conn.db.exec("PRAGMA wal_autocheckpoint = 0;");
-      core.createItem({ title: "Committed WAL task" });
+      const committed = core.createItem({ title: "Committed WAL task" });
       createSqliteBackup(core);
 
       // Hold an active uncommitted write transaction while inspecting & snapshotting
       core.conn.db.exec("BEGIN IMMEDIATE;");
       core.conn.db
         .prepare(
-          `INSERT INTO items (id, title, created_at, updated_at)
-           VALUES ('uncommitted-id', 'Uncommitted WAL task', '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z')`,
+          `INSERT INTO items (id, space_id, list_id, title, created_at, updated_at)
+           VALUES ('uncommitted-id', ?, ?, 'Uncommitted WAL task', '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z')`,
         )
-        .run();
+        .run(committed.spaceId, committed.listId);
 
       const dbHashBefore = sha(dbPath);
       const walHashBefore = sha(`${dbPath}-wal`);

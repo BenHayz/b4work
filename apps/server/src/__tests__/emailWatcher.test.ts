@@ -261,7 +261,12 @@ describe("email watcher", () => {
       agentsStarted: 0,
     });
     const item = onlyItem();
-    expect(item).toMatchObject({ title: "Book the venue", type: "intake", source: "sense" });
+    expect(item).toMatchObject({
+      title: "Book the venue",
+      type: "task",
+      listId: core.getInboxList()?.list.id,
+      source: "sense",
+    });
     expect(item.description).toContain("From Alex Doe <alex@example.com>");
 
     const reply = mailbox.receive({

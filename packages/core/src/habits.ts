@@ -44,8 +44,9 @@ import { countOf } from "@b4work/contracts/words";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
+import { ensureDefaultSpace, peekDefaultSpaceId } from "./inbox.ts";
 import { deepEqual, type HabitEntryRow, type HabitRow, mapHabitRow } from "./mappers.ts";
-import { formatModuleDisabledMessage } from "./modules.ts";
+import { assertAgentsAllowedForUntargetedAgent, formatModuleDisabledMessage } from "./modules.ts";
 import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 
 function assertValidDateKey(dateKey: string): void {
@@ -600,17 +601,38 @@ export function createHabit(
   input: CreateHabitInput,
   options: MutationOptions = {},
 ): Habit {
-  const spaceId = input.spaceId ?? null;
+  const explicitSpaceId =
+    typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
+  const candidateSpaceId = explicitSpaceId ?? peekDefaultSpaceId(ctx, "habits");
   if (options.actor?.type === "agent" && !options.humanApproved) {
-    ctx.assertAgentsAllowedForAgent(spaceId);
-    assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+    if (explicitSpaceId === null) {
+      assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
+    } else {
+      ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    }
+    assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
   }
-  assertHabitsEnabledForScope(ctx, spaceId);
+  assertHabitsEnabledForScope(ctx, candidateSpaceId);
 
   return ctx.conn.transaction(() => {
-    if (spaceId !== null && !ctx.getSpace(spaceId)) {
-      throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+    let spaceId: string;
+    if (explicitSpaceId !== null) {
+      if (!ctx.getSpace(explicitSpaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${explicitSpaceId}`);
+      }
+      spaceId = explicitSpaceId;
+    } else {
+      spaceId = ensureDefaultSpace(ctx, "habits").id;
     }
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      if (explicitSpaceId === null) {
+        assertAgentsAllowedForUntargetedAgent(ctx, spaceId);
+      } else {
+        ctx.assertAgentsAllowedForAgent(spaceId);
+      }
+      assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+    }
+    assertHabitsEnabledForScope(ctx, spaceId);
 
     const now = ctx.nowIso();
     const id = resolveEntityId(
@@ -693,6 +715,12 @@ export function updateHabit(
     const existing = getHabit(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Habit not found: ${id}`);
 
+    if (
+      patch.spaceId !== undefined &&
+      (typeof patch.spaceId !== "string" || patch.spaceId.trim().length === 0)
+    ) {
+      throw new B4WorkError("VALIDATION", "Every habit must belong to a Space.");
+    }
     const nextSpaceId = patch.spaceId !== undefined ? patch.spaceId : existing.spaceId;
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(existing.spaceId);

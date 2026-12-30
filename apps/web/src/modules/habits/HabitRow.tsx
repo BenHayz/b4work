@@ -126,13 +126,14 @@ export function HabitRow(props: {
                 </button>
               )}
             </div>
-            <p className="text-xs text-ink-secondary">
+            <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-ink-secondary">
               {props.spaceName && (
                 <>
-                  <Bidi className="b4-bidi">{props.spaceName}</Bidi> ·{" "}
+                  <Bidi className="b4-bidi">{props.spaceName}</Bidi>
+                  <span aria-hidden="true">·</span>
                 </>
               )}
-              {describeHabitWeek(entry).join(" · ")}
+              <span>{describeHabitWeek(entry).join(" · ")}</span>
             </p>
           </div>
         </div>

@@ -118,7 +118,7 @@ describe("the numbers on top", () => {
     await finish("Paint");
     await focus(75);
     await open();
-    expect(titles()).toEqual(["Each day", "Average by weekday", "Items"]);
+    expect(titles()).toEqual(["Each day", "By Space", "Average by weekday", "Items"]);
     pick("Focus time");
     expect(titles()).toEqual(["Each day", "Average by weekday", "Sessions"]);
     pick("12 weeks");
@@ -201,7 +201,7 @@ describe("items done", () => {
       ["Yesterday", "1", "0"],
       ["Today", "1", "1"],
     ]);
-    expect(bars("By Space")).toEqual({ Garden: "2", "No Space": "1" });
+    expect(bars("By Space")).toEqual({ Garden: "2", Personal: "1" });
     expect(bars("Average by weekday")).toMatchObject({ Monday: "0.5", Tuesday: "1", Friday: "0" });
     expect(
       section("Items")
@@ -210,7 +210,7 @@ describe("items done", () => {
     ).toEqual([
       ["Look up seeds", "Claude Code · Garden · Today"],
       ["Plant beans", "Garden · Today"],
-      ["Pay the bill", "Yesterday"],
+      ["Pay the bill", "Personal · Yesterday"],
     ]);
   });
 
@@ -250,7 +250,7 @@ describe("focus time", () => {
       ["Yesterday", "25m"],
       ["Today", "2h 15m"],
     ]);
-    expect(bars("By Space")).toEqual({ Garden: "1h 30m", "No Space": "1h 10m" });
+    expect(bars("By Space")).toEqual({ Garden: "1h 30m", Personal: "45m", "No Space": "25m" });
     screen.getByText(
       "You planned 30m for 1 finished item with an estimate, and focused on it for 45m.",
     );

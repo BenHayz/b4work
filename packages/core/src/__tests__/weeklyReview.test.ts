@@ -361,7 +361,8 @@ describe("the page of a week", () => {
 
     const { page, outcome } = write("A good week.");
     expect(outcome).toBe("created");
-    expect(page).toMatchObject({ title: "Weekly review · Dec 21 – 27, 2026", spaceId: null });
+    const personalId = core.listSpaces().find((s) => s.slug === "personal")?.id;
+    expect(page).toMatchObject({ title: "Weekly review · Dec 21 – 27, 2026", spaceId: personalId });
     expect(page.contentMd.split("\n")).toEqual([
       "<!-- b4work:weekly-summary:start 2026-12-21 -->",
       "3 items done, 1 of them by agents · 1h 15m of focus time",
@@ -371,7 +372,7 @@ describe("the page of a week", () => {
       "- Fix the menu (Claude Code)",
       "- Write \\*all\\* the tests",
       "",
-      "### No Space",
+      "### Personal",
       "- 1\\. Buy milk",
       "",
       "## Habits",
@@ -392,7 +393,7 @@ describe("the page of a week", () => {
   it("follows what gets done, and leaves everything else to people", () => {
     finish("Call the bank", "2026-12-21");
     const { page } = write();
-    expect(page.contentMd).toContain("## Done\n- Call the bank\n");
+    expect(page.contentMd).toContain("## Done\n### Personal\n- Call the bank\n");
     expect(page.contentMd).toContain("## Notes\n- What went well?\n");
     expect(write()).toMatchObject({ outcome: "unchanged", page: { id: page.id, version: 1 } });
 

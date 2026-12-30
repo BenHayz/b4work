@@ -303,30 +303,24 @@ describe("Wave 23 (v1.6.0) Core: Hardening, Structured Search, Space Overview, F
         "is:done",
       ]);
 
-      // A Space named "Personal" is searched by in:personal, while in:none matches items in no Space
+      // A Space named "Personal" is searched by in:personal, and untargeted items route there too
       const { space: personal } = core.createSpace({ name: "Personal", template: "life_area" });
       const inPersonal = core.createItem({ spaceId: personal.id, title: "Buy milk" });
       const loose = core.createItem({ spaceId: null, type: "task", title: "Loose milk item" });
       const parsedPersonal = parseSearchQuery("in:personal milk", [personal, work, home]);
       expect(parsedPersonal.spaceId).toBe(personal.id);
       expect(
-        core.search(parsedPersonal.textQuery, { spaceId: parsedPersonal.spaceId }).map((h) => h.id),
-      ).toEqual([inPersonal.id]);
+        core
+          .search(parsedPersonal.textQuery, { spaceId: parsedPersonal.spaceId })
+          .map((h) => h.id)
+          .sort(),
+      ).toEqual([inPersonal.id, loose.id].sort());
 
-      const parsedNone = parseSearchQuery("in:none milk", [personal, work, home]);
-      expect(parsedNone.spaceId).toBeNull();
-      expect(
-        core.search(parsedNone.textQuery, { spaceId: parsedNone.spaceId }).map((h) => h.id),
-      ).toEqual([loose.id]);
-
-      // Per-Space Agents error for unspaced items says "No Space", not "personal"
+      // Per-Space Agents error for an item in Personal names its Space cleanly
       core.setModuleConfig("agents", { globalMode: "per_space" });
       expect(() =>
         core.handoffItemToAgent({ itemId: loose.id, instructions: "Help with this" }),
-      ).toThrow(/No Space/);
-      expect(() =>
-        core.handoffItemToAgent({ itemId: loose.id, instructions: "Help with this" }),
-      ).not.toThrow(/personal/i);
+      ).toThrow(/Personal/);
     } finally {
       core.close();
     }
@@ -871,13 +865,16 @@ describe("Wave 23 (v1.6.0) Core: Hardening, Structured Search, Space Overview, F
           args[1] === "prs" ? JSON.stringify([prFallback]) : JSON.stringify([issueFallback]),
       });
       expect(fallbackRes.created).toBe(2);
+      const personalSpaceId = core.peekDefaultSpaceId();
+      expect(personalSpaceId).toBeTruthy();
       expect(core.findExternalItemByRef("sense", "gh:pr:acme/shop#801")).toMatchObject({
-        spaceId: null,
+        spaceId: personalSpaceId,
         type: "task",
       });
       expect(core.findExternalItemByRef("sense", "gh:issue:acme/shop#802")).toMatchObject({
-        spaceId: null,
-        type: "intake",
+        spaceId: personalSpaceId,
+        listId: core.getInboxList()?.list.id,
+        type: "task",
       });
 
       // Repeating GitHub item and parent with open nested subtask are NOT auto-completed when stale

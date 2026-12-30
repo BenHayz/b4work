@@ -97,7 +97,29 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(42);
+      expect(liveMigs).toBe(43);
+      // Verify core:33 enforced strict Space root (zero null space_id or list_id)
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM items WHERE space_id IS NULL OR list_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM pages WHERE space_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          core.conn.db
+            .prepare("SELECT COUNT(*) AS cnt FROM habits WHERE space_id IS NULL")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
       // Verify core:31 + core:32 migrated to pure Space -> Lists and attached all Space items cleanly
       expect(
         core.conn.db
@@ -171,7 +193,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
       expect((bootstrap.smartViews ?? []).map((v) => v.name)).toContain("Home Errands");
 
       const exported = buildWorkspaceJsonExport(core);
-      expect(exported.spaces.length).toBe(5);
+      expect(exported.spaces.length).toBe(6);
       expect(exported.items.length).toBe(248);
       expect(exported.pages.length).toBe(3);
       expect(exported.pageRevisions).toBeUndefined();
@@ -450,10 +472,10 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
       expect(rentTent.spaceId).toBe(shop.id);
       expect(rentTent.statusId).toBe(shopCanceled.id);
 
-      // Case 2: Sort the cellar's subtask moved to No Space
+      // Case 2: Sort the cellar's subtask moved with it into Personal Space
       expect(labelBoxes.parentId).toBe(sortCellar.id);
-      expect(labelBoxes.spaceId).toBeNull();
-      expect(labelBoxes.statusId).toBeNull();
+      expect(labelBoxes.spaceId).toBe(sortCellar.spaceId);
+      expect(labelBoxes.spaceId).toBeTruthy();
 
       // Case 3: Buy the paint (moved intentionally to Shop in 1.7.0) STAYS in Shop with parentId: null!
       expect(paintFence.spaceId).toBe(home.id);

@@ -32,6 +32,7 @@ import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.t
 import { createItemComment } from "./comments.ts";
 import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
+import { peekDefaultSpaceId } from "./inbox.ts";
 import { getItemChats } from "./itemChats.ts";
 import { getSetBy, listHandovers } from "./itemEvents.ts";
 import {
@@ -43,7 +44,11 @@ import {
   namesAgent,
 } from "./itemOwnership.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
-import { formatModuleDisabledMessage, getAgentAccess } from "./modules.ts";
+import {
+  assertAgentsAllowedForUntargetedAgent,
+  formatModuleDisabledMessage,
+  getAgentAccess,
+} from "./modules.ts";
 import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
@@ -401,8 +406,14 @@ export function askHuman(
       );
     } else {
       if (actor.type === "agent" && !options.humanApproved) {
-        ctx.assertAgentsAllowedForAgent(input.spaceId ?? null);
-        assertSpaceNotArchivedForAgent(ctx, input.spaceId ?? null, options);
+        if (input.spaceId) {
+          ctx.assertAgentsAllowedForAgent(input.spaceId);
+          assertSpaceNotArchivedForAgent(ctx, input.spaceId, options);
+        } else {
+          const candidateSpaceId = peekDefaultSpaceId(ctx);
+          assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
+          assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
+        }
       }
       item = createItem(
         ctx,

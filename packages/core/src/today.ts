@@ -283,12 +283,10 @@ export function getTodaySummary(
          WHERE i.deleted_at IS NULL
            AND i.archived_at IS NULL
            AND i.completed_at IS NULL
-           AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
+           AND sp.deleted_at IS NULL
+           AND sp.archived_at IS NULL
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
-           AND (
-             (i.space_id IS NULL AND i.type != 'intake' AND i.scheduled_for IS NULL)
-             OR i.waiting_on = 'date'
-           )
+           AND i.waiting_on = 'date'
            ${scope.sql}`,
       )
       .get(...scope.params) as { cnt: number }

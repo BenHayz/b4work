@@ -661,7 +661,6 @@ describe("Today", () => {
         "Urgent and high priority",
         "Intake",
         "Garden",
-        "No Space",
       ]);
 
       find.mockResolvedValue(itemPage([]));

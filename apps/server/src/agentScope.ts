@@ -315,8 +315,18 @@ export function filterBootstrapForAgent(
         }
       : undefined;
 
+  const inboxListId =
+    payload.inboxListId &&
+    (() => {
+      const list = core.getList(payload.inboxListId);
+      return list !== null && access.canAccessSpace(list.spaceId);
+    })()
+      ? payload.inboxListId
+      : null;
+
   return {
     ...publicPayload,
+    inboxListId,
     backupProblem: null,
     backupCopyProblem: null,
     githubSyncProblem: null,

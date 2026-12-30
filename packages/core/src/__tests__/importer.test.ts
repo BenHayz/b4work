@@ -1361,11 +1361,11 @@ describe("Wave 12D: Universal Local Importer", () => {
         content: payload,
         targetSpaceId: null,
       });
-      expect(dstNoSpace.listItems({ spaceId: null }).some((i) => i.title === "Canceled item")).toBe(
-        false,
-      );
+      expect(
+        dstNoSpace.listItems({ includeCompleted: false }).some((i) => i.title === "Canceled item"),
+      ).toBe(false);
       const canceledNoSpace = dstNoSpace
-        .listItems({ spaceId: null, includeCompleted: true, includeArchived: true })
+        .listItems({ includeCompleted: true, includeArchived: true })
         .find((i) => i.title === "Canceled item");
       expect(canceledNoSpace?.archivedAt).toBeTruthy();
       expect(canceledNoSpace?.meta.canceledStatusFallback).toBe(true);
@@ -1660,7 +1660,8 @@ describe("Wave 12D: Universal Local Importer", () => {
         type: "intake",
         title: "Untriaged thought",
       });
-      expect(intakeItem.type).toBe("intake");
+      expect(intakeItem.type).toBe("task");
+      expect(intakeItem.listId).toBe(src.getInboxList()?.list.id);
       const spaceGoal = src.createItem({
         spaceId: sp.space.id,
         type: "goal",
@@ -1738,9 +1739,13 @@ describe("Wave 12D: Universal Local Importer", () => {
       expect(dstSpawned?.meta.recurrenceSeriesId).toBe(dstRoot?.id);
       expect(dstSpawned?.meta.spawnedFromItemId).toBe(dstRoot?.id);
 
-      // Personal Later task kept type: "task" (NOT converted back into Intake!), Intake kept "intake", Goals kept "goal"!
+      // Personal Later task stayed outside Intake, Intake item stayed in Inbox list, Goals kept "goal"!
       expect(dst.getItem(personalLaterTask.id)?.type).toBe("task");
-      expect(dst.getItem(intakeItem.id)?.type).toBe("intake");
+      expect(dst.getItem(intakeItem.id)?.type).toBe("task");
+      expect(dst.listItems({ intakeOnly: true }).map((i) => i.id)).toContain(intakeItem.id);
+      expect(dst.listItems({ intakeOnly: true }).map((i) => i.id)).not.toContain(
+        personalLaterTask.id,
+      );
       expect(dst.getItem(spaceGoal.id)?.type).toBe("goal");
       expect(dst.getItem(personalGoal.id)?.type).toBe("goal");
 
@@ -1900,7 +1905,6 @@ describe("Wave 12D: Universal Local Importer", () => {
         targetSpaceId: null,
       });
       const all = noSpace.listItems({
-        spaceId: null,
         includeCompleted: true,
         includeArchived: true,
       });

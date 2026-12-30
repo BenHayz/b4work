@@ -128,7 +128,7 @@ describe("a search", () => {
 
   it("lists what the filters ask for without any words, the last changed first", () => {
     const { space } = core.createSpace({ name: "Home", template: "life_area" });
-    add("Outside");
+    const outside = add("Outside");
     const first = add("First", { spaceId: space.id, priority: "high" });
     write("Notes", "Text", space.id);
     add("Second", { spaceId: space.id });
@@ -138,7 +138,9 @@ describe("a search", () => {
     expect(titles(core.search("", { priority: "high" }))).toEqual(["First"]);
     finish(first.id);
     expect(titles(core.search("", { status: "done" }))).toEqual(["First"]);
-    expect(titles(core.search("", { spaceId: null, status: "open" }))).toEqual(["Outside"]);
+    expect(titles(core.search("", { spaceId: outside.spaceId, status: "open" }))).toEqual([
+      "Outside",
+    ]);
     expect(core.search("")).toEqual([]);
     expect(core.search("", { includeArchived: true })).toEqual([]);
   });
@@ -395,17 +397,22 @@ describe("searching habits and their daily notes (#126)", () => {
 
 describe("search scaling, pagination bounds, comment CTE filtering, and updated_at index", () => {
   it("stops pagination cleanly at the 2,000-result cap without an infinite empty-page loop", () => {
+    const { space } = core.createSpace({ name: "Bench", template: "project" });
+    const defaultList = core.listLists(space.id)[0];
+    if (!defaultList) throw new Error("Expected default list");
     core.runInTransaction(() => {
       const stmt = core.conn.db.prepare(
         `INSERT INTO items
-          (id, space_id, type, title, description, priority, position, version, created_at, updated_at)
-         VALUES (?, NULL, 'task', ?, ?, 'none', 'a0', 1, ?, ?)`,
+          (id, space_id, list_id, type, title, description, priority, position, version, created_at, updated_at)
+         VALUES (?, ?, ?, 'task', ?, ?, 'none', 'a0', 1, ?, ?)`,
       );
       for (let i = 0; i < 2050; i += 1) {
         const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
         const ts = new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
         stmt.run(
           id,
+          space.id,
+          defaultList.id,
           `Beacon task ${String(i).padStart(4, "0")}`,
           `Body copy for beacon entry ${i}`,
           ts,

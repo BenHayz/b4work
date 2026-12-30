@@ -57,22 +57,19 @@ export function ItemFields(
             <ActionPicker
               id={id}
               label="Space"
-              placeholder="No Space"
+              placeholder="Choose Space"
               searchPlaceholder="Filter spaces…"
               variant="quiet"
               isEmpty={!item.spaceId}
-              value={item.spaceId ?? ""}
-              options={[
-                { value: "", label: "No Space" },
-                ...pickableSpaces(bootstrap.spaces, item.spaceId).map(({ space }) => ({
-                  value: space.id,
-                  label: space.archivedAt ? `${space.name} (archived)` : space.name,
-                  color: space.color,
-                })),
-              ]}
+              value={item.spaceId}
+              options={pickableSpaces(bootstrap.spaces, item.spaceId).map(({ space }) => ({
+                value: space.id,
+                label: space.archivedAt ? `${space.name} (archived)` : space.name,
+                color: space.color,
+              }))}
               onSelect={(spaceId) => {
                 const chosen = bootstrap.spaces.find(({ space }) => space.id === spaceId);
-                actions.moveToSpace(item, chosen?.space ?? null, entry?.space ?? null);
+                if (chosen) actions.moveToSpace(item, chosen.space, entry?.space ?? null);
               }}
             />
           )}

@@ -18,20 +18,11 @@ describe("parseSearchQuery Space resolution", () => {
     expect(bySpace.chips[0]?.label).toBe("In Personal");
   });
 
-  it("resolves in:none and in:intake to unspaced items even when a Personal Space exists", () => {
-    for (const token of ["in:none", "space:none", "in:intake", "space:intake"]) {
-      const parsed = parseSearchQuery(`${token} loose`, [PERSONAL, WORK]);
-      expect(parsed.spaceId, token).toBeNull();
-      expect(parsed.textQuery, token).toBe("loose");
-      expect(parsed.chips[0]?.label, token).toBe("In no Space");
-    }
-  });
-
-  it("falls back to unspaced items for in:personal when no Space named Personal exists", () => {
-    const parsed = parseSearchQuery("in:personal loose", [WORK]);
-    expect(parsed.spaceId).toBeNull();
-    expect(parsed.textQuery).toBe("loose");
-    expect(parsed.chips[0]?.label).toBe("In no Space");
+  it("treats unknown space names like in:none as plain search text now that every item belongs to a Space", () => {
+    const parsed = parseSearchQuery("in:none loose", [PERSONAL, WORK]);
+    expect(parsed.spaceId).toBeUndefined();
+    expect(parsed.textQuery).toBe("in:none loose");
+    expect(parsed.chips).toEqual([]);
   });
 });
 
@@ -66,14 +57,6 @@ describe("parseSearchQuery multi-label #name resolution (#103)", () => {
     expect(inHome.spaceId).toBe(HOME.id);
     expect(inHome.labelIds).toEqual([HOME_PHONE.id, GLOBAL_PHONE.id]);
     expect(inHome.labelId).toBe(HOME_PHONE.id);
-
-    const inNone = parseSearchQuery(
-      "in:none #phone",
-      [HOME, SHOP],
-      [HOME_PHONE, SHOP_PHONE, GLOBAL_PHONE],
-    );
-    expect(inNone.spaceId).toBeNull();
-    expect(inNone.labelIds).toEqual([GLOBAL_PHONE.id]);
   });
 });
 

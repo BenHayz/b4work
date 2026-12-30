@@ -22,9 +22,11 @@ import { B4WorkError } from "./errors.ts";
 import { listEvents } from "./events.ts";
 import { getFirstSteps, startFirstSteps } from "./firstSteps.ts";
 import { getActiveFocusSession } from "./focus.ts";
+import { buildIntakeSql, INBOX_LIST_ID_KEY, readInboxListId } from "./inbox.ts";
 import { listChatItemIds, listWaitingReplyItemIds } from "./itemChats.ts";
 import { ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import { listLabels } from "./labels.ts";
+import { createList } from "./lists.ts";
 import { omitLargeStrings } from "./mappers.ts";
 import { applyPreset, buildAgentScopeSql, getAgentAccess } from "./modules.ts";
 import { countPages } from "./pages.ts";
@@ -77,7 +79,7 @@ export function completeOnboarding(
     }
 
     if (input.seedStarterSpaces && listSpaces(ctx).length === 0) {
-      createSpace(
+      const { space: personal } = createSpace(
         ctx,
         {
           name: "Personal",
@@ -86,6 +88,16 @@ export function completeOnboarding(
         },
         options,
       );
+      const personalInbox = createList(
+        ctx,
+        {
+          spaceId: personal.id,
+          name: "Inbox",
+          color: "#6366f1",
+        },
+        options,
+      );
+      writeAppState(ctx, INBOX_LIST_ID_KEY, personalInbox.id);
       createSpace(
         ctx,
         {
@@ -153,29 +165,33 @@ export function countBootstrapItems(
   const scope = buildItemScopeClause(agentSpaceScope);
 
   const agentsEnabledSql = buildAgentScopeSql(getAgentAccess(ctx).scope, "i.space_id");
+  const intakeSql = buildIntakeSql(ctx, { useJoinedParentTopLevel: true });
 
   // Single-pass conditional aggregate collapsing 7 item COUNT(*) scans into 1!
   const itemCounts = ctx.conn.db
     .prepare(
       `SELECT
          COUNT(*) AS open_items,
-         COALESCE(SUM(CASE WHEN i.type = 'intake' AND i.space_id IS NULL THEN 1 ELSE 0 END), 0) AS intake_count,
+         COALESCE(SUM(CASE WHEN ${intakeSql.sql} THEN 1 ELSE 0 END), 0) AS intake_count,
          COALESCE(SUM(CASE WHEN i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ? THEN 1 ELSE 0 END), 0) AS today_count,
          COALESCE(SUM(CASE WHEN (i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?) OR i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS today_attention_count,
          COALESCE(SUM(CASE WHEN i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS needs_me_count,
          COALESCE(SUM(CASE WHEN i.waiting_on = 'agent' AND ${agentsEnabledSql.sql} THEN 1 ELSE 0 END), 0) AS waiting_on_agents_count,
-         COALESCE(SUM(CASE WHEN (i.space_id IS NULL AND i.type != 'intake' AND i.scheduled_for IS NULL) OR i.waiting_on = 'date' THEN 1 ELSE 0 END), 0) AS later_count
+         COALESCE(SUM(CASE WHEN i.waiting_on = 'date' THEN 1 ELSE 0 END), 0) AS later_count
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
-         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
+         AND sp.deleted_at IS NULL
+         AND sp.archived_at IS NULL
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          ${scope.sql}`,
     )
     .get(
+      ...intakeSql.params,
       todayDateKey,
       todayDateKey,
       todayDateKey,
@@ -369,6 +385,7 @@ export function getBootstrap(
     requireBrowserToken: readAppState<boolean>(ctx, REQUIRE_BROWSER_TOKEN_KEY) === true,
     reminderSettings: getReminderSettings(ctx),
     dailyCapacityMinutes: readDailyCapacityMinutes(ctx),
+    inboxListId: readInboxListId(ctx),
     counts: {
       intake: intakeCount,
       today: todayCount,

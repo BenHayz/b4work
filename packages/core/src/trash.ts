@@ -22,6 +22,7 @@ import { scrubSqliteStorage, withSecureDelete } from "./db.ts";
 import { B4WorkError } from "./errors.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
 import { applyHabitFieldMap, assertHabitsEnabledForScope, getHabitRaw } from "./habits.ts";
+import { readInboxListId } from "./inbox.ts";
 import {
   applyItemFieldMap,
   assertNoDependencyCycle,
@@ -161,10 +162,12 @@ export function listTrash(
   const entries: TrashEntry[] = [];
 
   if (!filter.entityType || filter.entityType === "item") {
+    const inboxListId = readInboxListId(ctx);
     const where: string[] = ["i.deleted_at IS NOT NULL"];
     const params: Array<string | number> = [];
-    if (!intakeEnabled) {
-      where.push("(i.space_id IS NOT NULL OR i.type != 'intake')");
+    if (!intakeEnabled && inboxListId) {
+      where.push("(i.list_id != ? OR i.scheduled_for IS NOT NULL OR i.waiting_on = 'date')");
+      params.push(inboxListId);
     }
     if (prefixLike) {
       where.push("LOWER(i.id) LIKE ? ESCAPE '\\'");
@@ -176,7 +179,7 @@ export function listTrash(
       );
       params.push(likeParam, likeParam, likeParam, likeParam, likeParam, likeParam);
     }
-    const sql = `SELECT i.id, i.title, i.space_id, i.parent_id, i.type, i.priority, i.deleted_at,
+    const sql = `SELECT i.id, i.title, i.space_id, i.list_id, i.scheduled_for, i.waiting_on, i.parent_id, i.type, i.priority, i.deleted_at,
             p.title AS parent_title, p.deleted_at AS parent_deleted_at
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
@@ -189,6 +192,9 @@ export function listTrash(
       id: string;
       title: string;
       space_id: string | null;
+      list_id: string | null;
+      scheduled_for: string | null;
+      waiting_on: string | null;
       parent_id: string | null;
       type: string;
       priority: string;
@@ -199,12 +205,17 @@ export function listTrash(
 
     for (const r of rows) {
       const sp = r.space_id ? spaceMap.get(r.space_id) : undefined;
-      const meta =
-        r.type === "intake"
-          ? "Intake"
-          : r.priority && r.priority !== "none"
-            ? `${r.type} · ${r.priority}`
-            : r.type;
+      const isIntake = Boolean(
+        inboxListId &&
+          r.list_id === inboxListId &&
+          r.scheduled_for === null &&
+          r.waiting_on !== "date",
+      );
+      const meta = isIntake
+        ? "Intake"
+        : r.priority && r.priority !== "none"
+          ? `${r.type} · ${r.priority}`
+          : r.type;
       entries.push({
         entityType: "item",
         id: r.id,
@@ -1132,7 +1143,13 @@ function restoreSingleItemRecord(
   options: MutationOptions,
   warnings: string[],
 ): void {
-  if (item.spaceId === null && item.type === "intake") {
+  const inboxListId = readInboxListId(ctx);
+  if (
+    inboxListId &&
+    item.listId === inboxListId &&
+    item.scheduledFor === null &&
+    item.waitingOn !== "date"
+  ) {
     ctx.assertModuleEnabled("intake");
   }
   if (item.spaceId !== null && !ctx.getSpace(item.spaceId)) {
@@ -2114,7 +2131,40 @@ export function purgeFromTrash(
           ]);
           deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
 
-          ctx.conn.db.prepare("UPDATE items SET list_id = NULL WHERE list_id = ?").run(list.id);
+          // Reassign any remaining trashed items pointing to this list to another list in the
+          // same Space so purging the list never fails NOT NULL or silently drops trashed items.
+          const fallbackList = ctx.conn.db
+            .prepare(
+              `SELECT id FROM lists
+               WHERE space_id = ? AND id != ?
+               ORDER BY (deleted_at IS NOT NULL) ASC, (archived_at IS NOT NULL) ASC, position ASC, created_at ASC
+               LIMIT 1`,
+            )
+            .get(list.spaceId, list.id) as { id: string } | undefined;
+          if (fallbackList) {
+            ctx.conn.db
+              .prepare("UPDATE items SET list_id = ? WHERE list_id = ?")
+              .run(fallbackList.id, list.id);
+          } else {
+            const orphanItemIds = (
+              ctx.conn.db.prepare("SELECT id FROM items WHERE list_id = ?").all(list.id) as Array<{
+                id: string;
+              }>
+            ).map((r) => r.id);
+            if (orphanItemIds.length > 0) {
+              const orphanJson = JSON.stringify(orphanItemIds);
+              ctx.conn.db
+                .prepare(
+                  "DELETE FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
+                )
+                .run(orphanJson);
+              ctx.conn.db
+                .prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))")
+                .run(orphanJson);
+              ctx.conn.db.exec("INSERT INTO items_fts(items_fts) VALUES('optimize');");
+            }
+          }
+          ctx.conn.db.prepare("UPDATE pages SET list_id = NULL WHERE list_id = ?").run(list.id);
           ctx.conn.db.prepare("DELETE FROM lists WHERE id = ?").run(list.id);
 
           return { entityType: "list" as const, id: list.id, title: list.name };
@@ -2451,13 +2501,6 @@ export function purgeFromTrash(
                 "UPDATE items SET parent_id = NULL WHERE parent_id IN (SELECT value FROM json_each(?))",
               )
               .run(itemIdsJson);
-          }
-          if (listIds.length > 0) {
-            ctx.conn.db
-              .prepare(
-                "UPDATE items SET list_id = NULL WHERE list_id IN (SELECT value FROM json_each(?))",
-              )
-              .run(JSON.stringify(listIds));
           }
           if (cycleIds.length > 0) {
             ctx.conn.db

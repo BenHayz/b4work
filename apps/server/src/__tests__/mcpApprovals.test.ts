@@ -187,7 +187,7 @@ describe("What agents ask approval for", () => {
         .listSpaces()
         .map(({ name }) => name)
         .sort(),
-    ).toEqual(["Kitchen", "Website"]);
+    ).toEqual(["Kitchen", "Personal", "Website"]);
     const habits = core.listHabits({ dateKey: TODAY });
     expect(habits.map(({ habit, completedToday }) => [habit.title, completedToday])).toEqual([
       ["Read", true],
@@ -534,7 +534,7 @@ describe("What agents ask approval for", () => {
     core.setModuleConfig("agents", { spaceId: books.id, enabled: false });
 
     expect(await agent.fail("list_habits", { space: "Books" })).toBe(
-      'Error: There is no Space called "Books" that agents can use. Use Website.',
+      'Error: There is no Space called "Books" that agents can use. Use Website or Personal.',
     );
     expect(
       await agent.fail("propose_action", {
@@ -542,14 +542,14 @@ describe("What agents ask approval for", () => {
         input: { space: "Books", title: "Scales" },
         title: "Add Scales",
       }),
-    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website or Personal.');
     expect(
       await agent.fail("propose_action", {
         action: "log_habit",
         input: { habitId: "Practice", space: "Books", date: TODAY, done: true },
         title: "Touch Practice",
       }),
-    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website or Personal.');
     for (const [action, input] of [
       ["log_habit", { habitId: "Practice", date: TODAY, done: true }],
       ["update_habit", { habitId: "Practice", daysPerWeek: 6 }],
@@ -560,7 +560,7 @@ describe("What agents ask approval for", () => {
       expect(err, action).not.toContain("Books");
     }
 
-    // In per_space mode, unspaced habits refuse cleanly rather than pretending not to exist
+    // In per_space mode, habits in closed Spaces (including Personal) refuse cleanly without leaking
     core.setModuleConfig("agents", { globalMode: "per_space" });
     core.setModuleConfig("agents", { spaceId, enabled: true });
     expect(
@@ -569,7 +569,7 @@ describe("What agents ask approval for", () => {
         input: { habitId: "Read", date: TODAY, done: true },
         title: "Tick Read",
       }),
-    ).toBe("Error: Agents are only turned on in chosen Spaces, not outside of Spaces.");
+    ).toBe("Error: This habit is in a Space where Agents are switched off.");
     expect(core.listProposals()).toEqual([]);
   });
 

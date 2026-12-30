@@ -372,7 +372,7 @@ describe("the list for /", () => {
 
 describe("the list for [[", () => {
   const pages = ["Our recipes", "Recipe ideas", "Recipe [old]", "Shops", "This page"].map((title) =>
-    makePage(title, { spaceId: title === "Our recipes" ? "bakery" : null }),
+    makePage(title, { spaceId: title === "Our recipes" ? "bakery" : "personal" }),
   );
   const onOpenPage = vi.fn();
 

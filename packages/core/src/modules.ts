@@ -182,6 +182,30 @@ export function assertAgentsAllowedForAgent(ctx: CoreContext, spaceId: string | 
   }
 }
 
+/**
+ * Enforces the `agents` module gate for an untargeted agent call (no explicit Space/List/parent).
+ * In `per_space` mode when the default Space does not have Agents enabled, fails closed with the
+ * generic no-Space refusal instead of leaking the default Space's name.
+ */
+export function assertAgentsAllowedForUntargetedAgent(
+  ctx: CoreContext,
+  candidateSpaceId: string | null,
+): void {
+  const globalMode = getAgentsGlobalMode(ctx);
+  if (globalMode === "disabled") {
+    assertAgentsAllowedForAgent(ctx, null);
+    return;
+  }
+  if (candidateSpaceId !== null && isModuleEnabled(ctx, "agents", candidateSpaceId)) {
+    return;
+  }
+  if (globalMode === "per_space") {
+    assertAgentsAllowedForAgent(ctx, null);
+    return;
+  }
+  assertAgentsAllowedForAgent(ctx, candidateSpaceId);
+}
+
 export function getRawModuleConfigRow(
   ctx: CoreContext,
   moduleId: ModuleId,

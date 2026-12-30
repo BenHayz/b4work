@@ -753,6 +753,7 @@ function hasLaterActiveCompletionChange(
     .prepare(
       `SELECT seq, patch_after_json FROM event_log
        WHERE entity_type = 'item' AND entity_id = ? AND seq > ?
+         AND action != 'event.undone'
          AND patch_after_json LIKE '%"completedAt"%'`,
     )
     .all(itemId, afterSeq) as Array<{ seq: number; patch_after_json: string | null }>;
@@ -1180,7 +1181,7 @@ function undoEventRow(
     undoesSeq: row.seq,
   });
 
-  if (followSubtasks) {
+  if (followSubtasks && followSubtasks.targetSpaceId !== null) {
     const followOpts: MutationOptions = {
       actor: { type: "system", id: "undo" },
       batchId: effectiveOptions.batchId,
@@ -6194,6 +6195,9 @@ function applyItemPatchReverse(
     typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
   const targetSpaceId: string | null =
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
+  if (!willBeDeleted && targetSpaceId === null) {
+    throw new B4WorkError("CONFLICT", "Can't undo this because every item now belongs to a Space.");
+  }
   const willBeHiddenInDeletedSpace =
     willBeDeleted ||
     (targetSpaceId !== null && Boolean(pendingDeletedSpaceIds?.has(targetSpaceId)));
@@ -6234,29 +6238,49 @@ function applyItemPatchReverse(
 
   let positionChangedSince = false;
   let hasNonPositionAfterFields = false;
+  let crossSpaceCompletionUndo = false;
   if (normalizedPatchAfter) {
-    if ("position" in normalizedPatchAfter) {
-      const { position: expectedPosition, ...otherAfter } = normalizedPatchAfter;
-      hasNonPositionAfterFields = Object.keys(otherAfter).length > 0;
-      assertNoPatchConflict(
-        current as unknown as Record<string, unknown>,
-        otherAfter,
-        current.title,
-      );
+    let checkAfter: Record<string, unknown> = normalizedPatchAfter;
+    if ("position" in checkAfter) {
+      const { position: expectedPosition, ...otherAfter } = checkAfter;
       positionChangedSince = current.position !== expectedPosition;
-    } else {
-      hasNonPositionAfterFields = Object.keys(normalizedPatchAfter).length > 0;
-      assertNoPatchConflict(
-        current as unknown as Record<string, unknown>,
-        normalizedPatchAfter,
-        current.title,
-      );
+      checkAfter = otherAfter;
     }
+    if (
+      !("spaceId" in checkAfter) &&
+      "completedAt" in checkAfter &&
+      "statusId" in checkAfter &&
+      typeof checkAfter.statusId === "string" &&
+      typeof current.statusId === "string" &&
+      checkAfter.statusId !== current.statusId
+    ) {
+      const afterStatus = getStatus(ctx, checkAfter.statusId);
+      const currentStatus = getStatus(ctx, current.statusId);
+      if (
+        afterStatus &&
+        currentStatus &&
+        afterStatus.spaceId !== current.spaceId &&
+        afterStatus.group === currentStatus.group
+      ) {
+        const { statusId: _movedStatus, ...withoutMovedStatus } = checkAfter;
+        checkAfter = withoutMovedStatus;
+        crossSpaceCompletionUndo = true;
+      }
+    }
+    hasNonPositionAfterFields = Object.keys(checkAfter).length > 0;
+    assertNoPatchConflict(current as unknown as Record<string, unknown>, checkAfter, current.title);
   }
 
   // Guard label, parent, cycle, and status invariants on undo/redo:
   // Record any healed fields in effectiveAfter/effectiveBefore so subsequent Redo matches!
   const appliedPatch: Record<string, unknown> = { ...normalizedPatchBefore };
+  if (
+    crossSpaceCompletionUndo &&
+    typeof appliedPatch.statusId === "string" &&
+    getStatus(ctx, appliedPatch.statusId)?.spaceId !== targetSpaceId
+  ) {
+    delete appliedPatch.statusId;
+  }
   let effectiveBefore: Record<string, unknown> | undefined;
   let effectiveAfter: Record<string, unknown> | undefined;
 
@@ -6314,9 +6338,14 @@ function applyItemPatchReverse(
           Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
         if (!listValid) {
           const fallbackList = ctx.getDefaultListForSpace(targetSpaceId);
-          const nextId = fallbackList?.id ?? null;
-          if (nextId !== effectiveListId) {
-            appliedPatch.listId = nextId;
+          if (!fallbackList) {
+            throw new B4WorkError(
+              "CONFLICT",
+              "Can't put this item back because its Space has no active list.",
+            );
+          }
+          if (fallbackList.id !== effectiveListId) {
+            appliedPatch.listId = fallbackList.id;
             effectiveAfter = appliedPatch;
             effectiveBefore = {
               ...(effectiveBefore ?? normalizedPatchAfter ?? {}),
@@ -6364,6 +6393,41 @@ function applyItemPatchReverse(
               "CONFLICT",
               "Can't undo this: its parent item is in another Space now.",
             );
+          }
+        }
+      }
+
+      if (
+        !willBeHiddenInDeletedSpace &&
+        current.deletedAt === null &&
+        targetSpaceId !== null &&
+        (targetSpaceId !== current.spaceId || "listId" in appliedPatch || !current.listId)
+      ) {
+        const effectiveListId =
+          "listId" in appliedPatch
+            ? (appliedPatch.listId as string | null)
+            : (current.listId ?? null);
+        const list =
+          typeof effectiveListId === "string" && effectiveListId
+            ? getListRaw(ctx, effectiveListId)
+            : null;
+        const listValid =
+          Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
+        if (!listValid) {
+          const fallbackList = ctx.getDefaultListForSpace(targetSpaceId);
+          if (!fallbackList) {
+            throw new B4WorkError(
+              "CONFLICT",
+              "Can't undo this because that Space has no active list.",
+            );
+          }
+          if (fallbackList.id !== effectiveListId) {
+            appliedPatch.listId = fallbackList.id;
+            effectiveAfter = appliedPatch;
+            effectiveBefore = {
+              ...(effectiveBefore ?? normalizedPatchAfter ?? {}),
+              listId: current.listId ?? null,
+            };
           }
         }
       }
@@ -6728,17 +6792,20 @@ function applyPagePatchReverse(
   }
   const willBeDeleted =
     typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
+  const targetSpaceId: string | null =
+    "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
+  if (!willBeDeleted && targetSpaceId === null) {
+    throw new B4WorkError("CONFLICT", "Can't undo this because every page now belongs to a Space.");
+  }
   if (isRestoringDeleted) {
-    const targetSpaceId =
-      "spaceId" in patchBefore ? (patchBefore.spaceId as string | null) : current.spaceId;
     if (targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
       throw new B4WorkError(
         "CONFLICT",
         "Can't put this page back because its Space is in the Trash. Restore the Space first.",
       );
     }
-  } else if (!willBeDeleted && "spaceId" in patchBefore && patchBefore.spaceId !== null) {
-    if (!ctx.getSpace(patchBefore.spaceId as string)) {
+  } else if (!willBeDeleted && targetSpaceId !== null && targetSpaceId !== current.spaceId) {
+    if (!ctx.getSpace(targetSpaceId)) {
       throw new B4WorkError(
         "CONFLICT",
         "Can't move this page back because that Space is in the Trash. Restore the Space first.",
@@ -6758,6 +6825,23 @@ function applyPagePatchReverse(
   }
   let effectiveBefore: Record<string, unknown> | undefined;
   let effectiveAfter: Record<string, unknown> | undefined;
+  if (!willBeDeleted) {
+    const effectiveListId =
+      "listId" in appliedPatch ? (appliedPatch.listId as string | null) : (current.listId ?? null);
+    if (typeof effectiveListId === "string" && effectiveListId) {
+      const list = getListRaw(ctx, effectiveListId);
+      const listValid =
+        Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
+      if (!listValid) {
+        appliedPatch.listId = null;
+        effectiveAfter = appliedPatch;
+        effectiveBefore = {
+          ...(effectiveBefore ?? patchAfter ?? {}),
+          listId: current.listId ?? null,
+        };
+      }
+    }
+  }
   if (isRestoringDeleted) {
     const effectiveLinkedItemId =
       "linkedItemId" in appliedPatch
@@ -7004,6 +7088,12 @@ function applyHabitPatchReverse(
     typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
   const targetSpaceId: string | null =
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
+  if (!willBeDeleted && targetSpaceId === null) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo this because every habit now belongs to a Space.",
+    );
+  }
   if (isRestoringDeleted) {
     if (targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
       throw new B4WorkError(

@@ -88,7 +88,8 @@ function makeSpace(id: string, name: string, slug: string): SpaceWithMeta {
 
 function makeItem(overrides: Partial<Item> & { id: string; title: string }): Item {
   return {
-    spaceId: null,
+    spaceId: "space-default",
+    listId: "list-default",
     cycleId: null,
     type: "task",
     description: "",

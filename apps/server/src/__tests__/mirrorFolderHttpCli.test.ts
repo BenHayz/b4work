@@ -253,7 +253,14 @@ describe("Markdown folder & backup folder HTTP/CLI validation (Issue #124)", () 
     // 2. Relative path export creates `<cwd>/notes` and writes the page
     const expRel = await runCli(["mirror", "export", "notes", "--db", dbPath]);
     expect(expRel.code).toBe(0);
-    const pagePath = join(cwdDir, "notes", "Pages", `cli-relative-note-${page.id.slice(0, 8)}.md`);
+    const pagePath = join(
+      cwdDir,
+      "notes",
+      "Spaces",
+      "personal",
+      "Pages",
+      `cli-relative-note-${page.id.slice(0, 8)}.md`,
+    );
     expect(existsSync(pagePath)).toBe(true);
 
     // 3. Relative path import brings back an edit cleanly

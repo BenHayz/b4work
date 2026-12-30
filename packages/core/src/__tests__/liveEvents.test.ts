@@ -13,6 +13,10 @@ describe("onEvent across processes", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "b4work-live-events-"));
     daemon = new B4WorkCore(join(dir, "state.sqlite"));
+    // Seed Personal + Inbox list once before listening so lazy Space bootstrap events aren't mixed
+    // into per-item cross-process notifications
+    const seeded = daemon.createItem({ title: "Seed" });
+    daemon.deleteItem(seeded.id);
     other = new B4WorkCore(join(dir, "state.sqlite"));
   });
 

@@ -105,11 +105,11 @@ describe("What got done", () => {
 
     it("are listed with the latest first, and all of them are counted", () => {
       const space = makeSpace("Website");
-      finish("First", at("2026-12-20"));
+      const first = finish("First", at("2026-12-20"));
       finish("Second", at(TODAY), { spaceId: space.id });
       expect(summarize().doneItems).toMatchObject([
         { title: "Second", dateKey: TODAY, spaceId: space.id, agentId: null },
-        { title: "First", dateKey: "2026-12-20", spaceId: null, agentId: null },
+        { title: "First", dateKey: "2026-12-20", spaceId: first.spaceId, agentId: null },
       ]);
 
       for (let i = 0; i < 200; i += 1) finish(`Small ${i}`, at(YESTERDAY));
@@ -374,14 +374,22 @@ describe("What got done", () => {
         "Nov kitchen",
       ]);
 
-      // No Space filter
+      // Personal Space filter (where untargeted items live) vs standalone No-Space focus sessions
+      const personalId = core.listSpaces().find((s) => s.slug === "personal")?.id;
+      const novPersonal = core.getMetricsSummary({
+        from: "2026-11-01",
+        to: "2026-11-30",
+        dateKey: TODAY,
+        spaceId: personalId,
+      });
+      expect(novPersonal.total).toMatchObject({ itemsDone: 1, focusMinutes: 0, focusSessions: 0 });
       const novLoose = core.getMetricsSummary({
         from: "2026-11-01",
         to: "2026-11-30",
         dateKey: TODAY,
         spaceId: null,
       });
-      expect(novLoose.total).toMatchObject({ itemsDone: 1, focusMinutes: 40, focusSessions: 1 });
+      expect(novLoose.total).toMatchObject({ itemsDone: 0, focusMinutes: 40, focusSessions: 1 });
 
       // Full year view (365 days)
       const fullYear = core.getMetricsSummary({
@@ -664,7 +672,10 @@ describe("What got done", () => {
       expect(
         perSpaceMode.doneItems.find((i) => i.title === "No-space current")?.agentId,
       ).toBeNull();
-      expect(perSpaceMode.spaces.find((s) => s.space === null)?.itemsDoneByAgents).toBe(0);
+      const personalId = core.listSpaces().find((s) => s.slug === "personal")?.id;
+      expect(perSpaceMode.spaces.find((s) => s.space?.id === personalId)?.itemsDoneByAgents).toBe(
+        0,
+      );
 
       // 3. Global Agents = disabled (everything redacted across Metrics & Weekly review page!)
       core.setModuleConfig("agents", { globalMode: "disabled" });

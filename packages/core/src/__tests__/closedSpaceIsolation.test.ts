@@ -1294,107 +1294,110 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
         "Agents are only turned on in chosen Spaces, not outside of Spaces.",
       );
     };
+    const expectPersonalClosedRefusal = (fn: () => unknown, desc: string) => {
+      expect(fn, desc).toThrow("Agents are switched off in Personal.");
+    };
 
     expectNoSpaceRefusal(
       () => env.core.createItem({ title: "No-space create" }, AGENT_OPTS),
       "createItem no space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.updateItem(env.personalItem.id, { priority: "low" }, AGENT_OPTS),
-      "updateItem no space",
+      "updateItem personal space",
     );
-    expectNoSpaceRefusal(
-      () => env.core.updateItem(env.openItem.id, { spaceId: null }, AGENT_OPTS),
-      "updateItem open -> no space",
+    expectPersonalClosedRefusal(
+      () => env.core.updateItem(env.openItem.id, { spaceId: env.personalItem.spaceId }, AGENT_OPTS),
+      "updateItem open -> personal/closed space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () =>
         env.core.bulkUpdateItems(
           { ids: [env.personalItem.id], patch: { priority: "low" } },
           AGENT_OPTS,
         ),
-      "bulkUpdateItems no space",
+      "bulkUpdateItems personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.duplicateItem({ id: env.personalItem.id, includeSubtasks: false }, AGENT_OPTS),
-      "duplicateItem no space",
+      "duplicateItem personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.skipRecurringOccurrence(env.personalRepeating.id, {}, AGENT_OPTS),
-      "skipRecurringOccurrence no space",
+      "skipRecurringOccurrence personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.deleteItem(env.personalItem.id, AGENT_OPTS),
-      "deleteItem no space",
+      "deleteItem personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.bulkDeleteItems({ ids: [env.personalItem.id] }, AGENT_OPTS),
-      "bulkDeleteItems no space",
+      "bulkDeleteItems personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () =>
         env.core.createItemComment(
           { itemId: env.personalItem.id, body: "Hi", kind: "note" },
           AGENT_OPTS,
         ),
-      "createItemComment no space",
+      "createItemComment personal space",
     );
     expectNoSpaceRefusal(
       () => env.core.createPage({ title: "No-space page", contentMd: "x" }, AGENT_OPTS),
       "createPage no space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.updatePage(env.personalPage.id, { title: "Edit" }, AGENT_OPTS),
-      "updatePage no space",
+      "updatePage personal space",
     );
-    expectNoSpaceRefusal(
-      () => env.core.updatePage(env.openPage.id, { spaceId: null }, AGENT_OPTS),
-      "updatePage open -> no space",
+    expectPersonalClosedRefusal(
+      () => env.core.updatePage(env.openPage.id, { spaceId: env.personalPage.spaceId }, AGENT_OPTS),
+      "updatePage open -> personal/closed space",
     );
     expectNoSpaceRefusal(
       () =>
         env.core.upsertDailyLog({ dateKey: "2026-12-24", contentMd: "No-space log" }, AGENT_OPTS),
       "upsertDailyLog no space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.deletePage(env.personalPage.id, AGENT_OPTS),
-      "deletePage no space",
+      "deletePage personal space",
     );
     expectNoSpaceRefusal(
       () => env.core.createHabit({ title: "No-space habit" }, AGENT_OPTS),
       "createHabit no space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.updateHabit(env.personalHabit.id, { title: "Edit" }, AGENT_OPTS),
-      "updateHabit no space",
+      "updateHabit personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () =>
         env.core.logHabit(
           { habitId: env.personalHabit.id, dateKey: "2026-12-24", completed: false },
           AGENT_OPTS,
         ),
-      "logHabit no space",
+      "logHabit personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.deleteHabit(env.personalHabit.id, AGENT_OPTS),
-      "deleteHabit no space",
+      "deleteHabit personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.startAgentWork({ itemId: env.personalItem.id }, AGENT_OPTS),
-      "startAgentWork no space",
+      "startAgentWork personal space",
     );
     expectNoSpaceRefusal(
       () => env.core.askHuman({ title: "No-space ask", question: "?" }, AGENT_OPTS),
       "askHuman no space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.finishAgentWork({ itemId: env.personalItem.id, summary: "Done" }, AGENT_OPTS),
-      "finishAgentWork no space",
+      "finishAgentWork personal space",
     );
-    expectNoSpaceRefusal(
+    expectPersonalClosedRefusal(
       () => env.core.undoBatch(env.personalBatchId, AGENT_OPTS),
-      "undoBatch no space",
+      "undoBatch personal space",
     );
 
     // Global disabled blocks even the Open Space

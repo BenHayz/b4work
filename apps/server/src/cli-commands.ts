@@ -1462,25 +1462,15 @@ export async function runInboxCommand(args: InboxCommandArgs): Promise<number> {
       if (!later) {
         const res = await httpJson<{ items: Item[] }>(
           conn,
-          "/api/items?spaceId=null&type=intake&includeCompleted=false&limit=200",
+          "/api/items?intake=true&includeCompleted=false&limit=200",
         );
         items = res.items;
       } else {
-        const [personalRes, waitingRes] = await Promise.all([
-          httpJson<{ items: Item[] }>(
-            conn,
-            "/api/items?spaceId=null&type=task&unscheduled=true&includeCompleted=false&limit=200",
-          ),
-          httpJson<{ items: Item[] }>(
-            conn,
-            "/api/items?waitingOn=date&includeCompleted=false&limit=200",
-          ),
-        ]);
-        const byId = new Map<string, Item>();
-        for (const it of [...personalRes.items, ...waitingRes.items]) {
-          if (!byId.has(it.id)) byId.set(it.id, it);
-        }
-        items = Array.from(byId.values());
+        const waitingRes = await httpJson<{ items: Item[] }>(
+          conn,
+          "/api/items?waitingOn=date&includeCompleted=false&limit=200",
+        );
+        items = waitingRes.items;
       }
       try {
         const spacesRes = await httpJson<{ spaces: SpaceWithMeta[] }>(conn, "/api/spaces");
@@ -1503,29 +1493,16 @@ export async function runInboxCommand(args: InboxCommandArgs): Promise<number> {
       core.assertModuleEnabled("intake");
       if (!later) {
         items = core.listItems({
-          spaceId: null,
-          type: "intake",
+          intakeOnly: true,
           includeCompleted: false,
           limit: 200,
         });
       } else {
-        const personalUnscheduled = core.listItems({
-          spaceId: null,
-          type: "task",
-          unscheduled: true,
-          includeCompleted: false,
-          limit: 200,
-        });
-        const waitingDate = core.listItems({
+        items = core.listItems({
           waitingOn: "date",
           includeCompleted: false,
           limit: 200,
         });
-        const byId = new Map<string, Item>();
-        for (const it of [...personalUnscheduled, ...waitingDate]) {
-          if (!byId.has(it.id)) byId.set(it.id, it);
-        }
-        items = Array.from(byId.values());
       }
       for (const s of core.listSpaces()) spaceNameById.set(s.id, s.name);
     } catch (err) {
@@ -3064,7 +3041,12 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
     }
 
     if (!text) {
-      const page = core.listPages({ kind: "daily_log", dateKey, spaceId, limit: 1 })[0] ?? null;
+      const targetSpaceId = spaceId ?? core.peekDefaultSpaceId("pages");
+      const page =
+        targetSpaceId !== null
+          ? (core.listPages({ kind: "daily_log", dateKey, spaceId: targetSpaceId, limit: 1 })[0] ??
+            null)
+          : null;
       if (args.json) {
         io.json({ dateKey, spaceId, source: conn.mode, page });
         return 0;

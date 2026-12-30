@@ -422,7 +422,7 @@ describe("Wave 23 (v1.6.0) server security", () => {
       ),
     ).toEqual([hit.id]);
     expect(await ids(`/api/search?spaceId=${space.id}&status=done`)).toEqual([done.id]);
-    expect(await ids("/api/search?q=auth&spaceId=null")).toEqual([personal.id]);
+    expect(await ids(`/api/search?q=auth&spaceId=${personal.spaceId}`)).toEqual([personal.id]);
     expect(await ids("/api/search?q=auth&entityType=page")).toEqual([spec.id]);
     expect(await ids("/api/search?q=auth&limit=1")).toHaveLength(1);
     expect((await get("/api/search?q=auth&priority=bogus")).status).toBe(400);

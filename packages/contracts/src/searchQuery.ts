@@ -345,11 +345,6 @@ export function parseSearchQuery(
           chips.push({ key: "space", label: `In ${matched.name}`, rawToken: tok });
           continue;
         }
-        if (val === "none" || val === "intake" || val === "personal") {
-          pushUnique(spaceIds, null);
-          chips.push({ key: "space", label: "In no Space", rawToken: tok });
-          continue;
-        }
       }
 
       if (key === "type") {

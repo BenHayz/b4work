@@ -28,11 +28,13 @@ export function formatTextEditFeedback(textEdit?: { replacements: number; lines:
 
 function describePage(page: Page, names: Names) {
   const spaceName = names.spaceName(page.spaceId);
+  const listName = page.listId ? names.listName(page.listId) : undefined;
   return {
     id: shortId(page.id),
     title: cleanLine(page.title),
     dailyLog: page.dateKey,
     space: spaceName ? cleanLine(spaceName) : undefined,
+    list: listName ? cleanLine(listName) : undefined,
     itemId: page.linkedItemId && shortId(page.linkedItemId),
     updatedAt: toLocalTime(page.updatedAt),
   };
@@ -84,7 +86,7 @@ async function findPageToRead(
   }
   const loadedNames = space ? (names ?? (await Names.load(api))) : names;
   const spaceEntry = space && loadedNames ? await loadedNames.findSpace(space) : undefined;
-  const spaceId = spaceEntry ? spaceEntry.space.id : null;
+  const spaceId = spaceEntry ? spaceEntry.space.id : "null";
   const query = {
     kind: "daily_log",
     dateKey: dailyLog,

@@ -1096,7 +1096,7 @@ export const EstimatedMinutesSchema = z.number().int().min(1).max(480);
 
 export const ItemSchema = z.object({
   id: z.string(),
-  spaceId: z.string().nullable(),
+  spaceId: z.string(),
   type: ItemTypeSchema,
   title: z.string(),
   description: z.string(),
@@ -1106,7 +1106,7 @@ export const ItemSchema = z.object({
   waitingNote: z.string().nullable(),
   agentRef: z.string().nullable(),
   repeatRule: RepeatRuleSchema.nullable(),
-  listId: z.string().nullable().optional(),
+  listId: z.string(),
   cycleId: z.string().nullable(),
   labelIds: z.array(z.string()),
   blockedByIds: z.array(z.string()),
@@ -1272,7 +1272,10 @@ export const ApproveProposalInputSchema = z.object({
 export type ApproveProposalInput = z.infer<typeof ApproveProposalInputSchema>;
 
 export const UpdateItemInputSchema = z.object({
-  spaceId: z.string().nullable().optional(),
+  spaceId: z
+    .string({ error: "Every item must belong to a Space." })
+    .min(1, "Every item must belong to a Space.")
+    .optional(),
   type: ItemTypeSchema.optional(),
   title: z.string().trim().min(1).max(240).optional(),
   description: z.string().optional(),
@@ -1285,7 +1288,10 @@ export const UpdateItemInputSchema = z.object({
   waitingNote: z.string().max(500).nullable().optional(),
   agentRef: z.string().max(500).nullable().optional(),
   repeatRule: RepeatRuleSchema.nullable().optional(),
-  listId: z.string().nullable().optional(),
+  listId: z
+    .string({ error: "Every item must belong to a List." })
+    .min(1, "Every item must belong to a List.")
+    .optional(),
   cycleId: z.string().nullable().optional(),
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   addLabelIds: z.array(z.string().min(1)).max(20).optional(),
@@ -1341,13 +1347,19 @@ export type ReorderItemsInput = z.infer<typeof ReorderItemsInputSchema>;
 
 export const BulkUpdateItemPatchSchema = z
   .object({
-    spaceId: z.string().nullable().optional(),
+    spaceId: z
+      .string({ error: "Every item must belong to a Space." })
+      .min(1, "Every item must belong to a Space.")
+      .optional(),
     parentId: z.string().nullable().optional(),
     statusId: z.string().nullable().optional(),
     priority: ItemPrioritySchema.optional(),
     waitingOn: WaitingOnSchema.nullable().optional(),
     waitingNote: z.string().max(500).nullable().optional(),
-    listId: z.string().nullable().optional(),
+    listId: z
+      .string({ error: "Every item must belong to a List." })
+      .min(1, "Every item must belong to a List.")
+      .optional(),
     cycleId: z.string().nullable().optional(),
     addLabelIds: z.array(z.string().min(1)).max(20).optional(),
     removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
@@ -1557,7 +1569,8 @@ export type PageKind = z.infer<typeof PageKindSchema>;
 
 export const PageSchema = z.object({
   id: z.string(),
-  spaceId: z.string().nullable(),
+  spaceId: z.string(),
+  listId: z.string().nullable().default(null),
   kind: PageKindSchema,
   dateKey: DateKeySchema.nullable(),
   title: z.string(),
@@ -1573,6 +1586,7 @@ export type Page = z.infer<typeof PageSchema>;
 export const CreatePageInputSchema = z.object({
   id: ExplicitEntityIdSchema.optional(),
   spaceId: z.string().nullable().optional(),
+  listId: z.string().nullable().optional(),
   kind: PageKindSchema.optional(),
   dateKey: DateKeySchema.nullable().optional(),
   title: z.string().trim().min(1).max(200),
@@ -1588,7 +1602,11 @@ export const UpdatePageInputSchema = z.object({
   find: z.string().min(1).optional(),
   replaceWith: z.string().optional(),
   everywhere: z.boolean().optional(),
-  spaceId: z.string().nullable().optional(),
+  spaceId: z
+    .string({ error: "Every page must belong to a Space." })
+    .min(1, "Every page must belong to a Space.")
+    .optional(),
+  listId: z.string().nullable().optional(),
   linkedItemId: z.string().nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
   refactorWikiLinks: z.boolean().optional(),
@@ -1858,7 +1876,7 @@ export const HabitUnitSchema = z.string().trim().max(32);
 
 export const HabitSchema = z.object({
   id: z.string(),
-  spaceId: z.string().nullable(),
+  spaceId: z.string(),
   title: z.string(),
   description: z.string(),
   targetPerWeek: z.number().int().min(1).max(7),
@@ -1952,7 +1970,10 @@ export const CreateHabitInputSchema = z.object({
 export type CreateHabitInput = z.infer<typeof CreateHabitInputSchema>;
 
 export const UpdateHabitInputSchema = z.object({
-  spaceId: z.string().nullable().optional(),
+  spaceId: z
+    .string({ error: "Every habit must belong to a Space." })
+    .min(1, "Every habit must belong to a Space.")
+    .optional(),
   title: z.string().trim().min(1).max(120).optional(),
   description: z.string().max(400).optional(),
   targetPerWeek: z.number().int().min(1).max(7).optional(),
@@ -2886,6 +2907,8 @@ export const ListItemsQuerySchema = z.object({
   topLevelOnly: z.enum(["true", "false"]).optional(),
   type: ItemTypeSchema.optional(),
   excludeType: ItemTypeSchema.optional(),
+  intake: z.enum(["true", "false"]).optional(),
+  excludeIntake: z.enum(["true", "false"]).optional(),
   priority: commaList(ItemPrioritySchema, 5).optional(),
   titleContains: z.string().max(200).optional(),
   scheduledFor: DateKeySchema.optional(),
@@ -2931,6 +2954,7 @@ export type PageSort = z.infer<typeof PageSortSchema>;
 export const ListPagesQuerySchema = z.object({
   idPrefix: ItemIdPrefixSchema.optional(),
   spaceId: z.string().optional(),
+  listId: z.string().optional(),
   kind: PageKindSchema.optional(),
   dateKey: DateKeySchema.optional(),
   linkedItemId: z.string().optional(),
@@ -3557,6 +3581,8 @@ export const BootstrapPayloadSchema = z.object({
   reminderSettings: ReminderSettingsSchema.optional(),
   /** Optional planned daily capacity in minutes (e.g. 360 for 6h), or null when unset. */
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
+  /** Configured List that backs Intake quick-capture (in any active Space), or null when unset/archived. */
+  inboxListId: z.string().nullable(),
   /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
   answeredByUser: z.array(AnsweredByUserItemSchema).optional(),
   /** Agent-only: describes partial visibility and outside-of-Space access without naming closed Spaces. */
@@ -4556,6 +4582,18 @@ export const DailyCapacitySettingsSchema = z.object({
   dailyCapacityMinutes: DailyCapacityMinutesSchema.nullable(),
 });
 export type DailyCapacitySettings = z.infer<typeof DailyCapacitySettingsSchema>;
+
+export const InboxSettingsSchema = z.object({
+  inboxListId: z.string().nullable(),
+});
+export type InboxSettings = z.infer<typeof InboxSettingsSchema>;
+
+export const UpdateInboxSettingsInputSchema = z
+  .object({
+    inboxListId: z.string().min(1).nullable(),
+  })
+  .strict();
+export type UpdateInboxSettingsInput = z.infer<typeof UpdateInboxSettingsInputSchema>;
 
 export const AuthHandoffResponseSchema = z.object({
   code: z.string().min(1),

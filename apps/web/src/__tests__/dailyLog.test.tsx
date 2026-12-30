@@ -77,7 +77,7 @@ describe("The daily log on Today", () => {
     expect(save).toHaveBeenLastCalledWith(
       {
         dateKey: TODAY,
-        spaceId: null,
+        spaceId: "space-default",
         contentMd: "Slept well and ran",
         autosave: true,
         expectedVersion: 1,
@@ -90,7 +90,7 @@ describe("The daily log on Today", () => {
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
     expect(save.mock.calls[1]?.[0]).toEqual({
       dateKey: TODAY,
-      spaceId: null,
+      spaceId: "space-default",
       contentMd: "Slept well and ran 5 km",
       expectedVersion: 2,
     });

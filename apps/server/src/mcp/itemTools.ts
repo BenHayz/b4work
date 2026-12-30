@@ -200,8 +200,8 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
     labelId,
     cycleId: input.cycle ? names.findCycle(space, input.cycle).id : input.cycle,
     waitingOn: input.waitingOn?.map((who) => (who === "nobody" ? "none" : toWaitingOn(who))),
-    type: input.intake === true ? "intake" : undefined,
-    excludeType: input.intake === false ? "intake" : undefined,
+    intake: input.intake === true ? true : undefined,
+    excludeIntake: input.intake === false ? true : undefined,
     // Only with both days does B4Work count the due date too
     scheduledFrom: from ?? (to && "1970-01-01"),
     scheduledTo: to ?? (from && MAX_DATE_KEY),
@@ -462,11 +462,21 @@ export const createItem = defineTool({
       };
     }
     const { result, batchId } = change;
-    if ("id" in result) return { ...describeItem(result, names), batchId };
+    const firstSpaceId =
+      "id" in result
+        ? result.spaceId
+        : "totalCount" in result
+          ? result.items[0]?.spaceId
+          : result.item.spaceId;
+    const describeNames =
+      (firstSpaceId && !names.space(firstSpaceId)) || (!names.inboxListId && !input.space)
+        ? await Names.load(api)
+        : names;
+    if ("id" in result) return { ...describeItem(result, describeNames), batchId };
     if ("totalCount" in result) {
       if (input.items === undefined && result.items.length === 1 && result.items[0]) {
         return {
-          ...describeItem(result.items[0], names),
+          ...describeItem(result.items[0], describeNames),
           subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),
           batchId,
         };
@@ -494,7 +504,7 @@ export const createItem = defineTool({
           const subs = subtasksByParent.get(item.id) ?? [];
           return {
             ...(k && explicitKeys.has(k) ? { key: k } : {}),
-            ...describeItem(item, names),
+            ...describeItem(item, describeNames),
             ...(subs.length > 0
               ? {
                   subtasks: subs.map((s) => {
@@ -513,7 +523,7 @@ export const createItem = defineTool({
       };
     }
     return {
-      ...describeItem(result.item, names),
+      ...describeItem(result.item, describeNames),
       subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),
       subtasksLeftOut: result.truncatedSubtaskCount || undefined,
       batchId,

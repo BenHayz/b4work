@@ -9,6 +9,7 @@ import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import { CycleDialog } from "../modules/cycles/CycleDialog.tsx";
 import { HabitDialog } from "../modules/habits/HabitDialog.tsx";
 import { TemplateDialog } from "../space-settings/TemplateDialog.tsx";
+import { makeSpace } from "./fixtures.tsx";
 import { click, openPanel, textbox } from "./openPanel.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 
@@ -335,10 +336,11 @@ describe("dirty multi-field dialog close confirmation and beforeunload (#194)", 
   it("protects dirty HabitDialog and CycleDialog on Escape, Cancel, and beforeunload", () => {
     function HabitHarness() {
       const [open, setOpen] = useState(true);
+      const personal = makeSpace("personal", "Personal").space;
       return open ? (
         <HabitDialog
-          start={{ title: "", targetPerWeek: 7, spaceId: null, color: "#3b82f6" }}
-          spaces={[null]}
+          start={{ title: "", targetPerWeek: 7, spaceId: personal.id, color: "#3b82f6" }}
+          spaces={[personal]}
           onClose={() => setOpen(false)}
         />
       ) : (

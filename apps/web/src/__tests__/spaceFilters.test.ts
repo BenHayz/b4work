@@ -11,6 +11,7 @@ function makeItem(overrides: Partial<Item> = {}): Item {
   return {
     id: "item-1",
     spaceId: "space-catering",
+    listId: "list-general",
     type: "task",
     title: "Museum gala",
     description: "",

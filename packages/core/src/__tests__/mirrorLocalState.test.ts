@@ -299,7 +299,7 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
         expect(core1.getPage(planId)?.version).toBe(2);
         expect(core2.getPage(planId)?.version).toBe(2);
 
-        const planRel = join("Pages", `plan-${planId.slice(0, 8)}.md`);
+        const planRel = join("Spaces", "personal", "Pages", `plan-${planId.slice(0, 8)}.md`);
 
         // Export on computer #2 MUST NOT overwrite computer #1's text!
         const exp2 = exportVaultMirror(core2, vaultDir);
@@ -345,10 +345,10 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
 
     copySqliteDb(db1Path, db2Path);
 
-    const oldAlphaRel = join("Pages", `old-alpha-${pageAId.slice(0, 8)}.md`);
-    const newAlphaRel = join("Pages", `new-alpha-${pageAId.slice(0, 8)}.md`);
-    const oldBetaRel = join("Pages", `old-beta-${pageBId.slice(0, 8)}.md`);
-    const newBetaRel = join("Pages", `new-beta-${pageBId.slice(0, 8)}.md`);
+    const oldAlphaRel = join("Spaces", "personal", "Pages", `old-alpha-${pageAId.slice(0, 8)}.md`);
+    const newAlphaRel = join("Spaces", "personal", "Pages", `new-alpha-${pageAId.slice(0, 8)}.md`);
+    const oldBetaRel = join("Spaces", "personal", "Pages", `old-beta-${pageBId.slice(0, 8)}.md`);
+    const newBetaRel = join("Spaces", "personal", "Pages", `new-beta-${pageBId.slice(0, 8)}.md`);
 
     core1 = new B4WorkCore(db1Path);
     const core2 = new B4WorkCore(db2Path);
@@ -473,7 +473,8 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
 
       expect(core2.getPage(workPage.id)?.spaceId).toBe(spWork2.space.id);
       expect(core2.getPage(workPage.id)?.contentMd).toBe("Work milestones");
-      expect(core2.getPage(secretPage.id)?.spaceId).toBeNull(); // fallback to No Space when Space doesn't exist here
+      const personalSpace2 = core2.listSpaces().find((s) => s.slug === "personal");
+      expect(core2.getPage(secretPage.id)?.spaceId).toBe(personalSpace2?.id); // fallback to Personal Space when Space doesn't exist here
       expect(core2.getPage(globalPage.id)?.contentMd).toBe("Handbook v1");
       expect(core2.getPage(dailyPage.id)?.kind).toBe("daily_log");
       expect(core2.getPage(dailyPage.id)?.dateKey).toBe("2026-12-22");
@@ -515,7 +516,7 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
       expect(exp2Edit.pagesWritten).toBe(1);
       const exp1Check = exportVaultMirror(core1, vaultDir);
       expect(exp1Check.preservedDirtyFiles).toEqual([
-        join("Pages", `handbook-${globalPage.id.slice(0, 8)}.md`),
+        join("Spaces", "personal", "Pages", `handbook-${globalPage.id.slice(0, 8)}.md`),
       ]);
       const imp1Accept = importVaultMirror(core1, vaultDir, { force: true });
       expect(imp1Accept.pagesUpdated).toBe(1);
@@ -652,7 +653,12 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
 
       core1.updatePage(pEdit.id, { contentMd: "v2 in DB" });
       core1.deletePage(pDel.id);
-      const dirtyRel = join("Pages", `hand-edited-${pDirty.id.slice(0, 8)}.md`);
+      const dirtyRel = join(
+        "Spaces",
+        "personal",
+        "Pages",
+        `hand-edited-${pDirty.id.slice(0, 8)}.md`,
+      );
       writeFileSync(
         join(vaultDir, dirtyRel),
         `${readFileSync(join(vaultDir, dirtyRel), "utf8")}\nObsidian edit`,
@@ -661,23 +667,42 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
 
       const exp = exportVaultMirror(core1, vaultDir);
       expect(exp.removedStaleFiles).toEqual([
-        join("Pages", `deleted-in-db-${pDel.id.slice(0, 8)}.md`),
+        join("Spaces", "personal", "Pages", `deleted-in-db-${pDel.id.slice(0, 8)}.md`),
       ]);
       expect(exp.preservedDirtyFiles).toEqual([dirtyRel]);
       expect(exp.unknownPageFiles).toEqual([
-        join("Pages", `other-mac-page-${fPage.id.slice(0, 8)}.md`),
+        join("Spaces", "personal", "Pages", `other-mac-page-${fPage.id.slice(0, 8)}.md`),
       ]);
       expect(exp.unknownItemFiles).toEqual([
-        join("No Space", `other-mac-item-${fItem.id.slice(0, 8)}.md`),
+        join("Spaces", "personal", "Items", `other-mac-item-${fItem.id.slice(0, 8)}.md`),
       ]);
       expect(
-        readFileSync(join(vaultDir, "Pages", `edited-in-db-${pEdit.id.slice(0, 8)}.md`), "utf8"),
+        readFileSync(
+          join(vaultDir, "Spaces", "personal", "Pages", `edited-in-db-${pEdit.id.slice(0, 8)}.md`),
+          "utf8",
+        ),
       ).toContain("v2 in DB");
-      expect(existsSync(join(vaultDir, "Pages", `other-mac-page-${fPage.id.slice(0, 8)}.md`))).toBe(
-        true,
-      );
       expect(
-        existsSync(join(vaultDir, "No Space", `other-mac-item-${fItem.id.slice(0, 8)}.md`)),
+        existsSync(
+          join(
+            vaultDir,
+            "Spaces",
+            "personal",
+            "Pages",
+            `other-mac-page-${fPage.id.slice(0, 8)}.md`,
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        existsSync(
+          join(
+            vaultDir,
+            "Spaces",
+            "personal",
+            "Items",
+            `other-mac-item-${fItem.id.slice(0, 8)}.md`,
+          ),
+        ),
       ).toBe(true);
     } finally {
       core1.close();

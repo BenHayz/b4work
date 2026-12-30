@@ -42,6 +42,7 @@ import { scrubSqliteStorage, withSecureDelete } from "./db.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { excerptAroundLink } from "./excerpts.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
+import { ensureDefaultSpace, peekDefaultSpaceId } from "./inbox.ts";
 import { createItemTitleResolver } from "./itemBacklinks.ts";
 import {
   buildSafeFtsQuery,
@@ -53,7 +54,12 @@ import {
   type PageRow,
   toIdRange,
 } from "./mappers.ts";
-import { formatModuleDisabledMessage, getAgentAccess, isModuleEnabledForScope } from "./modules.ts";
+import {
+  assertAgentsAllowedForUntargetedAgent,
+  formatModuleDisabledMessage,
+  getAgentAccess,
+  isModuleEnabledForScope,
+} from "./modules.ts";
 import { listAllUserPageTemplatesForExport, updateUserPageTemplate } from "./pageTemplates.ts";
 import {
   applySpaceFieldMap,
@@ -117,19 +123,25 @@ export function listSameSpaceLinkedDocPages(
 export function movePageToSpace(
   ctx: CoreContext,
   page: Page,
-  nextSpaceId: string | null,
+  nextSpaceId: string,
   options: MutationOptions,
 ): Page {
   if (page.spaceId === nextSpaceId) return page;
-  const updated = applyPageFieldMap(ctx, page, { spaceId: nextSpaceId });
+  const patchBefore: Record<string, unknown> = { spaceId: page.spaceId };
+  const patchAfter: Record<string, unknown> = { spaceId: nextSpaceId };
+  if (page.listId !== null) {
+    patchBefore.listId = page.listId;
+    patchAfter.listId = null;
+  }
+  const updated = applyPageFieldMap(ctx, page, patchAfter);
   ctx.recordEvent({
     options,
     action: "page.updated",
     entityType: "page",
     entityId: page.id,
     summary: `Updated page "${updated.title}"`,
-    patchBefore: { spaceId: page.spaceId },
-    patchAfter: { spaceId: nextSpaceId },
+    patchBefore,
+    patchAfter,
   });
   return updated;
 }
@@ -180,10 +192,19 @@ function buildPageFilterClauses(
 
   if (filter.spaceId !== undefined) {
     if (filter.spaceId === null) {
-      if (!isPagesEnabledForScope(ctx, null)) {
-        return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
+      if (filter.kind === "daily_log") {
+        const defaultSpaceId = peekDefaultSpaceId(ctx, "pages");
+        if (!defaultSpaceId || !isPagesEnabledForScope(ctx, defaultSpaceId)) {
+          return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
+        }
+        clauses.push("p.space_id = ?");
+        params.push(defaultSpaceId);
+      } else {
+        if (!isPagesEnabledForScope(ctx, null)) {
+          return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
+        }
+        clauses.push("p.space_id IS NULL");
       }
-      clauses.push("p.space_id IS NULL");
     } else {
       if (!ctx.isModuleEnabled("pages", filter.spaceId)) {
         return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
@@ -271,6 +292,14 @@ function buildPageFilterClauses(
   if (filter.kind) {
     clauses.push("p.kind = ?");
     params.push(filter.kind);
+  }
+  if (filter.listId !== undefined) {
+    if (filter.listId === null) {
+      clauses.push("p.list_id IS NULL");
+    } else {
+      clauses.push("p.list_id = ?");
+      params.push(filter.listId);
+    }
   }
   if (filter.dateKey) {
     clauses.push("p.date_key = ?");
@@ -806,26 +835,65 @@ export function createPage(
   ) {
     throw new B4WorkError("FORBIDDEN", "Agents cannot specify an explicit page ID.");
   }
-  const spaceId = input.spaceId ?? null;
+
+  const explicitSpaceId =
+    typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
+  const explicitListId =
+    typeof input.listId === "string" && input.listId.trim().length > 0 ? input.listId : null;
+  const resolvedList = explicitListId ? ctx.getList(explicitListId) : null;
+
+  const isUntargetedSpace = explicitSpaceId === null && !resolvedList;
+  const candidateSpaceId =
+    explicitSpaceId ?? resolvedList?.spaceId ?? peekDefaultSpaceId(ctx, "pages");
   if (options.actor?.type === "agent" && !options.humanApproved) {
-    ctx.assertAgentsAllowedForAgent(spaceId);
+    if (resolvedList) ctx.assertAgentsAllowedForAgent(resolvedList.spaceId);
+    if (isUntargetedSpace) {
+      assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
+    } else {
+      ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    }
     if (input.linkedItemId) {
       const linked = ctx.getItem(input.linkedItemId);
       if (linked) ctx.assertAgentsAllowedForAgent(linked.spaceId);
     }
-    assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+    assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
   }
-  assertPagesEnabledForScope(ctx, spaceId);
+  assertPagesEnabledForScope(ctx, candidateSpaceId);
 
   return ctx.conn.transaction(() => {
-    if (spaceId !== null && !ctx.getSpace(spaceId)) {
-      throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+    if (explicitListId && !resolvedList) {
+      throw new B4WorkError("NOT_FOUND", `List not found: ${explicitListId}`);
+    }
+    let spaceId: string;
+    if (explicitSpaceId !== null) {
+      if (!ctx.getSpace(explicitSpaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${explicitSpaceId}`);
+      }
+      spaceId = explicitSpaceId;
+    } else if (resolvedList) {
+      spaceId = resolvedList.spaceId;
+    } else {
+      spaceId = ensureDefaultSpace(ctx, "pages").id;
+    }
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      if (isUntargetedSpace) {
+        assertAgentsAllowedForUntargetedAgent(ctx, spaceId);
+      } else {
+        ctx.assertAgentsAllowedForAgent(spaceId);
+      }
+      assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+    }
+    assertPagesEnabledForScope(ctx, spaceId);
+
+    if (resolvedList && resolvedList.spaceId !== spaceId) {
+      throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this page.");
     }
     if (input.linkedItemId && !ctx.getItem(input.linkedItemId)) {
       throw new B4WorkError("NOT_FOUND", `Linked item not found: ${input.linkedItemId}`);
     }
 
     const kind: PageKind = input.kind ?? "doc";
+    const listId = kind === "daily_log" ? null : (resolvedList?.id ?? null);
     const dateKey = input.dateKey ?? (kind === "daily_log" ? ctx.todayDateKey() : null);
     if (dateKey !== null && !DateKeySchema.safeParse(dateKey).success) {
       throw new B4WorkError(
@@ -838,9 +906,9 @@ export function createPage(
       const dup = ctx.conn.db
         .prepare(
           `SELECT id FROM pages
-           WHERE kind = 'daily_log' AND COALESCE(space_id, '') = ? AND date_key = ? AND deleted_at IS NULL`,
+           WHERE kind = 'daily_log' AND space_id = ? AND date_key = ? AND deleted_at IS NULL`,
         )
-        .get(spaceId ?? "", dateKey) as { id: string } | undefined;
+        .get(spaceId, dateKey) as { id: string } | undefined;
       if (dup) {
         throw new B4WorkError("CONFLICT", `A daily log already exists for ${dateKey}`, {
           existingPageId: dup.id,
@@ -865,6 +933,7 @@ export function createPage(
     const page: Page = {
       id,
       spaceId,
+      listId,
       kind,
       dateKey,
       title: input.title,
@@ -879,12 +948,13 @@ export function createPage(
     ctx.conn.db
       .prepare(
         `INSERT INTO pages
-          (id, space_id, kind, date_key, title, content_md, linked_item_id, version, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`,
+          (id, space_id, list_id, kind, date_key, title, content_md, linked_item_id, version, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`,
       )
       .run(
         page.id,
         page.spaceId,
+        page.listId,
         page.kind,
         page.dateKey,
         page.title,
@@ -932,44 +1002,74 @@ export function updatePage(
     const existing = getPage(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Page not found: ${id}`);
 
+    if (
+      patch.spaceId !== undefined &&
+      (typeof patch.spaceId !== "string" || patch.spaceId.trim().length === 0)
+    ) {
+      throw new B4WorkError("VALIDATION", "Every page must belong to a Space.");
+    }
     const nextSpaceId = patch.spaceId !== undefined ? patch.spaceId : existing.spaceId;
+    const spaceChanged = nextSpaceId !== existing.spaceId;
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
-      if (nextSpaceId !== existing.spaceId) {
+      if (spaceChanged) {
         ctx.assertAgentsAllowedForAgent(nextSpaceId);
+      }
+      if (patch.listId !== undefined && patch.listId !== null) {
+        const list = ctx.getList(patch.listId);
+        if (list) ctx.assertAgentsAllowedForAgent(list.spaceId);
       }
       if (patch.linkedItemId !== undefined && patch.linkedItemId !== null) {
         const linked = ctx.getItem(patch.linkedItemId);
         if (linked) ctx.assertAgentsAllowedForAgent(linked.spaceId);
       }
       assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
-      if (nextSpaceId !== existing.spaceId) {
+      if (spaceChanged) {
         assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
       }
     }
     assertPagesEnabledForScope(ctx, existing.spaceId);
-    if (nextSpaceId !== existing.spaceId) {
+    if (spaceChanged) {
       assertPagesEnabledForScope(ctx, nextSpaceId);
     }
 
     assertStillVersion(existing, patch.expectedVersion);
 
-    if (nextSpaceId !== null && !ctx.getSpace(nextSpaceId)) {
+    if (spaceChanged && !ctx.getSpace(nextSpaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
     }
-    if (existing.kind === "daily_log" && existing.dateKey && nextSpaceId !== existing.spaceId) {
+    if (existing.kind === "daily_log" && existing.dateKey && spaceChanged) {
       const dup = ctx.conn.db
         .prepare(
           `SELECT id FROM pages
-           WHERE kind = 'daily_log' AND COALESCE(space_id, '') = ? AND date_key = ? AND deleted_at IS NULL AND id != ?`,
+           WHERE kind = 'daily_log' AND space_id = ? AND date_key = ? AND deleted_at IS NULL AND id != ?`,
         )
-        .get(nextSpaceId ?? "", existing.dateKey, existing.id) as { id: string } | undefined;
+        .get(nextSpaceId, existing.dateKey, existing.id) as { id: string } | undefined;
       if (dup) {
         throw new B4WorkError("CONFLICT", `A daily log already exists for ${existing.dateKey}`, {
           existingPageId: dup.id,
         });
       }
     }
+
+    const nextListId =
+      existing.kind === "daily_log"
+        ? null
+        : patch.listId !== undefined
+          ? patch.listId
+          : spaceChanged
+            ? null
+            : existing.listId;
+    if (nextListId !== null && (nextListId !== existing.listId || spaceChanged)) {
+      const list = ctx.getList(nextListId);
+      if (!list) {
+        throw new B4WorkError("NOT_FOUND", `List not found: ${nextListId}`);
+      }
+      if (list.spaceId !== nextSpaceId) {
+        throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this page.");
+      }
+    }
+
     if (patch.linkedItemId !== undefined && patch.linkedItemId !== null) {
       if (!ctx.getItem(patch.linkedItemId)) {
         throw new B4WorkError("NOT_FOUND", `Linked item not found: ${patch.linkedItemId}`);
@@ -1013,9 +1113,13 @@ export function updatePage(
         patchAfter.contentMd = nextContentMd;
       }
     }
-    if (patch.spaceId !== undefined && patch.spaceId !== existing.spaceId) {
+    if (spaceChanged) {
       patchBefore.spaceId = existing.spaceId;
-      patchAfter.spaceId = patch.spaceId;
+      patchAfter.spaceId = nextSpaceId;
+    }
+    if (nextListId !== existing.listId) {
+      patchBefore.listId = existing.listId;
+      patchAfter.listId = nextListId;
     }
     if (patch.linkedItemId !== undefined && patch.linkedItemId !== existing.linkedItemId) {
       patchBefore.linkedItemId = existing.linkedItemId;
@@ -1642,12 +1746,18 @@ export function upsertDailyLog(
   input: UpsertDailyLogInput,
   options: MutationOptions = {},
 ): Page {
-  const spaceId = input.spaceId ?? null;
+  const explicitSpaceId =
+    typeof input.spaceId === "string" && input.spaceId.trim().length > 0 ? input.spaceId : null;
+  const candidateSpaceId = explicitSpaceId ?? peekDefaultSpaceId(ctx, "pages");
   if (options.actor?.type === "agent" && !options.humanApproved) {
-    ctx.assertAgentsAllowedForAgent(spaceId);
-    assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+    if (explicitSpaceId === null) {
+      assertAgentsAllowedForUntargetedAgent(ctx, candidateSpaceId);
+    } else {
+      ctx.assertAgentsAllowedForAgent(candidateSpaceId);
+    }
+    assertSpaceNotArchivedForAgent(ctx, candidateSpaceId, options);
   }
-  assertPagesEnabledForScope(ctx, spaceId);
+  assertPagesEnabledForScope(ctx, candidateSpaceId);
   if (!DateKeySchema.safeParse(input.dateKey).success) {
     throw new B4WorkError(
       "VALIDATION",
@@ -1656,16 +1766,17 @@ export function upsertDailyLog(
   }
 
   return ctx.conn.transaction(() => {
+    const spaceId = explicitSpaceId ?? ensureDefaultSpace(ctx, "pages").id;
     const existingRow = ctx.conn.db
       .prepare(
         `SELECT * FROM pages
          WHERE kind = 'daily_log'
-           AND COALESCE(space_id, '') = ?
+           AND space_id = ?
            AND date_key = ?
            AND deleted_at IS NULL
          LIMIT 1`,
       )
-      .get(spaceId ?? "", input.dateKey) as unknown as PageRow | undefined;
+      .get(spaceId, input.dateKey) as unknown as PageRow | undefined;
 
     // Without anything to write, this only opens the log
     if (
@@ -2062,12 +2173,13 @@ export function applyPageFieldMap(
     ctx.conn.db
       .prepare(
         `UPDATE pages
-         SET space_id = ?, title = ?, content_md = ?, linked_item_id = ?,
+         SET space_id = ?, list_id = ?, title = ?, content_md = ?, linked_item_id = ?,
              deleted_at = ?, version = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         updated.spaceId,
+        updated.listId ?? null,
         updated.title,
         updated.contentMd,
         updated.linkedItemId,

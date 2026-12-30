@@ -81,6 +81,7 @@ function makeItem(overrides: Partial<Item> = {}): Item {
   return {
     id: "it-1",
     spaceId: "sp-w12",
+    listId: "list-w12",
     cycleId: null,
     type: "task",
     title: "Task One",
@@ -293,6 +294,7 @@ describe("Wave 12A: Colored Labels & Quick Capture", () => {
         activeCommands: [],
         recentEvents: [],
         activeFocusSession: opts.activeFocusSession ?? null,
+        inboxListId: null,
         counts: {
           intake: 0,
           later: 0,

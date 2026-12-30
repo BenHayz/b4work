@@ -65,19 +65,16 @@ export function SmartViewEditor(props: {
   const archivedSpaceIds = new Set(
     props.spaces.filter(({ space }) => Boolean(space.archivedAt)).map(({ space }) => space.id),
   );
-  const spaceOptions = [
-    ...props.spaces
-      .filter(({ space }) => !space.archivedAt || selectedSpaceIdSet.has(space.id))
-      .map(({ space }) => ({
-        value: space.id,
-        label: space.archivedAt ? `${space.name} (archived)` : space.name,
-        color: space.color,
-      })),
-    { value: NO_SPACE_VALUE, label: "No Space" },
-  ];
-  const chosenSpaces = filter.spaceIds
-    .filter((id) => id === null || spaceNames.has(id))
-    .map((id) => (id === null ? NO_SPACE_VALUE : id));
+  const spaceOptions = props.spaces
+    .filter(({ space }) => !space.archivedAt || selectedSpaceIdSet.has(space.id))
+    .map(({ space }) => ({
+      value: space.id,
+      label: space.archivedAt ? `${space.name} (archived)` : space.name,
+      color: space.color,
+    }));
+  const chosenSpaces = filter.spaceIds.filter(
+    (id): id is string => id !== null && spaceNames.has(id),
+  );
 
   const eligibleLabels = props.labels.filter(
     (label) =>

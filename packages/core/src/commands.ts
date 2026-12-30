@@ -1064,18 +1064,16 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     id: "intake.capture",
     owner: "intake",
     title: "Capture to Intake",
-    description: "Quickly capture an untriaged item into the Intake inbox",
+    description: "Quickly capture an untriaged item into the configured Inbox list",
     mutation: true,
     undoable: true,
     inputSchema: z.object({
       title: z.string().trim().min(1).max(240),
       description: z.string().optional(),
     }),
+    resolveSpaceId: (_input, core) => core.getInboxList()?.space.id ?? null,
     execute: (core, input, options) =>
-      core.createItem(
-        { title: input.title, description: input.description, type: "intake", spaceId: null },
-        options,
-      ),
+      core.createItem({ title: input.title, description: input.description }, options),
   }),
   defineCommand({
     id: "intake.triage",
@@ -1396,12 +1394,15 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
         "text",
       );
       if (hasTargetedEdit) {
-        const existing = core.listPages({
-          kind: "daily_log",
-          spaceId: input.spaceId ?? null,
-          dateKey: input.dateKey,
-          limit: 1,
-        })[0];
+        const targetSpaceId = input.spaceId ?? core.peekDefaultSpaceId("pages");
+        const existing = targetSpaceId
+          ? core.listPages({
+              kind: "daily_log",
+              spaceId: targetSpaceId,
+              dateKey: input.dateKey,
+              limit: 1,
+            })[0]
+          : undefined;
         if (!existing) {
           throw new B4WorkError(
             "NOT_FOUND",

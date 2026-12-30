@@ -185,9 +185,10 @@ describe("B4WorkCore (hardened)", () => {
     expect(core.getBootstrap().counts.intake).toBe(0);
     expect(core.getBootstrap().counts.today).toBe(1);
 
-    // Intake capture enters Intake, then triage into Space promotes it to task + assigns default status
+    // Intake capture enters Intake (backed by inboxListId), then triage into Space moves it out of Intake + assigns default status
     const captured = core.createItem({ title: "Fix onboarding copy" });
-    expect(captured.type).toBe("intake");
+    expect(captured.type).toBe("task");
+    expect(captured.listId).toBe(core.getInboxSettings().inboxListId);
     expect(core.getBootstrap().counts.intake).toBe(1);
 
     const triaged = core.updateItem(captured.id, { spaceId: spaceA.space.id });
@@ -301,6 +302,10 @@ describe("B4WorkCore (hardened)", () => {
 
   it("buffers events until COMMIT and isolates listener errors", () => {
     const received: string[] = [];
+    // Seed Personal Space once before listening so lazy Space creation events aren't mixed into item assertion
+    const seed = core.createItem({ title: "Seed" });
+    core.deleteItem(seed.id);
+
     core.onEvent(() => {
       throw new Error("Broken SSE stream");
     });
@@ -345,7 +350,6 @@ describe("B4WorkCore (hardened)", () => {
     const spC = core.createSpace({ name: "Log Space C", template: "project" });
     const globalLog = core.listPages({
       kind: "daily_log",
-      spaceId: null,
       dateKey: "2026-12-20",
     })[0];
     expect(globalLog).toBeTruthy();
@@ -372,18 +376,14 @@ describe("B4WorkCore (hardened)", () => {
       expect((err as B4WorkError).details?.existingPageId).toBe(logB.id);
     }
 
-    try {
-      core.updatePage(logA.id, { spaceId: null });
-      throw new Error("Expected CONFLICT when moving daily_log onto existing global daily_log");
-    } catch (err) {
-      expect(err).toBeInstanceOf(B4WorkError);
-      expect((err as B4WorkError).code).toBe("CONFLICT");
-      expect((err as B4WorkError).httpStatus).toBe(409);
-    }
+    // Rejects clearing spaceId to null on pages in strict Space root mode
+    expect(() => core.updatePage(logA.id, { spaceId: null as unknown as string })).toThrow(
+      /Every page must belong to a Space/i,
+    );
 
     try {
       core.updatePage(globalLog?.id ?? "", { spaceId: spA.space.id });
-      throw new Error("Expected CONFLICT when moving global daily_log onto Space daily_log");
+      throw new Error("Expected CONFLICT when moving default-Space daily_log onto Space daily_log");
     } catch (err) {
       expect(err).toBeInstanceOf(B4WorkError);
       expect((err as B4WorkError).code).toBe("CONFLICT");
@@ -962,7 +962,7 @@ describe("B4WorkCore (hardened)", () => {
       const exported = exportVaultMirror(core, vaultDir);
       expect(exported.pagesWritten).toBe(2);
       expect(exported.itemsWritten).toBe(1);
-      expect(existsSync(join(vaultDir, "Daily", `${todayKey}.md`))).toBe(true);
+      expect(existsSync(join(vaultDir, "Daily", `${todayKey}-personal.md`))).toBe(true);
 
       // Edit exported page markdown on disk (like in Obsidian)
       const pagePath = join(
@@ -1123,7 +1123,8 @@ describe("B4WorkCore (hardened)", () => {
       expect(core.getPage(pg.id)?.contentMd).toContain("Obsidian edit 2");
 
       // Symlink escape attempt inside vault must be rejected!
-      symlinkSync(outsideDir, join(vaultDir, "Pages"));
+      mkdirSync(join(vaultDir, "Spaces", "personal"), { recursive: true });
+      symlinkSync(outsideDir, join(vaultDir, "Spaces", "personal", "Pages"));
       core.createPage({ spaceId: null, title: "Global Escape Test", contentMd: "nope" });
       expect(() => exportVaultMirror(core, vaultDir)).toThrow(B4WorkError);
     } finally {
@@ -2198,12 +2199,14 @@ describe("B4WorkCore (hardened)", () => {
     expect(core.getItem(i2.id)).toBeNull();
     expect(core.getItem(sub2.id)).toBeNull();
 
-    // 6. Habits updateHabit enforces per_space guard (cannot move Space habit to global spaceId: null!)
+    // 6. Habits updateHabit enforces strict Space root + per_space guard
     core.setModuleConfig("habits", { globalMode: "per_space" });
     core.setModuleConfig("habits", { spaceId: home.space.id, enabled: true });
     core.setModuleConfig("habits", { spaceId: work.space.id, enabled: false });
     const h = core.createHabit({ spaceId: home.space.id, title: "Stretch" });
-    expect(() => core.updateHabit(h.id, { spaceId: null })).toThrow(B4WorkError);
+    expect(() => core.updateHabit(h.id, { spaceId: null as unknown as string })).toThrow(
+      B4WorkError,
+    );
     expect(() => core.updateHabit(h.id, { spaceId: work.space.id })).toThrow(B4WorkError);
     core.setModuleConfig("habits", { spaceId: work.space.id, enabled: true });
     const movedHabit = core.updateHabit(h.id, { spaceId: work.space.id, title: "Daily Stretch" });
@@ -4883,7 +4886,7 @@ describe("B4WorkCore (hardened)", () => {
       core.createItem({ spaceId: spA.space.id, title: "Today Task", scheduledFor: todayKey });
       core.createItem({ spaceId: spA.space.id, title: "Needs Me Task", waitingOn: "me" });
       core.createItem({ spaceId: spA.space.id, title: "Agent Task", waitingOn: "agent" });
-      core.createItem({ type: "task", title: "Personal Later" });
+      core.createItem({ type: "task", title: "Personal Later", waitingOn: "date" });
       const popBoot = core.getBootstrap({ dateKey: todayKey });
       expect(popBoot.counts.intake).toBe(1);
       expect(popBoot.counts.today).toBe(1);
@@ -5704,7 +5707,8 @@ describe("B4WorkCore (hardened)", () => {
           .listPages({ spaceId: sp.space.id })
           .find((p) => p.title === "Space Spec");
         const dailyPage = core.listPages({ kind: "daily_log", dateKey: "2026-12-25" })[0];
-        expect(globalPage?.spaceId).toBeNull();
+        const personalId = core.listSpaces().find((s) => s.slug === "personal")?.id;
+        expect(globalPage?.spaceId).toBe(personalId);
         expect(spacePage?.spaceId).toBe(sp.space.id);
         expect(dailyPage?.contentMd).toContain("Calm day.");
         expect(core.listPages().some((p) => p.title === "Outside Secret")).toBe(false);
@@ -6010,7 +6014,8 @@ describe("B4WorkCore (hardened)", () => {
       exportVaultMirror(core, vaultDir);
       core.setModuleConfig("pages", { globalMode: "per_space" });
       core.setModuleConfig("pages", { spaceId: sp.space.id, enabled: true });
-      const gPageFile = join(vaultDir, "Pages", readdirSync(join(vaultDir, "Pages"))[0] ?? "");
+      const personalPagesDir = join(vaultDir, "Spaces", "personal", "Pages");
+      const gPageFile = join(personalPagesDir, readdirSync(personalPagesDir)[0] ?? "");
       writeFileSync(gPageFile, `${readFileSync(gPageFile, "utf8")}\nEdited global\n`, "utf8");
       const itemsDir = join(vaultDir, "Spaces", sp.space.slug, "Items");
       const itFile = join(

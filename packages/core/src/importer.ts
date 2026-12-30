@@ -513,6 +513,7 @@ interface NormalizedImportPlan {
   /** Custom field definitions per original file Space key (`bh_sp_<oldId>`), also kept when targeting another Space. */
   sourceFieldDefsBySpaceKey?: Map<string, PlannedFieldDef[]>;
   lists?: PlannedList[];
+  inboxListRefKey?: string;
   labels: PlannedLabel[];
   cycles?: PlannedCycle[];
   items: PlannedItem[];
@@ -4694,10 +4695,19 @@ function parseB4WorkJson(
 
   const truncated = lossWarnings.length > 0;
 
+  const rawInboxListId =
+    obj.appState &&
+    typeof obj.appState === "object" &&
+    typeof (obj.appState as Record<string, unknown>).inbox_list_id === "string"
+      ? ((obj.appState as Record<string, unknown>).inbox_list_id as string).trim()
+      : "";
+  const inboxListRefKey = rawInboxListId ? oldListIdToRef.get(rawInboxListId) : undefined;
+
   return {
     detectedFormat: "b4work_json",
     spaces,
     ...(sourceFieldDefsBySpaceKey.size > 0 ? { sourceFieldDefsBySpaceKey } : {}),
+    ...(inboxListRefKey ? { inboxListRefKey } : {}),
     labels,
     ...(lists.length > 0 ? { lists } : {}),
     ...(cycles.length > 0 ? { cycles } : {}),
@@ -6843,6 +6853,22 @@ export function commitWorkspaceImport(
       }
     }
 
+    if (plan.inboxListRefKey && core.getInboxSettings().inboxListId === null) {
+      const inboxTarget = listRefToInfo.get(plan.inboxListRefKey);
+      if (inboxTarget) {
+        const liveList = core.getList(inboxTarget.id);
+        const liveSpace = liveList ? core.getSpace(liveList.spaceId) : null;
+        if (
+          liveList &&
+          liveList.archivedAt === null &&
+          liveSpace &&
+          liveSpace.archivedAt === null
+        ) {
+          core.setInboxListId(liveList.id, batchOpts);
+        }
+      }
+    }
+
     // Ensure every newly created Space has at least one active List even if imported lists were skipped.
     for (const spId of spaceRefToId.values()) {
       const liveSpace = core.getSpace(spId);
@@ -7276,7 +7302,7 @@ export function commitWorkspaceImport(
       const created = core.createItem(
         {
           id: res.assignedId,
-          spaceId,
+          ...(parentId && spaceId === null ? {} : { spaceId }),
           parentId,
           ...(validListId ? { listId: validListId } : {}),
           cycleId: validCycleId,
@@ -7318,7 +7344,7 @@ export function commitWorkspaceImport(
       } = {};
       if (effectiveCompletedAt && created.completedAt !== effectiveCompletedAt) {
         postPatch.completedAt = effectiveCompletedAt;
-        if (created.statusId !== null) {
+        if (spaceId !== null && created.statusId !== null) {
           postPatch.statusId = created.statusId;
         }
         if (it.undatedCompletion) {
@@ -7351,7 +7377,7 @@ export function commitWorkspaceImport(
 
       createdItemRefs.add(it.refKey);
       itemRefToId.set(it.refKey, created.id);
-      itemRefToSpaceId.set(it.refKey, spaceId);
+      itemRefToSpaceId.set(it.refKey, created.spaceId);
       if (parentId) createdSubtasks += 1;
       else createdTopItems += 1;
     }

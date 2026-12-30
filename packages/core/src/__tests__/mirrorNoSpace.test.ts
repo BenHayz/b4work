@@ -25,8 +25,8 @@ afterEach(() => {
   }
 });
 
-describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', () => {
-  it('exports unspaced items to No Space/ with space: "No Space" and keeps a Personal Space distinct', () => {
+describe("Vault Mirror strict Space root and legacy Inbox/ / No Space/ compatibility", () => {
+  it("exports all items and pages under Spaces/<slug>/ and routes untargeted items into Personal", () => {
     const core = new B4WorkCore(":memory:");
     const vaultDir = makeTempDir();
     try {
@@ -36,17 +36,20 @@ describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', 
         title: "Buy milk",
         description: "Whole milk",
       });
-      const unspacedItem = core.createItem({
+      const untargetedItem = core.createItem({
         spaceId: null,
         type: "task",
         title: "Loose item",
         description: "Initial note",
       });
-      const unspacedPage = core.createPage({
+      const untargetedPage = core.createPage({
         spaceId: null,
         title: "Scratchpad",
         contentMd: "Global note",
       });
+
+      expect(untargetedItem.spaceId).toBe(personal.id);
+      expect(untargetedPage.spaceId).toBe(personal.id);
 
       exportVaultMirror(core, vaultDir);
 
@@ -57,36 +60,41 @@ describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', 
         "Items",
         `buy-milk-${inPersonal.id.slice(0, 8)}.md`,
       );
-      const noSpaceItemPath = join(
+      const looseItemPath = join(
         vaultDir,
-        "No Space",
-        `loose-item-${unspacedItem.id.slice(0, 8)}.md`,
+        "Spaces",
+        "personal",
+        "Items",
+        `loose-item-${untargetedItem.id.slice(0, 8)}.md`,
       );
-      const noSpacePagePath = join(
+      const scratchpadPath = join(
         vaultDir,
+        "Spaces",
+        "personal",
         "Pages",
-        `scratchpad-${unspacedPage.id.slice(0, 8)}.md`,
+        `scratchpad-${untargetedPage.id.slice(0, 8)}.md`,
       );
 
       expect(existsSync(personalItemPath)).toBe(true);
-      expect(existsSync(noSpaceItemPath)).toBe(true);
-      expect(existsSync(noSpacePagePath)).toBe(true);
+      expect(existsSync(looseItemPath)).toBe(true);
+      expect(existsSync(scratchpadPath)).toBe(true);
       expect(existsSync(join(vaultDir, "Inbox"))).toBe(false);
+      expect(existsSync(join(vaultDir, "No Space"))).toBe(false);
 
       expect(readFileSync(personalItemPath, "utf8")).toContain('space: "personal"');
-      expect(readFileSync(noSpaceItemPath, "utf8")).toContain('space: "No Space"');
-      expect(readFileSync(noSpacePagePath, "utf8")).toContain('space: "No Space"');
+      expect(readFileSync(looseItemPath, "utf8")).toContain('space: "personal"');
+      expect(readFileSync(scratchpadPath, "utf8")).toContain('space: "personal"');
 
-      // Round-trip edits in No Space/ and Pages/ import back into B4Work cleanly
+      // Round-trip edits in Spaces/personal/ import back into B4Work cleanly
       writeFileSync(
-        noSpaceItemPath,
-        `${readFileSync(noSpaceItemPath, "utf8")}\nUpdated in No Space.`,
+        looseItemPath,
+        `${readFileSync(looseItemPath, "utf8")}\nUpdated in Personal.`,
         "utf8",
       );
       const imp = importVaultMirror(core, vaultDir);
       expect(imp.itemsUpdated).toBe(1);
       expect(imp.conflicts).toEqual([]);
-      expect(core.getItem(unspacedItem.id)?.description).toContain("Updated in No Space.");
+      expect(core.getItem(untargetedItem.id)?.description).toContain("Updated in Personal.");
     } finally {
       core.close();
     }
@@ -181,7 +189,7 @@ describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', 
         conflicts: [],
       });
 
-      // Edited legacy files import cleanly and refresh frontmatter to space: "No Space"
+      // Edited legacy files import cleanly and refresh frontmatter to their Space slug ("personal")
       writeFileSync(
         join(vaultDir, legacyItemRel),
         legacyItemContent.replace("Before edit", "Edited in legacy Inbox"),
@@ -199,8 +207,8 @@ describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', 
       expect(imp.conflicts).toEqual([]);
       expect(core.getItem(item.id)?.description).toBe("Edited in legacy Inbox");
       expect(core.getPage(page.id)?.contentMd).toBe("Edited legacy global page");
-      expect(readFileSync(join(vaultDir, legacyItemRel), "utf8")).toContain('space: "No Space"');
-      expect(readFileSync(join(vaultDir, legacyPageRel), "utf8")).toContain('space: "No Space"');
+      expect(readFileSync(join(vaultDir, legacyItemRel), "utf8")).toContain('space: "personal"');
+      expect(readFileSync(join(vaultDir, legacyPageRel), "utf8")).toContain('space: "personal"');
     } finally {
       core.close();
     }
@@ -295,22 +303,26 @@ describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', 
         "utf8",
       );
 
-      // Re-export migrates the clean item (with extra Obsidian tags) and preserves the dirty item in Inbox/ without duplicating it
+      // Re-export migrates the clean item (with extra Obsidian tags) into Spaces/personal/Items and preserves the dirty item in Inbox/ without duplicating it
       const exp1 = exportVaultMirror(core, vaultDir);
       const cleanNewPath = join(
         vaultDir,
-        "No Space",
+        "Spaces",
+        "personal",
+        "Items",
         `clean-legacy-task-${cleanItem.id.slice(0, 8)}.md`,
       );
       const dirtyNewPath = join(
         vaultDir,
-        "No Space",
+        "Spaces",
+        "personal",
+        "Items",
         `dirty-legacy-task-${dirtyItem.id.slice(0, 8)}.md`,
       );
 
       expect(existsSync(cleanNewPath)).toBe(true);
       expect(existsSync(join(vaultDir, cleanLegacyRel))).toBe(false);
-      expect(readFileSync(cleanNewPath, "utf8")).toContain('space: "No Space"');
+      expect(readFileSync(cleanNewPath, "utf8")).toContain('space: "personal"');
       expect(readFileSync(cleanNewPath, "utf8")).toContain("tags:\n- errand");
 
       expect(existsSync(join(vaultDir, dirtyLegacyRel))).toBe(true);
@@ -403,19 +415,23 @@ describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', 
           );
         }
 
-        // Targeted overwrite of ONLY the legacy Inbox file migrates it to No Space/ and keeps extra frontmatter
+        // Targeted overwrite of ONLY the legacy Inbox file migrates it to Spaces/personal/Items and keeps extra frontmatter
         const res = exportVaultMirror(core, vaultDir, {
           overwriteDirty: true,
           onlyFiles: [dirtyLegacyRel],
         });
         const migratedPath = join(
           vaultDir,
-          "No Space",
+          "Spaces",
+          "personal",
+          "Items",
           `dirty-legacy-item-${dirtyItem.id.slice(0, 8)}.md`,
         );
         const untouchedOtherPath = join(
           vaultDir,
-          "No Space",
+          "Spaces",
+          "personal",
+          "Items",
           `other-item-${otherItem.id.slice(0, 8)}.md`,
         );
 
@@ -426,7 +442,7 @@ describe('Vault Mirror "No Space" unification and legacy Inbox/ compatibility', 
         expect(existsSync(migratedPath)).toBe(true);
         expect(existsSync(join(vaultDir, dirtyLegacyRel))).toBe(false);
         expect(existsSync(untouchedOtherPath)).toBe(false);
-        expect(readFileSync(migratedPath, "utf8")).toContain('space: "No Space"');
+        expect(readFileSync(migratedPath, "utf8")).toContain('space: "personal"');
         expect(readFileSync(migratedPath, "utf8")).toContain("tags:\n- keep-me");
         expect(readFileSync(migratedPath, "utf8")).not.toContain("Conflicting disk edit");
         // Inbox/ still holds the stray directory, so it is NOT deleted while non-empty

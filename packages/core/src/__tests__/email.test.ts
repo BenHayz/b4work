@@ -158,7 +158,8 @@ describe("email", () => {
       const { item } = addEmail(core, first, input);
       expect(item).toMatchObject({
         title: "Book the venue",
-        type: "intake",
+        type: "task",
+        listId: core.getInboxSettings().inboxListId,
         source: "sense",
         waitingOn: null,
         meta: { connector: "email", threadId: "thread-1" },
@@ -194,9 +195,10 @@ describe("email", () => {
       });
 
       core.deleteSpace(space.id);
-      expect(addedItem({ threadKey: "thread-2" }, input)).toMatchObject({
-        spaceId: null,
-        type: "intake",
+      const fallbackItem = addedItem({ threadKey: "thread-2" }, input);
+      expect(fallbackItem).toMatchObject({
+        listId: core.getInboxSettings().inboxListId,
+        type: "task",
         waitingOn: null,
         waitingNote: null,
       });
@@ -283,7 +285,8 @@ describe("email", () => {
           summary: "Kickoff meeting",
         },
       });
-      expect(invited.type).toBe("intake");
+      expect(invited.type).toBe("task");
+      expect(invited.listId).toBe(core.getInboxSettings().inboxListId);
       expect(invited.scheduledFor).toBeNull();
       expect(invited.description).toContain("Invitation: Tue, Jan 5, 3:00 PM");
       expect(invited.meta.email).toMatchObject({

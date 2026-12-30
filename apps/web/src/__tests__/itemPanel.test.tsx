@@ -296,15 +296,17 @@ describe("the top of the item panel", () => {
     }
     expect(choices("Waiting on")[1]).not.toContain("Agent");
 
+    const notesSpace = await addSpace("Notes");
     for (const id of ["agents", "pages"] as const) {
       await api.setModule(id, { globalMode: "per_space" });
       await api.setModule(id, { spaceId: space.id, enabled: true });
+      await api.setModule(id, { spaceId: notesSpace.id, enabled: false });
     }
     await refresh();
     expect(button("Hand off")).toBeTruthy();
     expect(button("Add page")).toBeTruthy();
-    choose("Space", "No Space");
-    await screen.findByText('Took "Buy ovens" out of its Space');
+    choose("Space", "Notes");
+    await screen.findByText('Moved "Buy ovens" to Notes');
     await waitFor(() => expect(screen.queryByRole("button", { name: "Hand off" })).toBeNull());
     expect(screen.queryByRole("button", { name: "Add page" })).toBeNull();
   });

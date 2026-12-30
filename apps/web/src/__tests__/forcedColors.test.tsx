@@ -102,7 +102,7 @@ function makeHabitEntry(overrides: Partial<HabitWithProgress> = {}): HabitWithPr
   return {
     habit: {
       id: "habit-1",
-      spaceId: null,
+      spaceId: "space-default",
       title: "Stretch",
       description: "",
       color: "#10b981",

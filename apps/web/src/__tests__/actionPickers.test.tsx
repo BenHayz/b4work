@@ -55,26 +55,37 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
   });
 
   it("Intake 'Move to…' types 'bike shop two' without acting on 'b' or firing stray shortcuts, then focuses the next row", async () => {
+    const personal = makeSpace("personal", "Personal");
+    const inboxListId = personal.lists?.[0]?.id ?? "personal-inbox";
     let intakeItems: Item[] = [
-      makeItem("Order brake pads", { type: "intake" }),
-      makeItem("Stack", { type: "intake" }),
-      makeItem("Sharpen", { type: "intake" }),
+      makeItem("Order brake pads", { spaceId: personal.space.id, listId: inboxListId }),
+      makeItem("Stack", { spaceId: personal.space.id, listId: inboxListId }),
+      makeItem("Sharpen", { spaceId: personal.space.id, listId: inboxListId }),
     ];
 
-    const spaces = [makeSpace("bike-1", "Bike shop"), makeSpace("bike-2", "Bike shop two")];
-    const bootstrap = makeBootstrap({ spaces });
+    const spaces = [
+      personal,
+      makeSpace("bike-1", "Bike shop"),
+      makeSpace("bike-2", "Bike shop two"),
+    ];
+    const bootstrap = makeBootstrap({ spaces, inboxListId });
     const intakeModule = bootstrap.modules.find(({ manifest }) => manifest.id === "intake");
     if (!intakeModule) throw new Error("Intake module missing");
     const moduleState = intakeModule;
 
     vi.spyOn(api, "listItems").mockImplementation(async (params) =>
-      itemPage(params?.type === "intake" ? intakeItems : []),
+      itemPage(params?.intake ? intakeItems : []),
     );
     const updateItem = vi.spyOn(api, "updateItem").mockImplementation(async (id, patch) => {
       const current = intakeItems.find((item) => item.id === id) ?? makeItem(id);
       const { expectedVersion: _, ...change } = patch;
       const updated = { ...current, ...change, version: current.version + 1 } as Item;
-      if (updated.spaceId || updated.scheduledFor || updated.archivedAt || updated.completedAt) {
+      if (
+        updated.spaceId !== personal.space.id ||
+        updated.scheduledFor ||
+        updated.archivedAt ||
+        updated.completedAt
+      ) {
         intakeItems = intakeItems.filter((item) => item.id !== id);
       }
       return { item: updated };
@@ -325,7 +336,7 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
   it("ItemFields Space picker waits for Enter and never moves an item twice on 'bike shop two'", async () => {
     const spaces = [makeSpace("bike-1", "Bike shop"), makeSpace("bike-2", "Bike shop two")];
     const bootstrap = makeBootstrap({ spaces });
-    const item = makeItem("Truing stand", { spaceId: null });
+    const item = makeItem("Truing stand", { spaceId: "bike-1" });
     const moveToSpace = vi.fn();
     const parts: Parts = {
       has: () => false,

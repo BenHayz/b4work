@@ -1743,7 +1743,7 @@ describe("Items that repeat", () => {
           (spawnedFromInProg?.position ?? "") < regular2.position,
       ).toBe(true);
 
-      // No-Space repeating items also preserve exact position and never collide on completion
+      // Untargeted (Personal) repeating items also preserve exact position and never collide on completion
       const personal1 = core.createItem({
         title: "Personal first",
         scheduledFor: "2026-12-22",
@@ -1756,7 +1756,10 @@ describe("Items that repeat", () => {
         position: "a1",
       });
       core.updateItem(personal1.id, { completedAt: core.nowIso() });
-      const personalOpen = core.listItems({ spaceId: null, includeCompleted: false });
+      const personalOpen = core.listItems({
+        spaceId: personal1.spaceId,
+        includeCompleted: false,
+      });
       expect(personalOpen.map((i) => i.title)).toEqual(["Personal first", "Personal second"]);
       expect(personalOpen[0]?.position).toBe("a0");
 

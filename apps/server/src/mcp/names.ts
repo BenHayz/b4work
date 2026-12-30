@@ -77,6 +77,8 @@ export class Names {
   readonly labels: readonly Label[];
   readonly cycles: readonly BootstrapActiveCycle[];
   readonly partial: boolean;
+  readonly inboxListId: string | null;
+  readonly defaultSpaceId: string | null;
   readonly #api?: AgentApi;
 
   constructor(
@@ -85,26 +87,44 @@ export class Names {
     cycles: readonly BootstrapActiveCycle[],
     api?: AgentApi,
     partial = false,
+    inboxListId: string | null = null,
+    defaultSpaceId: string | null = null,
   ) {
     this.spaces = spaces;
     this.labels = labels;
     this.cycles = cycles;
     this.#api = api;
     this.partial = partial;
+    this.inboxListId = inboxListId;
+    this.defaultSpaceId = defaultSpaceId;
   }
 
   static async load(api: AgentApi): Promise<Names> {
-    const [{ spaces, partial }, { labels }, { cycles }] = await Promise.all([
-      api.get<{ spaces: SpaceWithMeta[]; partial?: boolean }>("/api/spaces"),
-      api.get<{ labels: Label[] }>("/api/labels"),
-      api
-        .get<{ cycles: BootstrapActiveCycle[] }>("/api/cycles", {
-          includeCompleted: true,
-          includeArchivedSpaces: true,
-        })
-        .catch(orIfOff({ cycles: [] }, "cycles")),
-    ]);
-    return new Names(spaces, labels, cycles, api, Boolean(partial));
+    const [{ spaces, partial, inboxListId, defaultSpaceId }, { labels }, { cycles }] =
+      await Promise.all([
+        api.get<{
+          spaces: SpaceWithMeta[];
+          partial?: boolean;
+          inboxListId?: string | null;
+          defaultSpaceId?: string | null;
+        }>("/api/spaces"),
+        api.get<{ labels: Label[] }>("/api/labels"),
+        api
+          .get<{ cycles: BootstrapActiveCycle[] }>("/api/cycles", {
+            includeCompleted: true,
+            includeArchivedSpaces: true,
+          })
+          .catch(orIfOff({ cycles: [] }, "cycles")),
+      ]);
+    return new Names(
+      spaces,
+      labels,
+      cycles,
+      api,
+      Boolean(partial),
+      inboxListId ?? null,
+      defaultSpaceId ?? null,
+    );
   }
 
   space(id: string | null): SpaceWithMeta | undefined {

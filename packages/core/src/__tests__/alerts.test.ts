@@ -431,7 +431,7 @@ describe("opt-in ten-minute-before notification for timed items (#122)", () => {
           title: "At 14:30",
           text: "Dentist",
           itemId: dentist.id,
-          spaceId: null,
+          spaceId: dentist.spaceId,
         },
       ]);
       expect(emitted).toHaveLength(1);
@@ -445,7 +445,7 @@ describe("opt-in ten-minute-before notification for timed items (#122)", () => {
           title: "At 14:35",
           text: "Standup",
           itemId: calendarEvent.id,
-          spaceId: null,
+          spaceId: calendarEvent.spaceId,
         },
       ]);
 

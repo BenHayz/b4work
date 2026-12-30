@@ -946,6 +946,8 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       expectGenericClosedRefusal?: boolean;
       expectHiddenIdRefusal?: boolean;
       expectNoSpaceRefusalInPerSpace?: boolean;
+      expectPersonalClosedInPerSpace?: boolean;
+      expectHiddenIdRefusalInPerSpace?: boolean;
       expectFileRefusal?: boolean;
       expectFileRefusalInPerSpace?: boolean;
     }>
@@ -1032,14 +1034,14 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/items/${env.openBlockedByClosed.id}` },
         { path: `/api/items/${env.closedItem.id}`, expectClosedRefusal: true },
         { path: `/api/items/${env.closedSubtask.id}`, expectClosedRefusal: true },
-        { path: `/api/items/${env.personalItem.id}`, expectNoSpaceRefusalInPerSpace: true },
+        { path: `/api/items/${env.personalItem.id}`, expectPersonalClosedInPerSpace: true },
       ],
       "GET /api/items/:id/backlinks": [
         { path: `/api/items/${env.openItem.id}/backlinks` },
         { path: `/api/items/${env.closedItem.id}/backlinks`, expectClosedRefusal: true },
         {
           path: `/api/items/${env.personalItem.id}/backlinks`,
-          expectNoSpaceRefusalInPerSpace: true,
+          expectPersonalClosedInPerSpace: true,
         },
       ],
       "GET /api/items/:id/timeline": [
@@ -1049,13 +1051,13 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/items/${env.closedItem.id}/timeline`, expectClosedRefusal: true },
         {
           path: `/api/items/${env.personalItem.id}/timeline`,
-          expectNoSpaceRefusalInPerSpace: true,
+          expectPersonalClosedInPerSpace: true,
         },
       ],
       "GET /api/focus/item/:itemId": [
         { path: `/api/focus/item/${env.openDone.id}` },
         { path: `/api/focus/item/${env.closedDone.id}`, expectClosedRefusal: true },
-        { path: `/api/focus/item/${env.personalDone.id}`, expectNoSpaceRefusalInPerSpace: true },
+        { path: `/api/focus/item/${env.personalDone.id}`, expectPersonalClosedInPerSpace: true },
       ],
       "GET /api/pages": [
         { path: "/api/pages?includeContent=true" },
@@ -1079,7 +1081,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/pages/${env.closedPage.id}/backlinks`, expectClosedRefusal: true },
         {
           path: `/api/pages/${env.personalPage.id}/backlinks`,
-          expectNoSpaceRefusalInPerSpace: true,
+          expectPersonalClosedInPerSpace: true,
         },
       ],
       "GET /api/habits": [
@@ -1096,7 +1098,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: "/api/habits?spaceId=null", expectNoSpaceRefusalInPerSpace: true },
         {
           path: `/api/habits?match=${encodeURIComponent(env.personalHabit.title)}`,
-          expectNoSpaceRefusalInPerSpace: true,
+          expectHiddenIdRefusalInPerSpace: true,
         },
       ],
       "GET /api/smart-views": [{ path: "/api/smart-views" }],
@@ -1167,11 +1169,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: "/api/proposals?spaceId=null", expectNoSpaceRefusalInPerSpace: true },
         {
           path: `/api/proposals?itemId=${env.personalItem.id}`,
-          expectNoSpaceRefusalInPerSpace: true,
+          expectPersonalClosedInPerSpace: true,
         },
         {
           path: `/api/proposals?pageId=${env.personalPage.id}`,
-          expectNoSpaceRefusalInPerSpace: true,
+          expectPersonalClosedInPerSpace: true,
         },
       ],
       "GET /files/:id/:name": [
@@ -1266,6 +1268,22 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               code: "MODULE_DISABLED",
               error: "Agents are only turned on in chosen Spaces, not outside of Spaces.",
             });
+          } else if (probe.expectPersonalClosedInPerSpace && mode === "per_space") {
+            expect(res.status, `${mode} ${probe.path}`).toBe(403);
+            expect(JSON.parse(body), `${mode} ${probe.path}`).toMatchObject({
+              code: "MODULE_DISABLED",
+              error: "Agents are switched off in Personal.",
+            });
+          } else if (probe.expectHiddenIdRefusalInPerSpace && mode === "per_space") {
+            expect(res.status, `${mode} ${probe.path}`).toBe(403);
+            const parsedErr = JSON.parse(body) as {
+              code?: string;
+              error?: string;
+              details?: { spaceId?: string | null };
+            };
+            expect(parsedErr.code, `${mode} ${probe.path}`).toBe("MODULE_DISABLED");
+            expect(parsedErr.error, `${mode} ${probe.path}`).toContain("Agents are switched off");
+            expect(parsedErr.details?.spaceId ?? null, `${mode} ${probe.path}`).toBeNull();
           } else if (
             probe.expectFileRefusal ||
             (probe.expectFileRefusalInPerSpace && mode === "per_space")
@@ -1419,6 +1437,10 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         mode === "disabled"
           ? "Agents are switched off in B4Work."
           : "Agents are only turned on in chosen Spaces, not outside of Spaces.";
+      const personalClosedErr =
+        mode === "disabled"
+          ? "Agents are switched off in B4Work."
+          : "Agents are switched off in Personal.";
 
       const closedCases: WriteCase[] = [
         // Every command in AGENT_COMMAND_IDS targeting Closed Space & moving/referencing into it
@@ -2052,16 +2074,16 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "items.update",
                 routeKey: "POST /api/commands/:commandId",
                 body: { id: env.personalItem.id, priority: "low" },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
-                name: "items.update move Open -> No Space",
+                name: "items.update move Open -> Personal",
                 method: "POST",
                 path: "/api/commands/items.update",
                 commandId: "items.update",
                 routeKey: "POST /api/commands/:commandId",
-                body: { id: env.openItem.id, spaceId: null },
-                expectedError: noSpaceErr,
+                body: { id: env.openItem.id, spaceId: env.personalItem.spaceId },
+                expectedError: personalClosedErr,
               },
               {
                 name: "items.bulk_update No-Space item",
@@ -2070,16 +2092,16 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "items.bulk_update",
                 routeKey: "POST /api/commands/:commandId",
                 body: { ids: [env.personalItem.id], patch: { priority: "low" } },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
-                name: "items.bulk_update move Open -> No Space",
+                name: "items.bulk_update move Open -> Personal",
                 method: "POST",
                 path: "/api/commands/items.bulk_update",
                 commandId: "items.bulk_update",
                 routeKey: "POST /api/commands/:commandId",
-                body: { ids: [env.openItem.id], patch: { spaceId: null } },
-                expectedError: noSpaceErr,
+                body: { ids: [env.openItem.id], patch: { spaceId: env.personalItem.spaceId } },
+                expectedError: personalClosedErr,
               },
               {
                 name: "items.duplicate No-Space item",
@@ -2088,7 +2110,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "items.duplicate",
                 routeKey: "POST /api/commands/:commandId",
                 body: { id: env.personalItem.id },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
                 name: "items.skip_occurrence No-Space item",
@@ -2097,7 +2119,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "items.skip_occurrence",
                 routeKey: "POST /api/commands/:commandId",
                 body: { id: env.personalRepeating.id },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
                 name: "items.add_comment No-Space item",
@@ -2106,7 +2128,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "items.add_comment",
                 routeKey: "POST /api/commands/:commandId",
                 body: { itemId: env.personalItem.id, body: "Hi" },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
                 name: "pages.create No-Space page",
@@ -2124,16 +2146,16 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "pages.update",
                 routeKey: "POST /api/commands/:commandId",
                 body: { id: env.personalPage.id, title: "Hacked" },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
-                name: "pages.update move Open -> No Space",
+                name: "pages.update move Open -> Personal",
                 method: "POST",
                 path: "/api/commands/pages.update",
                 commandId: "pages.update",
                 routeKey: "POST /api/commands/:commandId",
-                body: { id: env.openPage.id, spaceId: null },
-                expectedError: noSpaceErr,
+                body: { id: env.openPage.id, spaceId: env.personalPage.spaceId },
+                expectedError: personalClosedErr,
               },
               {
                 name: "pages.upsert_daily_log No Space",
@@ -2151,7 +2173,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "agents.start_work",
                 routeKey: "POST /api/commands/:commandId",
                 body: { itemId: env.personalItem.id },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
                 name: "agents.ask_human No-Space new item",
@@ -2169,7 +2191,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "agents.finish_work",
                 routeKey: "POST /api/commands/:commandId",
                 body: { itemId: env.personalItem.id, summary: "Done" },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
                 name: "events.undo_batch No-Space batch",
@@ -2178,7 +2200,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 commandId: "events.undo_batch",
                 routeKey: "POST /api/commands/:commandId",
                 body: { batchId: env.personalAgentBatchId },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
                 name: "propose intake.triage No-Space -> Open",
@@ -2190,7 +2212,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                   title: "Triage steal",
                   payload: { id: env.personalIntake.id, spaceId: env.open.id },
                 },
-                expectedError: noSpaceErr,
+                expectedError: personalClosedErr,
               },
               {
                 name: "propose habits.create No Space",
@@ -2744,7 +2766,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
             );
             expect(
               await fail("update_item", { itemIds: [env.openItem.id], space: null }),
-            ).toContain("Agents are only turned on in chosen Spaces, not outside of Spaces.");
+            ).toContain("Every item must belong to a Space.");
             expect(await fail("ask_human", { title: "No-space ask", question: "?" })).toContain(
               "Agents are only turned on in chosen Spaces, not outside of Spaces.",
             );
@@ -2856,7 +2878,9 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(filteredBoot.activeFocusSession).toBeNull();
         expect(filteredBoot.recentEvents).toEqual([]);
         expect(filteredBoot.sample).toBeNull();
-        expect(filteredBoot.spaces.map((s) => s.space.id)).toEqual([env.open.id]);
+        expect(filteredBoot.spaces.map((s) => s.space.id)).toEqual(
+          mode === "per_space" ? [env.open.id] : [env.open.id, env.personalItem.spaceId],
+        );
         expect(filteredBoot.counts.pendingProposals).toBe(mode === "per_space" ? 1 : 2);
         // Unscoped -> filtered counts match direct scoped SQL counts identically
         const directScopedBoot = env.core.getBootstrap({

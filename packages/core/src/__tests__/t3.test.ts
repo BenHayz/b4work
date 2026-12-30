@@ -289,8 +289,11 @@ describe("agents in T3 Code", () => {
     expect(start("blog", false)).toEqual({ [spaceId]: { id: "shop", isForAll: true } });
     expect(start("shop")).toEqual({ [spaceId]: { id: "shop", isForAll: true } });
     expect(start("shop", false)).toEqual({ [spaceId]: { id: "shop", isForAll: false } });
-    startChat(core.createItem({ title: "Without a Space" }).id, "chat-1");
-    expect(Object.keys(getT3Memory(core).spaceProjects)).toEqual([spaceId]);
+    const untargeted = core.createItem({ title: "Without a Space" });
+    startChat(untargeted.id, "chat-1");
+    expect(Object.keys(getT3Memory(core).spaceProjects).sort()).toEqual(
+      [spaceId, untargeted.spaceId].sort(),
+    );
   });
 
   it("says in which Spaces nobody has to choose a project", () => {

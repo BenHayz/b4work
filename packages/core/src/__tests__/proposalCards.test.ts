@@ -324,7 +324,7 @@ describe("what an approval card tells the reviewer", () => {
       "Water the plants",
       "Compare fares",
     ]);
-    expect(bulk.affected?.items[3]?.context).toBe("No Space · subtask of Book flights");
+    expect(bulk.affected?.items[3]?.context).toBe("Personal · To do · subtask of Book flights");
 
     const withoutSubtasks = cardFor(propose("items.delete", { id: plants.id }));
     expect(withoutSubtasks.affected).toBeUndefined();
@@ -347,7 +347,7 @@ describe("what an approval card tells the reviewer", () => {
     const bulk = cardFor(propose("items.bulk_delete", { ids: [inPersonal.id, unspaced.id] }));
     const byId = new Map(bulk.affected?.items.map((item) => [item.id, item.context]));
     expect(byId.get(inPersonal.id)).toMatch(/^Personal · .+ · scheduled 2026-12-25$/);
-    expect(byId.get(unspaced.id)).toBe("No Space · scheduled 2026-12-25");
+    expect(byId.get(unspaced.id)).toMatch(/^Personal · .+ · scheduled 2026-12-25$/);
   });
 
   it("says when a target no longer exists, instead of naming it from the payload", () => {
@@ -365,7 +365,7 @@ describe("what an approval card tells the reviewer", () => {
       total: 2,
       items: [
         { id: gone.id, title: null, context: null },
-        { id: kept.id, title: "Still here", context: "Intake" },
+        { id: kept.id, title: "Still here", context: "Personal · Next" },
       ],
     });
     expect(cardFor(single)).toMatchObject({ entityId: gone.id, entityTitle: null });
@@ -1731,11 +1731,11 @@ describe("what an approval card tells the reviewer", () => {
 
       const deleteEmptyCard = cardFor(propose("habits.delete", { id: unspaced.id }));
       expect(describeProposalSummary(deleteEmptyCard).headline.cliText).toBe(
-        'Deletes the habit "Read" in No Space',
+        'Deletes the habit "Read" in Personal',
       );
       expect(describeProposalSummary(deleteEmptyCard).consequence).toBe("No ticked days yet");
       expect(formatProposalDiffLines(deleteEmptyCard)).toEqual([
-        '      Deletes the habit "Read" in No Space',
+        '      Deletes the habit "Read" in Personal',
         "      No ticked days yet",
       ]);
 

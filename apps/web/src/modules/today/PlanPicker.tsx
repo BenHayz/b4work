@@ -32,7 +32,7 @@ function listSources(bootstrap: BootstrapPayload): SourceGroup[] {
           params: { priority: ["urgent", "high"] },
         },
         ...(isModuleOn(bootstrap, "intake")
-          ? [{ id: "intake", label: "Intake", params: { spaceId: null, type: "intake" } as const }]
+          ? [{ id: "intake", label: "Intake", params: { intake: true } as const }]
           : []),
       ],
     },
@@ -46,14 +46,11 @@ function listSources(bootstrap: BootstrapPayload): SourceGroup[] {
     },
     {
       heading: "Spaces",
-      sources: [
-        ...activeSpaces(bootstrap.spaces).map(({ space: { id, name } }) => ({
-          id,
-          label: name,
-          params: { spaceId: id },
-        })),
-        { id: "none", label: "No Space", params: { spaceId: null } },
-      ],
+      sources: activeSpaces(bootstrap.spaces).map(({ space: { id, name } }) => ({
+        id,
+        label: name,
+        params: { spaceId: id },
+      })),
     },
   ];
   return groups.filter(({ sources }) => sources.length > 0);

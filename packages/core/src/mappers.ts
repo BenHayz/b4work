@@ -88,7 +88,7 @@ export interface FieldDefinitionRow {
 
 export interface HabitRow {
   id: string;
-  space_id: string | null;
+  space_id: string;
   title: string;
   description: string;
   target_per_week: number;
@@ -200,7 +200,7 @@ export interface LabelRow {
 
 export interface ItemRow {
   id: string;
-  space_id: string | null;
+  space_id: string;
   type: string;
   title: string;
   description: string;
@@ -210,7 +210,7 @@ export interface ItemRow {
   waiting_note: string | null;
   agent_ref: string | null;
   repeat_rule_json: string | null;
-  list_id?: string | null;
+  list_id: string;
   cycle_id: string | null;
   label_ids_json: string;
   blocked_by_ids_json: string;
@@ -236,7 +236,8 @@ export interface ItemRow {
 
 export interface PageRow {
   id: string;
-  space_id: string | null;
+  space_id: string;
+  list_id?: string | null;
   kind: string;
   date_key: string | null;
   title: string;
@@ -628,7 +629,7 @@ export function mapItemRow(row: ItemRow): Item {
     repeatRule: row.repeat_rule_json
       ? safeJsonParse<RepeatRule | null>(row.repeat_rule_json, null)
       : null,
-    listId: row.list_id ?? null,
+    listId: row.list_id,
     cycleId: row.cycle_id ?? null,
     labelIds: row.label_ids_json ? safeJsonParse<string[]>(row.label_ids_json, []) : [],
     blockedByIds: row.blocked_by_ids_json
@@ -659,6 +660,7 @@ export function mapPageRow(row: PageRow): Page {
   return {
     id: row.id,
     spaceId: row.space_id,
+    listId: row.list_id ?? null,
     kind: row.kind as PageKind,
     dateKey: row.date_key,
     title: row.title,

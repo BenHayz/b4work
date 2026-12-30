@@ -75,6 +75,7 @@ import type {
   HandoffToAgentInput,
   HandoffToAgentResult,
   HistoryEntry,
+  InboxSettings,
   InstantiateItemTemplateInput,
   InstantiateItemTemplateResult,
   Item,
@@ -219,6 +220,8 @@ export interface ListItemsParams {
   parentId?: string | null;
   topLevelOnly?: boolean;
   type?: ItemType;
+  intake?: boolean;
+  excludeIntake?: boolean;
   priority?: ItemPriority | readonly ItemPriority[];
   scheduledFor?: string;
   scheduledFrom?: string;
@@ -553,6 +556,12 @@ export const api = {
     apiFetch<DailyCapacitySettings>("/api/settings/daily-capacity", {
       method: "PUT",
       body: JSON.stringify({ dailyCapacityMinutes }),
+    }),
+
+  updateInboxList: (inboxListId: string | null) =>
+    apiFetch<InboxSettings>("/api/settings/inbox-list", {
+      method: "PUT",
+      body: JSON.stringify({ inboxListId }),
     }),
 
   getBootstrap: (dateKey: string) => {
@@ -1405,6 +1414,7 @@ export const api = {
   // Pages & Daily Logs
   listPages: (params?: {
     spaceId?: string | null;
+    listId?: string | null;
     kind?: PageKind;
     dateKey?: string;
     linkedItemId?: string;
@@ -1420,6 +1430,9 @@ export const api = {
     const qs = new URLSearchParams();
     if (params?.spaceId !== undefined) {
       qs.set("spaceId", params.spaceId === null ? "null" : params.spaceId);
+    }
+    if (params?.listId !== undefined) {
+      qs.set("listId", params.listId === null ? "null" : params.listId);
     }
     if (params?.kind) qs.set("kind", params.kind);
     if (params?.dateKey) qs.set("dateKey", params.dateKey);
