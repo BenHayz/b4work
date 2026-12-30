@@ -38,7 +38,14 @@ async function open(t) {
   const quit = () => desktop.close();
   t.after(quit);
   const main = await until("B4Work is there", () =>
-    desktop.windows().find((page) => page.url() === `${url}/`),
+    desktop
+      .windows()
+      .find(
+        (page) =>
+          page.url().startsWith(`${url}/`) &&
+          !page.url().startsWith(`${url}/add`) &&
+          !page.url().startsWith(`${url}/focus`),
+      ),
   );
   return { main, quit };
 }
