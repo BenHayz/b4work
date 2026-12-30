@@ -236,10 +236,15 @@ export interface CoreContext {
   listEffectiveModules(spaceId?: string | null): EffectiveModuleState[];
   getSpace(id: string): Space | null;
   getProject(id: string): Project | null;
+  getDefaultListForSpace(spaceId: string): Project | null;
   getItem(id: string): Item | null;
   getPage(id: string): Page | null;
   getCycle(id: string): Cycle | null;
   isAutoCompletedCycle(cycleId: string): boolean;
   freezeAutoCompletedCycleIfNeeded(cycleId: string, options: MutationOptions): void;
   updateItem(id: string, patch: UpdateItemInput, options?: MutationOptions): Item;
+  deleteItem(
+    id: string,
+    options?: MutationOptions,
+  ): { deleted: true; deletedCount: number; batchId: string };
 }

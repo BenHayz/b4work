@@ -258,6 +258,7 @@ const ACTIONS: Record<string, Action> = {
     {
       space: name(),
       name: line(100),
+      kind: z.enum(["list", "project"]).optional(),
       description: text(2000).optional(),
       status: projectStatus().optional(),
       targetDate: day().optional().describe("Optional target date, YYYY-MM-DD"),
@@ -273,6 +274,7 @@ const ACTIONS: Record<string, Action> = {
       project: name(),
       space: name().optional(),
       name: line(100).optional(),
+      kind: z.enum(["list", "project"]).optional(),
       description: z.string().max(2000).transform(cleanText).optional(),
       status: projectStatus().optional(),
       targetDate: day().nullable().optional().describe("Optional target date, YYYY-MM-DD, or null"),

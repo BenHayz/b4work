@@ -432,8 +432,8 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   defineCommand({
     id: "projects.create",
     owner: "core",
-    title: "Create Project",
-    description: "Create a project inside a Space",
+    title: "Create List or Project",
+    description: "Create a list or project inside a Space",
     mutation: true,
     undoable: true,
     inputSchema: CreateProjectInputSchema,
@@ -443,9 +443,9 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   defineCommand({
     id: "projects.update",
     owner: "core",
-    title: "Update Project",
+    title: "Update List or Project",
     description:
-      "Update a project's name, description, status, target date, color, or archive state",
+      "Update a list or project's name, description, kind, status, target date, color, or archive state",
     mutation: true,
     undoable: true,
     inputSchema: UpdateProjectInputSchema.extend({ id: z.string().min(1) }),
@@ -455,8 +455,8 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   defineCommand({
     id: "projects.reorder",
     owner: "core",
-    title: "Reorder Projects",
-    description: "Reorder projects inside a Space",
+    title: "Reorder Lists",
+    description: "Reorder lists and projects inside a Space",
     mutation: true,
     undoable: true,
     inputSchema: ReorderProjectsInputSchema,
@@ -466,8 +466,8 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   defineCommand({
     id: "projects.delete",
     owner: "core",
-    title: "Delete Project",
-    description: "Soft-delete a project and detach its items in one undoable batch",
+    title: "Delete List or Project",
+    description: "Soft-delete a list or project and its items in one undoable batch",
     mutation: true,
     undoable: true,
     inputSchema: DeleteProjectInputSchema,

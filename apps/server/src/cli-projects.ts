@@ -6,6 +6,8 @@ import {
   ItemPrioritySchema,
   PROJECT_STATUS_LABELS,
   type Project,
+  type ProjectKind,
+  ProjectKindSchema,
   type ProjectStatus,
   ProjectStatusSchema,
   type SpaceWithMeta,
@@ -29,6 +31,10 @@ export interface ProjectCommandArgs extends CliConnectionArgs {
   target: string;
   space?: string;
   name?: string;
+  kind?: string;
+  asList?: boolean;
+  promote?: boolean;
+  demote?: boolean;
   description?: string;
   status?: string;
   targetDate?: string;
@@ -66,6 +72,14 @@ export interface EditCommandArgs extends CliConnectionArgs {
   dueOn?: string;
   clearDue?: boolean;
   json?: boolean;
+}
+
+function parseProjectKind(raw: string): ProjectKind {
+  const parsed = ProjectKindSchema.safeParse(raw.trim().toLowerCase());
+  if (!parsed.success) {
+    throw new Error(`Invalid --kind "${raw}". Use list or project.`);
+  }
+  return parsed.data;
 }
 
 function parseProjectStatus(raw: string): ProjectStatus {
@@ -133,11 +147,16 @@ export function runProjectCommand(args: ProjectCommandArgs): Promise<number> {
 
     if (args.action === "add") {
       if (!args.space) {
-        throw new Error('Say which Space owns this project, such as: --space "Workshop"');
+        throw new Error('Say which Space owns this list or project, such as: --space "Workshop"');
       }
       const spaceId = findSpaceId(spaces, args.space);
       const spaceName = spaces.find(({ space }) => space.id === spaceId)?.space.name ?? args.space;
       const body: Record<string, unknown> = { name: args.target };
+      if (args.kind !== undefined) {
+        body.kind = parseProjectKind(args.kind);
+      } else if (args.asList) {
+        body.kind = "list";
+      }
       if (args.description !== undefined) body.description = args.description;
       if (args.status !== undefined) body.status = parseProjectStatus(args.status);
       if (args.targetDate !== undefined) {
@@ -149,9 +168,13 @@ export function runProjectCommand(args: ProjectCommandArgs): Promise<number> {
         body,
       );
       if (args.json) return toJson({ source: api.source, project });
-      const parts = [spaceName, PROJECT_STATUS_LABELS[project.status]];
-      if (project.targetDate) parts.push(`target ${project.targetDate}`);
-      return `Added project [${project.id.slice(0, 6)}] "${project.name}" [${parts.join(" · ")}]\n`;
+      const noun = project.kind === "list" ? "list" : "project";
+      const parts = [spaceName];
+      if (project.kind === "project") {
+        parts.push(PROJECT_STATUS_LABELS[project.status]);
+        if (project.targetDate) parts.push(`target ${project.targetDate}`);
+      }
+      return `Added ${noun} [${project.id.slice(0, 6)}] "${project.name}" [${parts.join(" · ")}]\n`;
     }
 
     const spaceId = args.space ? findSpaceId(spaces, args.space) : undefined;
@@ -164,11 +187,12 @@ export function runProjectCommand(args: ProjectCommandArgs): Promise<number> {
         `/api/projects/${found.id}`,
       );
       if (args.json) return toJson({ source: api.source, project: found, ...result });
-      const detached =
+      const noun = found.kind === "list" ? "list" : "project";
+      const moved =
         result.affectedItems && result.affectedItems > 0
-          ? ` (${countOf(result.affectedItems, "item")} detached)`
+          ? ` (${countOf(result.affectedItems, "item")} moved to trash)`
           : "";
-      return `Deleted project "${found.name}" from ${spaceName}${detached}\n`;
+      return `Deleted ${noun} "${found.name}" from ${spaceName}${moved}\n`;
     }
 
     if (args.action === "archive" || args.action === "unarchive") {
@@ -177,15 +201,26 @@ export function runProjectCommand(args: ProjectCommandArgs): Promise<number> {
         archivedAt: shouldUnarchive ? null : new Date().toISOString(),
       });
       if (args.json) return toJson({ source: api.source, project });
-      return `${shouldUnarchive ? "Unarchived" : "Archived"} project "${project.name}" (${spaceName})\n`;
+      const noun = project.kind === "list" ? "list" : "project";
+      return `${shouldUnarchive ? "Unarchived" : "Archived"} ${noun} "${project.name}" (${spaceName})\n`;
     }
 
     // edit
     if (args.targetDate !== undefined && args.clearTargetDate) {
       throw new Error("Use either --target-date or --clear-target-date, not both.");
     }
+    if (args.promote && args.demote) {
+      throw new Error("Use either --promote or --demote, not both.");
+    }
     const patch: Record<string, unknown> = {};
     if (args.name !== undefined) patch.name = args.name;
+    if (args.kind !== undefined) {
+      patch.kind = parseProjectKind(args.kind);
+    } else if (args.promote) {
+      patch.kind = "project";
+    } else if (args.demote) {
+      patch.kind = "list";
+    }
     if (args.description !== undefined) patch.description = args.description;
     if (args.status !== undefined) patch.status = parseProjectStatus(args.status);
     if (args.targetDate !== undefined) {
@@ -196,14 +231,18 @@ export function runProjectCommand(args: ProjectCommandArgs): Promise<number> {
     if (args.color !== undefined) patch.color = args.color;
     if (Object.keys(patch).length === 0) {
       throw new Error(
-        "Say what to change, such as --name, --status, --target-date, --clear-target-date, --description, or --color.",
+        "Say what to change, such as --name, --promote, --demote, --status, --target-date, --clear-target-date, --description, or --color.",
       );
     }
     const { project } = await api.patch<{ project: Project }>(`/api/projects/${found.id}`, patch);
     if (args.json) return toJson({ source: api.source, project });
-    const parts = [spaceName, PROJECT_STATUS_LABELS[project.status]];
-    if (project.targetDate) parts.push(`target ${project.targetDate}`);
-    return `Updated project [${project.id.slice(0, 6)}] "${project.name}" [${parts.join(" · ")}]\n`;
+    const noun = project.kind === "list" ? "list" : "project";
+    const parts = [spaceName];
+    if (project.kind === "project") {
+      parts.push(PROJECT_STATUS_LABELS[project.status]);
+      if (project.targetDate) parts.push(`target ${project.targetDate}`);
+    }
+    return `Updated ${noun} [${project.id.slice(0, 6)}] "${project.name}" [${parts.join(" · ")}]\n`;
   });
 }
 

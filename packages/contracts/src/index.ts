@@ -209,6 +209,7 @@ export {
   type UserPageTemplate,
 } from "./pageTemplates.ts";
 export {
+  DEFAULT_LIST_NAME,
   describeItemsDueAfterTarget,
   describeProjectProgress,
   describeQuietProject,
@@ -216,11 +217,14 @@ export {
   formatTargetDateLabel,
   INVALID_TARGET_DATE_MESSAGE,
   isOpenProjectStatus,
+  isProjectKind,
   isProjectSpace,
   NO_PROJECT_FILTER,
+  PROJECT_KINDS,
   PROJECT_STATUS_LABELS,
   PROJECT_STATUSES,
   PROJECT_UPCOMING_DAYS,
+  type ProjectKindValue,
   type ProjectStatusValue,
   readProjectLeftAsItIsOn,
   readSpaceLeftAsItIsOn,
@@ -2709,8 +2713,11 @@ export const BackupOffsiteStatusSchema = z.object({
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 
 // ---------------------------------------------------------------------------
-// Projects inside Spaces (Space -> optional Project -> Item -> Subtask)
+// Lists & Projects inside Spaces (Space -> List [promotable to Project] -> Item -> Subtask)
 // ---------------------------------------------------------------------------
+
+export const ProjectKindSchema = z.enum(["list", "project"]);
+export type ProjectKind = z.infer<typeof ProjectKindSchema>;
 
 export const ProjectStatusSchema = z.enum(["planned", "active", "paused", "done", "canceled"]);
 export type ProjectStatus = z.infer<typeof ProjectStatusSchema>;
@@ -2740,6 +2747,7 @@ export const ProjectSchema = z.object({
   name: z.string(),
   description: z.string(),
   color: z.string(),
+  kind: ProjectKindSchema,
   status: ProjectStatusSchema,
   targetDate: DateKeySchema.nullable(),
   position: z.string(),
@@ -2768,6 +2776,7 @@ export const CreateProjectInputSchema = z.object({
   name: z.string().trim().min(1).max(100),
   description: z.string().max(2000).optional(),
   color: z.string().trim().min(1).max(32).optional(),
+  kind: ProjectKindSchema.optional(),
   status: ProjectStatusSchema.optional(),
   targetDate: DateKeySchema.nullable().optional(),
   position: OrderKeySchema.optional(),
@@ -2778,6 +2787,7 @@ export const UpdateProjectInputSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   description: z.string().max(2000).optional(),
   color: z.string().trim().min(1).max(32).optional(),
+  kind: ProjectKindSchema.optional(),
   status: ProjectStatusSchema.optional(),
   targetDate: DateKeySchema.nullable().optional(),
   position: OrderKeySchema.optional(),
@@ -2809,6 +2819,7 @@ export const BootstrapSpaceProjectSchema = z.object({
   name: z.string(),
   description: z.string(),
   color: z.string(),
+  kind: ProjectKindSchema,
   status: ProjectStatusSchema,
   targetDate: DateKeySchema.nullable(),
   position: z.string(),

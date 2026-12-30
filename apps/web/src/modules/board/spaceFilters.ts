@@ -453,7 +453,7 @@ export function describeFilters(
   for (const choice of filters.projectIds) {
     if (choice === NO_PROJECT_FILTER) {
       liveProjectIds.push(choice);
-      liveProjectNames.push("No project");
+      liveProjectNames.push("No list");
     } else {
       const found = projectById.get(choice);
       if (found) {
@@ -464,11 +464,11 @@ export function describeFilters(
       }
     }
   }
-  add("project", "Project", liveProjectNames, { projectIds: missingProjectIds });
+  add("project", "List", liveProjectNames, { projectIds: missingProjectIds });
   if (missingProjectIds.length > 0) {
     active.push({
       key: "project:missing",
-      field: "Project",
+      field: "List",
       value: "deleted",
       missing: true,
       off: { projectIds: liveProjectIds },

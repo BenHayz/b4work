@@ -96,15 +96,20 @@ export function runProjectsCommand(args: ProjectsCommandArgs): Promise<number> {
         return toJson({ source: api.source, spaceId, projects });
       }
       if (projects.length === 0) {
-        return `Projects in ${spaceName} (0)\n  (none)\n`;
+        return `Lists and projects in ${spaceName} (0)\n  (none)\n`;
       }
-      const lines = [`Projects in ${spaceName} (${projects.length})`];
+      const lines = [`Lists and projects in ${spaceName} (${projects.length})`];
       for (const entry of projects) {
-        const parts: string[] = [PROJECT_STATUS_LABELS[entry.project.status]];
-        const progress = describeProjectProgress(entry.doneItems, entry.totalItems);
-        if (progress) parts.push(progress);
+        const parts: string[] = [];
+        if (entry.project.kind === "list") {
+          parts.push("List");
+        } else {
+          parts.push(PROJECT_STATUS_LABELS[entry.project.status]);
+          const progress = describeProjectProgress(entry.doneItems, entry.totalItems);
+          if (progress) parts.push(progress);
+        }
         parts.push(countOf(entry.openItems, "open item"));
-        if (entry.project.targetDate) {
+        if (entry.project.kind === "project" && entry.project.targetDate) {
           const target = describeTargetDate(entry.project.targetDate, todayKey, { style: "short" });
           parts.push(target.label);
           if ((entry.dueAfterTargetCount ?? 0) > 0) {
@@ -285,17 +290,31 @@ function describeOverview(overview: SpaceOverview): string {
     ),
     ...section(
       "Projects",
-      (overview.projects ?? []).map((entry) => {
-        const parts = [
-          PROJECT_STATUS_LABELS[entry.project.status],
-          describeProjectProgress(entry.doneItems, entry.totalItems),
-          entry.project.targetDate
-            ? describeTargetDate(entry.project.targetDate, todayKey, { style: "short" }).label
-            : null,
-        ].filter((part): part is string => Boolean(part));
-        return `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${parts.join(" · ")}`;
-      }),
+      (overview.projects ?? [])
+        .filter((entry) => entry.project.kind === "project")
+        .map((entry) => {
+          const parts = [
+            PROJECT_STATUS_LABELS[entry.project.status],
+            describeProjectProgress(entry.doneItems, entry.totalItems),
+            entry.project.targetDate
+              ? describeTargetDate(entry.project.targetDate, todayKey, { style: "short" }).label
+              : null,
+          ].filter((part): part is string => Boolean(part));
+          return `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${parts.join(" · ")}`;
+        }),
     ),
+    ...(() => {
+      const lists = (overview.projects ?? []).filter((entry) => entry.project.kind === "list");
+      return lists.length > 1
+        ? section(
+            "Lists",
+            lists.map(
+              (entry) =>
+                `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${countOf(entry.openItems, "open item")}`,
+            ),
+          )
+        : [];
+    })(),
     ...section(
       "Cycles",
       overview.cycles.map(({ cycle, ...counts }) => {

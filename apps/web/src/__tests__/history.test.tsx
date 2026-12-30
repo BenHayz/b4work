@@ -265,7 +265,7 @@ describe("History", () => {
       "Everything",
       "Items",
       "Pages",
-      "Projects",
+      "Lists & Projects",
       "Cycles",
       "Spaces",
     ]);

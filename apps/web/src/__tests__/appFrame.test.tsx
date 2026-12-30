@@ -45,6 +45,7 @@ describe("the sidebar", () => {
       ["Agents", "/agents"],
       ["Views", "/views"],
       ["Website1", "/s/website"],
+      ["General1", "/s/website/p/general"],
     ]);
     expect(sidebar().getByRole("link", { name: "Today" }).getAttribute("aria-current")).toBe(
       "page",

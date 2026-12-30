@@ -458,13 +458,18 @@ export async function readSpace(api: AgentApi, given: string, agentId?: string) 
     projects: (overview.projects ?? []).map((entry) => ({
       id: shortId(entry.project.id),
       name: cleanLine(entry.project.name),
-      status: entry.project.status,
+      kind: entry.project.kind,
+      ...(entry.project.kind === "project" ? { status: entry.project.status } : {}),
       description: cleanText(entry.project.description),
-      targetDate: entry.project.targetDate ?? undefined,
-      progress: describeProjectProgress(entry.doneItems, entry.totalItems) ?? undefined,
+      ...(entry.project.kind === "project"
+        ? {
+            targetDate: entry.project.targetDate ?? undefined,
+            progress: describeProjectProgress(entry.doneItems, entry.totalItems) ?? undefined,
+            dueAfterTarget: entry.dueAfterTargetCount || undefined,
+          }
+        : {}),
       openItems: entry.openItems,
       inProgress: entry.inProgressItems || undefined,
-      dueAfterTarget: entry.dueAfterTargetCount || undefined,
     })),
     counts: {
       inProgress: started.reduce((sum, { items }) => sum + items, 0) || undefined,
@@ -733,6 +738,7 @@ export const logHabit = defineTool({
   },
 });
 
+const projectKind = () => z.enum(["list", "project"]);
 const projectStatus = () => z.enum(["planned", "active", "paused", "done", "canceled"]);
 const projectColor = () => z.string().regex(/^#[0-9a-f]{6}$/i, "Use a color such as #6366f1");
 
@@ -743,10 +749,11 @@ function describeProjectRecord(project: Project, names: Names) {
     name: cleanLine(project.name),
     slug: project.slug,
     space: spaceName ? cleanLine(spaceName) : undefined,
-    status: project.status,
+    kind: project.kind,
+    ...(project.kind === "project" ? { status: project.status } : {}),
     description: cleanText(project.description),
     color: project.color,
-    targetDate: project.targetDate ?? undefined,
+    ...(project.kind === "project" ? { targetDate: project.targetDate ?? undefined } : {}),
     archived: project.archivedAt !== null || undefined,
     archivedAt: toLocalTime(project.archivedAt),
     version: project.version,
@@ -756,33 +763,39 @@ function describeProjectRecord(project: Project, names: Names) {
 function describeProjectEntry(entry: ProjectWithProgress, names: Names) {
   return {
     ...describeProjectRecord(entry.project, names),
-    progress: describeProjectProgress(entry.doneItems, entry.totalItems) ?? undefined,
+    ...(entry.project.kind === "project"
+      ? {
+          progress: describeProjectProgress(entry.doneItems, entry.totalItems) ?? undefined,
+          dueAfterTarget: entry.dueAfterTargetCount || undefined,
+        }
+      : {}),
     openItems: entry.openItems,
     inProgress: entry.inProgressItems || undefined,
-    dueAfterTarget: entry.dueAfterTargetCount || undefined,
   };
 }
 
 export const listProjects = defineTool({
   name: "b4work_list_projects",
-  title: "List projects",
+  title: "List lists and projects",
   about:
-    "Lists projects inside a Space (or across all Spaces you can see), with their status, target date, and progress.",
+    "Lists lists and tracked projects inside a Space (or across all Spaces you can see), with their kind ('list' or 'project'), status, target date, and progress.",
   effect: "reads",
   input: {
-    space: name().optional().describe("Only projects in this Space"),
-    includeArchived: z.boolean().optional().describe("Also archived projects"),
+    space: name().optional().describe("Only lists and projects in this Space"),
+    kind: projectKind().optional().describe("Filter by 'list' or 'project'"),
+    includeArchived: z.boolean().optional().describe("Also archived lists and projects"),
     includeClosed: z
       .boolean()
       .optional()
       .describe("Include done and canceled projects (true by default)"),
   },
-  async run({ space, includeArchived, includeClosed }, { api }) {
+  async run({ space, kind, includeArchived, includeClosed }, { api }) {
     const names = await Names.load(api);
     const targets = space
       ? [await names.findSpace(space)]
       : names.spaces.filter((entry) => entry.space.archivedAt === null);
     const query = {
+      kind,
       includeArchived: includeArchived ? true : undefined,
       includeClosed: includeClosed === false ? false : undefined,
     };
@@ -809,12 +822,14 @@ export const listProjects = defineTool({
 
 export const createProject = defineTool({
   name: "b4work_create_project",
-  title: "Add a project",
-  about: "Adds a project inside a Space.",
+  title: "Add a list or project",
+  about:
+    "Adds a list or tracked project inside a Space. Pass kind: 'list' for a lightweight list or kind: 'project' (default) for a tracked project.",
   effect: "adds",
   input: {
-    space: name().describe("Space that owns the project"),
+    space: name().describe("Space that owns the list or project"),
     name: line(100),
+    kind: projectKind().optional().describe("'list' or 'project' (defaults to 'project')"),
     description: z.string().max(2000).transform(cleanText).optional(),
     status: projectStatus().optional(),
     targetDate: day().optional().describe("Optional target date, YYYY-MM-DD"),
@@ -839,16 +854,19 @@ export const createProject = defineTool({
 
 export const updateProject = defineTool({
   name: "b4work_update_project",
-  title: "Change a project",
+  title: "Change a list or project",
   about:
-    "Updates a project's name, description, status, target date, color, or archive state. Leave out what stays as it is; null clears targetDate.",
+    "Updates a list or project's name, kind ('list' or 'project' to promote/demote), description, status, target date, color, or archive state. Leave out what stays as it is; null clears targetDate.",
   effect: "changes",
   input: {
-    project: name().describe("Project name, slug, or ID"),
+    project: name().describe("List or project name, slug, or ID"),
     space: name()
       .optional()
-      .describe("Space name when several Spaces have a project with this name"),
+      .describe("Space name when several Spaces have a list or project with this name"),
     name: line(100).optional(),
+    kind: projectKind()
+      .optional()
+      .describe("'project' to promote a list, or 'list' to convert back"),
     description: z.string().max(2000).transform(cleanText).optional(),
     status: projectStatus().optional(),
     targetDate: day().nullable().optional().describe("Target date (YYYY-MM-DD), or null to clear"),

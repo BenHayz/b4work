@@ -4,7 +4,6 @@ import {
   describeProjectProgress,
   describeTargetDate,
   formatTargetDateLabel,
-  isProjectSpace,
 } from "@b4work/contracts/projects";
 import { countOf } from "@b4work/contracts/words";
 import { useQuery } from "@tanstack/react-query";
@@ -15,7 +14,7 @@ import { api } from "../lib/api.ts";
 import { formatSinceDate, getLocalDateKey } from "../lib/date.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
-import { ProjectStatusBadge } from "../projects/SpaceProjectsPanel.tsx";
+import { ProjectStatusBadge } from "../projects/ProjectStatusBadge.tsx";
 import { Bidi } from "../ui/BidiText.tsx";
 import { LoadError } from "../ui/LoadError.tsx";
 import { SearchField } from "../ui/SearchField.tsx";
@@ -105,7 +104,7 @@ export function ProjectsOverviewPanel(props: {
   const [showAllSpaces, setShowAllSpaces] = useState(false);
 
   const hasOtherSpaces = useMemo(
-    () => bootstrap.spaces.some(({ space }) => !isProjectSpace(space)),
+    () => bootstrap.spaces.some(({ space }) => space.archivedAt === null),
     [bootstrap.spaces],
   );
 
@@ -217,8 +216,8 @@ export function ProjectsOverviewPanel(props: {
         <p className="p-6 text-sm text-ink-secondary">Loading projects...</p>
       ) : projects.length === 0 ? (
         <p className="p-6 text-sm text-ink-secondary">
-          No projects yet. Create a project inside any Space, or create a Space with the Project
-          template, to track it here.
+          No projects yet. Turn any list inside a Space into a project to track its progress and
+          target date here.
         </p>
       ) : visible.length === 0 ? (
         <p className="p-6 text-sm text-ink-secondary">

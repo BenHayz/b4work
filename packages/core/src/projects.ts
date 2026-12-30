@@ -13,6 +13,7 @@ import {
   mondayOf,
   PROJECT_UPCOMING_DAYS,
   type Project,
+  type ProjectKind,
   ProjectSettingsPatchSchema,
   type ProjectSummary,
   type ProjectWithProgress,
@@ -83,6 +84,31 @@ export function getProjectBySlug(ctx: CoreContext, spaceId: string, slug: string
 export interface ListProjectsOptions {
   includeArchived?: boolean;
   includeClosed?: boolean;
+  kind?: ProjectKind;
+}
+
+/** Returns the default active List/Project for a Space (first active by position, or first non-deleted). */
+export function getDefaultListForSpace(ctx: CoreContext, spaceId: string): Project | null {
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT * FROM projects
+       WHERE space_id = ? AND deleted_at IS NULL
+       ORDER BY (archived_at IS NOT NULL) ASC, position ASC, created_at ASC, rowid ASC
+       LIMIT 1`,
+    )
+    .get(spaceId) as unknown as ProjectRow | undefined;
+  return row ? mapProjectRow(row) : null;
+}
+
+/** Counts non-deleted, non-archived Lists/Projects currently active in a Space. */
+export function countActiveListsInSpace(ctx: CoreContext, spaceId: string): number {
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM projects
+       WHERE space_id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
+    )
+    .get(spaceId) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
 }
 
 export function listProjects(
@@ -94,11 +120,16 @@ export function listProjects(
     throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
   }
   const clauses = ["space_id = ?", "deleted_at IS NULL"];
+  const params: string[] = [spaceId];
   if (options.includeArchived !== true) {
     clauses.push("archived_at IS NULL");
   }
   if (options.includeClosed === false) {
-    clauses.push("status NOT IN ('done', 'canceled')");
+    clauses.push("(kind = 'list' OR status NOT IN ('done', 'canceled'))");
+  }
+  if (options.kind) {
+    clauses.push("kind = ?");
+    params.push(options.kind);
   }
   const rows = ctx.conn.db
     .prepare(
@@ -106,7 +137,7 @@ export function listProjects(
        WHERE ${clauses.join(" AND ")}
        ORDER BY (archived_at IS NOT NULL) ASC, position ASC, created_at ASC, rowid ASC`,
     )
-    .all(spaceId) as unknown as ProjectRow[];
+    .all(...params) as unknown as ProjectRow[];
   return rows.map(mapProjectRow);
 }
 
@@ -195,7 +226,9 @@ export function listProjectsWithProgress(
   const dueAfterByProject = new Map<string, number>();
   const targetByProject = new Map<string, string>();
   for (const project of projects) {
-    if (project.targetDate) targetByProject.set(project.id, project.targetDate);
+    if (project.kind === "project" && project.targetDate) {
+      targetByProject.set(project.id, project.targetDate);
+    }
   }
   if (targetByProject.size > 0) {
     const dueRows = ctx.conn.db
@@ -261,6 +294,7 @@ export function listBootstrapProjectsBySpace(
       name: project.name,
       description: project.description,
       color: project.color,
+      kind: project.kind,
       status: project.status,
       targetDate: project.targetDate,
       position: project.position,
@@ -381,6 +415,7 @@ export function createProject(
       }
     }
 
+    const kind = input.kind ?? "project";
     const project: Project = {
       id,
       spaceId: space.id,
@@ -388,6 +423,7 @@ export function createProject(
       name: input.name.trim(),
       description: input.description ?? "",
       color: input.color ?? space.color,
+      kind,
       status: input.status ?? "active",
       targetDate: input.targetDate ?? null,
       position,
@@ -402,9 +438,9 @@ export function createProject(
     ctx.conn.db
       .prepare(
         `INSERT INTO projects
-          (id, space_id, slug, name, description, color, status, target_date, position,
+          (id, space_id, slug, name, description, color, kind, status, target_date, position,
            settings_json, version, archived_at, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 1, NULL, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 1, NULL, NULL, ?, ?)`,
       )
       .run(
         project.id,
@@ -413,6 +449,7 @@ export function createProject(
         project.name,
         project.description,
         project.color,
+        project.kind,
         project.status,
         project.targetDate,
         project.position,
@@ -425,7 +462,10 @@ export function createProject(
       action: "project.created",
       entityType: "project",
       entityId: project.id,
-      summary: `Created project "${project.name}"`,
+      summary:
+        project.kind === "list"
+          ? `Created list "${project.name}"`
+          : `Created project "${project.name}"`,
       patchBefore: null,
       patchAfter: project as unknown as Record<string, unknown>,
     });
@@ -481,6 +521,10 @@ export function updateProject(
       patchBefore.color = existing.color;
       patchAfter.color = patch.color;
     }
+    if (patch.kind !== undefined && patch.kind !== existing.kind) {
+      patchBefore.kind = existing.kind;
+      patchAfter.kind = patch.kind;
+    }
     if (patch.status !== undefined && patch.status !== existing.status) {
       patchBefore.status = existing.status;
       patchAfter.status = patch.status;
@@ -511,6 +555,16 @@ export function updateProject(
         throw new B4WorkError("FORBIDDEN", "Only a human user can archive or unarchive a project");
       }
       if (patch.archivedAt !== existing.archivedAt) {
+        if (
+          existing.archivedAt === null &&
+          patch.archivedAt !== null &&
+          countActiveListsInSpace(ctx, existing.spaceId) <= 1
+        ) {
+          throw new B4WorkError(
+            "VALIDATION",
+            "A Space needs at least one active list. Archive the Space instead.",
+          );
+        }
         patchBefore.archivedAt = existing.archivedAt;
         patchAfter.archivedAt = patch.archivedAt;
       }
@@ -552,14 +606,19 @@ export function updateProject(
       settingsAfterRec !== null &&
       Object.keys(settingsAfterRec).length === 1 &&
       typeof settingsAfterRec.leftAsItIsOn === "string";
+    const noun = updated.kind === "list" ? "list" : "project";
     const summary =
-      changedKeys.length === 1 && changedKeys[0] === "archivedAt"
-        ? updated.archivedAt !== null
-          ? `Archived project "${updated.name}"`
-          : `Unarchived project "${updated.name}"`
-        : onlyLeftAsItIs
-          ? `Left "${updated.name}" as it is`
-          : `Updated project "${updated.name}"`;
+      changedKeys.length === 1 && changedKeys[0] === "kind"
+        ? updated.kind === "project"
+          ? `Turned "${updated.name}" into a project`
+          : `Converted "${updated.name}" back to a list`
+        : changedKeys.length === 1 && changedKeys[0] === "archivedAt"
+          ? updated.archivedAt !== null
+            ? `Archived ${noun} "${updated.name}"`
+            : `Unarchived ${noun} "${updated.name}"`
+          : onlyLeftAsItIs
+            ? `Left "${updated.name}" as it is`
+            : `Updated ${noun} "${updated.name}"`;
 
     ctx.recordEvent({
       options,
@@ -696,42 +755,61 @@ export function deleteProject(
   ctx: CoreContext,
   id: string,
   options: MutationOptions = {},
-): { deleted: true; batchId: string; detachedItemIds: string[]; affectedItems: number } {
+): {
+  deleted: true;
+  batchId: string;
+  deletedItemIds: string[];
+  detachedItemIds: string[];
+  affectedItems: number;
+} {
   return ctx.conn.transaction(() => {
     const existing = getProject(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Project not found: ${id}`);
     }
     assertNotArchivedSpaceForAgent(ctx, existing.spaceId, options);
+    if (existing.archivedAt === null && countActiveListsInSpace(ctx, existing.spaceId) <= 1) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "A Space needs at least one list. Archive or delete the Space instead.",
+      );
+    }
 
     const batchId = options.batchId ?? randomUUID();
     const inBatch: MutationOptions = { ...options, batchId };
 
-    // Items stay in the Space with projectId cleared; Undo and Trash restore re-attach them.
-    // Order parents before subtasks so parent cascade + explicit subtask checks stay deterministic.
+    // Soft-delete all active items (and their subtasks) in this list in one undoable batch.
+    // Undo reverses in seq DESC order (restoring the list first, then its items); Trash restore
+    // similarly restores the list together with the items deleted in this batch.
     const rows = ctx.conn.db
       .prepare(
-        "SELECT id FROM items WHERE project_id = ? AND deleted_at IS NULL ORDER BY (parent_id IS NOT NULL) ASC, id ASC",
+        `SELECT id FROM items
+         WHERE project_id = ? AND deleted_at IS NULL
+         ORDER BY (parent_id IS NOT NULL) ASC, created_at ASC, id ASC`,
       )
       .all(id) as Array<{ id: string }>;
-    const detachedItemIds = rows.map((row) => row.id);
-    for (const itemId of detachedItemIds) {
-      ctx.updateItem(itemId, { projectId: null }, inBatch);
+    const deletedItemIds: string[] = [];
+    let affectedItems = 0;
+    for (const row of rows) {
+      if (!ctx.getItem(row.id)) continue;
+      affectedItems += ctx.deleteItem(row.id, inBatch).deletedCount;
+      deletedItemIds.push(row.id);
     }
 
     const deletedAt = ctx.nowIso();
     applyProjectFieldMap(ctx, existing, { deletedAt });
+    const noun = existing.kind === "list" ? "list" : "project";
     ctx.recordEvent({
       options: inBatch,
       action: "project.deleted",
       entityType: "project",
       entityId: id,
-      summary: `Deleted project "${existing.name}"`,
+      summary: `Deleted ${noun} "${existing.name}"`,
       patchBefore: { deletedAt: null },
       patchAfter: { deletedAt },
     });
 
-    return { deleted: true, batchId, detachedItemIds, affectedItems: detachedItemIds.length };
+    return { deleted: true, batchId, deletedItemIds, detachedItemIds: [], affectedItems };
   });
 }
 
@@ -764,7 +842,7 @@ export function applyProjectFieldMap(
   ctx.conn.db
     .prepare(
       `UPDATE projects
-       SET slug = ?, name = ?, description = ?, color = ?, status = ?, target_date = ?,
+       SET slug = ?, name = ?, description = ?, color = ?, kind = ?, status = ?, target_date = ?,
            position = ?, settings_json = ?, version = ?, archived_at = ?, deleted_at = ?, updated_at = ?
        WHERE id = ?`,
     )
@@ -773,6 +851,7 @@ export function applyProjectFieldMap(
       updated.name,
       updated.description,
       updated.color,
+      updated.kind,
       updated.status,
       updated.targetDate,
       updated.position,
@@ -893,12 +972,10 @@ export function listProjectsOverview(
   const spaceById = new Map(visibleActiveSpaces.map((s) => [s.id, s]));
   const orderBySpace = new Map(visibleActiveSpaces.map((s, idx) => [s.id, idx]));
 
-  const summarySpaces = visibleActiveSpaces.filter(
-    (space) => includeAllSpaces || isProjectSpace(space),
-  );
+  const summarySpaces = includeAllSpaces ? visibleActiveSpaces : [];
   const summarySpaceIds = new Set(summarySpaces.map((s) => s.id));
 
-  // Active, non-archived open Space Projects across ALL visible active Spaces
+  // Active, non-archived open promoted Projects (`kind = 'project'`) across ALL visible active Spaces
   const openProjectRows = ctx.conn.db
     .prepare(
       `SELECT p.*
@@ -906,6 +983,7 @@ export function listProjectsOverview(
        JOIN spaces s ON s.id = p.space_id
        WHERE p.deleted_at IS NULL
          AND p.archived_at IS NULL
+         AND p.kind = 'project'
          AND p.status NOT IN ('done', 'canceled')
          AND s.deleted_at IS NULL
          AND s.archived_at IS NULL

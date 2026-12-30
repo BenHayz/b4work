@@ -400,7 +400,7 @@ describe("what an approval card tells the reviewer", () => {
       entityScope: "in Work",
       action: "delete",
     });
-    expect(project.affected?.label).toBe("Takes 2 items out of this project");
+    expect(project.affected?.label).toBe("Moves 2 items to the trash with this project");
     expect(listed(project)).toEqual(["Renew certificates", "Test on staging"]);
 
     const field = cardFor(propose("fields.delete_definition", { id: w.field.id }));
@@ -1247,7 +1247,7 @@ describe("what an approval card tells the reviewer", () => {
         propose("items.update", { id: base.id, projectId: w.project.id }),
       );
       expect(describeProposalSummary(singleProjectCard).rows).toEqual([
-        { field: "projectId", label: "Project", before: null, after: "Website launch" },
+        { field: "projectId", label: "List", before: "General", after: "Website launch" },
       ]);
       const bulkProjectCard = cardFor(
         propose("items.bulk_update", {
@@ -1256,7 +1256,7 @@ describe("what an approval card tells the reviewer", () => {
         }),
       );
       expect(describeProposalSummary(bulkProjectCard).rows).toEqual([
-        { field: "projectId", label: "Project", before: null, after: "Website launch" },
+        { field: "projectId", label: "List", before: null, after: "Website launch" },
       ]);
       expect(JSON.stringify(singleProjectCard.fields)).not.toMatch(UUID);
       expect(JSON.stringify(bulkProjectCard.fields)).not.toMatch(UUID);

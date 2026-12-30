@@ -16,17 +16,25 @@ import { BackupNotice, type BackupNoticeInfo } from "./BackupNotice.tsx";
 import type { IsModuleOn } from "./HistoryView.tsx";
 import { KindSelect, SearchBox } from "./parts.tsx";
 
-const KINDS: ReadonlyArray<{ value: TrashEntityType; name: string; module?: ModuleId }> = [
+const KINDS: ReadonlyArray<{
+  value: TrashEntityType;
+  name: string;
+  plural?: string;
+  module?: ModuleId;
+}> = [
   { value: "item", name: "Item" },
   { value: "page", name: "Page", module: "pages" },
-  { value: "project", name: "Project" },
+  { value: "project", name: "List / Project", plural: "Lists & Projects" },
   { value: "habit", name: "Habit", module: "habits" },
   { value: "cycle", name: "Cycle", module: "cycles" },
   { value: "space", name: "Space" },
 ];
 
-function kindName(type: TrashEntityType): string {
-  return KINDS.find((kind) => kind.value === type)?.name ?? type;
+function kindName(entry: TrashEntry): string {
+  if (entry.entityType === "project") {
+    return entry.meta === "List" ? "List" : "Project";
+  }
+  return KINDS.find((kind) => kind.value === entry.entityType)?.name ?? entry.entityType;
 }
 
 function purgeExplanation(entry: TrashEntry): string {
@@ -36,9 +44,11 @@ function purgeExplanation(entry: TrashEntry): string {
     case "page":
       return "This permanently removes this page, all of its versions, its history, and any files that nothing else uses. It can't be undone.";
     case "space":
-      return "This permanently removes this Space and everything inside it — its projects, items, pages, habits, cycles, history, and any files that nothing else uses. It can't be undone.";
+      return "This permanently removes this Space and everything inside it — its lists, items, pages, habits, cycles, history, and any files that nothing else uses. It can't be undone.";
     case "project":
-      return "This permanently removes this project and its history. Its items stay in their Space without a project. It can't be undone.";
+      return entry.meta === "List"
+        ? "This permanently removes this list and its history. Any items deleted with it stay in Trash until restored or permanently deleted. It can't be undone."
+        : "This permanently removes this project and its history. Any items deleted with it stay in Trash until restored or permanently deleted. It can't be undone.";
     case "habit":
       return "This permanently removes this habit, its logged days, and its history. It can't be undone.";
     case "cycle":
@@ -102,7 +112,7 @@ export function Trash(props: { isModuleOn: IsModuleOn }) {
           value={kind}
           onChange={(value) => setKind(value as TrashEntityType | "")}
           options={KINDS.filter(({ module }) => !module || props.isModuleOn(module)).map(
-            ({ value, name }) => ({ value, label: `${name}s` }),
+            ({ value, name, plural }) => ({ value, label: plural ?? `${name}s` }),
           )}
         />
         <SearchBox label="Search the trash" onSearch={setSearch} />
@@ -130,7 +140,7 @@ export function Trash(props: { isModuleOn: IsModuleOn }) {
                       Subtask of "<Bidi>{entry.parentTitle}</Bidi>"
                     </>
                   ) : (
-                    kindName(entry.entityType)
+                    kindName(entry)
                   )}
                   {entry.spaceName && entry.entityType !== "space" && (
                     <>

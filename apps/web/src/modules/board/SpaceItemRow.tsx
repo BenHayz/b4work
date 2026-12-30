@@ -51,7 +51,7 @@ export const SpaceItemRow = memo(function SpaceItemRow(props: {
   const lockedSingleProjectId =
     view.filtering?.filters.projectIds.length === 1 ? view.filtering.filters.projectIds[0] : null;
   const projectBadge =
-    item.projectId && item.projectId !== lockedSingleProjectId
+    shared.projectById.size > 1 && item.projectId && item.projectId !== lockedSingleProjectId
       ? shared.projectById.get(item.projectId)
       : undefined;
   const rowSelection = useMemo(

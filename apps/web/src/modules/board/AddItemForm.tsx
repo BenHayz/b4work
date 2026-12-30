@@ -42,11 +42,13 @@ export function AddItemForm(props: {
   const submittingRef = useRef(false);
   const runningTemplateRef = useRef(false);
   const openProjects = (props.entry.projects ?? []).filter(
-    (entry) => entry.archivedAt === null && isOpenProjectStatus(entry.status),
+    (entry) =>
+      entry.archivedAt === null && (entry.kind === "list" || isOpenProjectStatus(entry.status)),
   );
+  const defaultListId = openProjects[0]?.id ?? "";
   const validPickedProjectId = openProjects.some((entry) => entry.id === pickedProjectId)
     ? pickedProjectId
-    : "";
+    : defaultListId;
   const resolvedProjectId = project?.id ?? (validPickedProjectId || undefined);
   const typed = text.trim();
   const parsed = parseQuickCapture(typed, todayKey, [], props.labels, {
@@ -84,22 +86,19 @@ export function AddItemForm(props: {
         placeholder={`Add item to ${place}… (try !high, #label or due:fri)`}
         className="min-w-44 flex-1 rounded-md border border-border-subtle bg-surface-card px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
       />
-      {!project && openProjects.length > 0 && (
+      {!project && openProjects.length > 1 && (
         <ActionPicker
-          label="Project for new item"
-          placeholder="Project…"
-          searchPlaceholder="Filter projects…"
+          label="List for new item"
+          placeholder="List…"
+          searchPlaceholder="Filter lists…"
           variant="form"
           align="right"
           value={validPickedProjectId}
-          options={[
-            { value: "", label: "No project" },
-            ...openProjects.map((entry) => ({
-              value: entry.id,
-              label: entry.name,
-              color: entry.color,
-            })),
-          ]}
+          options={openProjects.map((entry) => ({
+            value: entry.id,
+            label: entry.name,
+            color: entry.color,
+          }))}
           onSelect={setPickedProjectId}
         />
       )}

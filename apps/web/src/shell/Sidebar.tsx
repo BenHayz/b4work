@@ -1,6 +1,12 @@
-import type { BootstrapPayload, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
+import type {
+  BootstrapPayload,
+  BootstrapSpaceProject,
+  PinnedEntry,
+  SpaceWithMeta,
+} from "@b4work/contracts";
 import { isOpenProjectStatus } from "@b4work/contracts/projects";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
+import { countOf } from "@b4work/contracts/words";
 import {
   type Announcements,
   closestCenter,
@@ -28,20 +34,25 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   AlertCircle,
   Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowUp,
   ArrowUpCircle,
   Check,
   ChevronDown,
   ChevronRight,
+  FolderKanban,
   GripVertical,
   Keyboard,
+  List,
   Loader2,
   PanelLeftClose,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Settings2,
+  Trash2,
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -55,8 +66,12 @@ import { useAppUpdate, usePostUpdateToast } from "../lib/useAppUpdate.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
 import { useOpenPage } from "../lib/useOpenPage.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { SpaceProjectDialog } from "../projects/SpaceProjectDialog.tsx";
 import { spaceSettingsPath } from "../space-settings/sections.ts";
 import { AppName } from "../ui/AppName.tsx";
+import { Bidi } from "../ui/BidiText.tsx";
+import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Dialog } from "../ui/Dialog.tsx";
 import { Key } from "../ui/Key.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { NavItem } from "../ui/NavItem.tsx";
@@ -383,8 +398,81 @@ function SidebarSpacesList(props: {
   const change = useUndoableChange();
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [collapsedSpaces, setCollapsedSpaces] = useState<Record<string, boolean>>({});
+  const [creatingListInSpace, setCreatingListInSpace] = useState<SpaceWithMeta | null>(null);
+  const [editingListTarget, setEditingListTarget] = useState<{
+    space: SpaceWithMeta;
+    project: BootstrapSpaceProject;
+  } | null>(null);
+  const [deletingListTarget, setDeletingListTarget] = useState<{
+    space: SpaceWithMeta;
+    project: BootstrapSpaceProject;
+  } | null>(null);
   const spacesRef = useRef(spaces);
   spacesRef.current = spaces;
+
+  function invalidateListCaches(): void {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.spaceProjectsPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.todayPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.itemsPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.trashPrefix });
+  }
+
+  function toggleListKind(project: BootstrapSpaceProject): void {
+    const nextKind = project.kind === "list" ? "project" : "list";
+    change.mutate({
+      topic: `project:${project.id}:kind`,
+      run: async (options) => {
+        await api.updateProject(project.id, { kind: nextKind }, options);
+        invalidateListCaches();
+        return nextKind === "project"
+          ? `Turned “${project.name}” into a project`
+          : `Converted “${project.name}” back to a list`;
+      },
+    });
+  }
+
+  function toggleListArchive(space: SpaceWithMeta, project: BootstrapSpaceProject): void {
+    const nextArchivedAt = project.archivedAt ? null : new Date().toISOString();
+    const noun = project.kind === "list" ? "list" : "project";
+    const isViewing = pathname === `/s/${space.space.slug}/p/${project.slug}`;
+    change.mutate({
+      topic: `project:${project.id}:archivedAt`,
+      run: async (options) => {
+        await api.updateProject(project.id, { archivedAt: nextArchivedAt }, options);
+        invalidateListCaches();
+        if (isViewing && nextArchivedAt) {
+          void navigate({ to: "/s/$slug", params: { slug: space.space.slug } });
+        }
+        return nextArchivedAt
+          ? `Archived ${noun} “${project.name}”`
+          : `Unarchived ${noun} “${project.name}”`;
+      },
+    });
+  }
+
+  function confirmDeleteList(target: {
+    space: SpaceWithMeta;
+    project: BootstrapSpaceProject;
+  }): void {
+    const { space, project } = target;
+    const noun = project.kind === "list" ? "list" : "project";
+    const isViewing = pathname === `/s/${space.space.slug}/p/${project.slug}`;
+    setDeletingListTarget(null);
+    change.mutate({
+      topic: `project:${project.id}:delete`,
+      run: async (options) => {
+        await api.deleteProject(project.id, options);
+        invalidateListCaches();
+        if (isViewing) {
+          void navigate({ to: "/s/$slug", params: { slug: space.space.slug } });
+        }
+        return `Deleted ${noun} “${project.name}”`;
+      },
+    });
+  }
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -564,6 +652,11 @@ function SidebarSpacesList(props: {
               onNavigate={onNavigate}
               onMoveUp={() => moveSpaceBy(entry.space.id, -1)}
               onMoveDown={() => moveSpaceBy(entry.space.id, 1)}
+              onNewList={() => setCreatingListInSpace(entry)}
+              onEditList={(project) => setEditingListTarget({ space: entry, project })}
+              onToggleListKind={toggleListKind}
+              onToggleListArchive={(project) => toggleListArchive(entry, project)}
+              onDeleteList={(project) => setDeletingListTarget({ space: entry, project })}
               onOpenSettings={() => {
                 onNavigate();
                 void navigate({ to: spaceSettingsPath(entry.space.slug, "general") });
@@ -573,6 +666,54 @@ function SidebarSpacesList(props: {
           ))}
         </div>
       </SortableContext>
+      {creatingListInSpace && (
+        <SpaceProjectDialog
+          spaceId={creatingListInSpace.space.id}
+          spaceName={creatingListInSpace.space.name}
+          defaultColor={creatingListInSpace.space.color}
+          defaultKind="list"
+          onSaved={(created) => {
+            onNavigate();
+            void navigate({
+              to: "/s/$slug/p/$projectSlug",
+              params: { slug: creatingListInSpace.space.slug, projectSlug: created.slug },
+            });
+          }}
+          onClose={() => setCreatingListInSpace(null)}
+        />
+      )}
+      {editingListTarget && (
+        <SpaceProjectDialog
+          spaceId={editingListTarget.space.space.id}
+          spaceName={editingListTarget.space.space.name}
+          project={editingListTarget.project}
+          onClose={() => setEditingListTarget(null)}
+        />
+      )}
+      {deletingListTarget && (
+        <Dialog
+          title={`Delete ${deletingListTarget.project.kind === "list" ? "list" : "project"} “${deletingListTarget.project.name}”?`}
+          onClose={() => setDeletingListTarget(null)}
+          actions={
+            <button
+              type="button"
+              onClick={() => confirmDeleteList(deletingListTarget)}
+              className={`${SECONDARY_BUTTON} text-danger`}
+            >
+              Delete {deletingListTarget.project.kind === "list" ? "list" : "project"}
+            </button>
+          }
+        >
+          <p>
+            Moves “<Bidi>{deletingListTarget.project.name}</Bidi>”
+            {deletingListTarget.project.totalItems > 0
+              ? ` and its ${countOf(deletingListTarget.project.totalItems, "item")}`
+              : ""}{" "}
+            to the trash. You can undo right away or restore{" "}
+            {deletingListTarget.project.totalItems > 0 ? "them" : "it"} from Trash later.
+          </p>
+        </Dialog>
+      )}
       <DragOverlay>
         {draggedEntry && (
           <div className="flex items-center justify-between rounded-lg border border-border-strong bg-surface-elevated px-2.5 py-1.5 text-compact font-medium text-ink-primary shadow-lg">
@@ -605,14 +746,22 @@ function SortableSpaceRow(props: {
   onNavigate: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
+  onNewList: () => void;
+  onEditList: (project: BootstrapSpaceProject) => void;
+  onToggleListKind: (project: BootstrapSpaceProject) => void;
+  onToggleListArchive: (project: BootstrapSpaceProject) => void;
+  onDeleteList: (project: BootstrapSpaceProject) => void;
   onOpenSettings: () => void;
   onArchive: () => void;
 }) {
   const { entry, index, count, pathname, active, projectsExpanded } = props;
   const { space, itemCount } = entry;
-  const visibleProjects = (entry.projects ?? []).filter(
+  const allProjects = entry.projects ?? [];
+  const activeListCount = allProjects.filter((project) => project.archivedAt === null).length;
+  const visibleProjects = allProjects.filter(
     (project) =>
-      (project.archivedAt === null && isOpenProjectStatus(project.status)) ||
+      (project.archivedAt === null &&
+        (project.kind === "list" || isOpenProjectStatus(project.status))) ||
       pathname === `/s/${space.slug}/p/${project.slug}`,
   );
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -704,7 +853,7 @@ function SortableSpaceRow(props: {
           <button
             type="button"
             aria-label={
-              projectsExpanded ? `Hide projects in ${space.name}` : `Show projects in ${space.name}`
+              projectsExpanded ? `Hide lists in ${space.name}` : `Show lists in ${space.name}`
             }
             aria-expanded={projectsExpanded}
             onPointerDown={(e) => e.stopPropagation()}
@@ -718,6 +867,16 @@ function SortableSpaceRow(props: {
             )}
           </button>
         )}
+        <button
+          type="button"
+          aria-label={`New list in ${space.name}`}
+          title={`New list in ${space.name}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={props.onNewList}
+          className="shrink-0 rounded p-0.5 text-ink-muted opacity-0 transition-opacity focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent max-md:opacity-100"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
         <div
           className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"
           onPointerDown={(e) => e.stopPropagation()}
@@ -725,6 +884,9 @@ function SortableSpaceRow(props: {
           <Menu
             label={`Options for ${space.name}`}
             groups={[
+              {
+                entries: [{ label: "New list", icon: Plus, onSelect: props.onNewList }],
+              },
               {
                 entries: [
                   ...(index > 0
@@ -746,34 +908,51 @@ function SortableSpaceRow(props: {
         </div>
       </div>
       {visibleProjects.length > 0 && projectsExpanded && (
-        <ul aria-label={`Projects in ${space.name}`} className="mt-0.5 space-y-0.5 pl-5">
+        <ul aria-label={`Lists in ${space.name}`} className="mt-0.5 space-y-0.5 pl-4">
           {visibleProjects.map((project) => {
             const projectPath = `/s/${space.slug}/p/${project.slug}`;
             const isProjectActive = pathname === projectPath;
-            const badge =
-              project.totalItems > 0
+            const isProject = project.kind === "project";
+            const canArchiveOrDelete = project.archivedAt !== null || activeListCount > 1;
+            const badge = isProject
+              ? project.totalItems > 0
                 ? `${project.doneItems}/${project.totalItems}`
                 : project.openItems > 0
                   ? String(project.openItems)
-                  : null;
+                  : null
+              : project.openItems > 0
+                ? String(project.openItems)
+                : null;
             return (
-              <li key={project.id}>
+              <li
+                key={project.id}
+                className={`group/list flex items-center rounded-md pr-1 text-xs transition-colors ${
+                  isProjectActive
+                    ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+                    : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
+                }`}
+              >
                 <Link
                   to="/s/$slug/p/$projectSlug"
                   params={{ slug: space.slug, projectSlug: project.slug }}
                   aria-current={isProjectActive ? "page" : undefined}
                   onClick={props.onNavigate}
-                  className={`flex items-center justify-between gap-2 rounded-md py-1 pr-2 pl-2 text-xs transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
-                    isProjectActive
-                      ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-                      : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
-                  }`}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md py-1 pr-1.5 pl-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: project.color }}
-                    />
+                    {isProject ? (
+                      <FolderKanban
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: project.color }}
+                      />
+                    ) : (
+                      <List
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: project.color }}
+                      />
+                    )}
                     <span className="b4-bidi truncate">{project.name}</span>
                   </span>
                   {badge && (
@@ -782,6 +961,53 @@ function SortableSpaceRow(props: {
                     </span>
                   )}
                 </Link>
+                <div
+                  className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover/list:opacity-100 max-md:opacity-100"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <Menu
+                    label={`Options for ${isProject ? "project" : "list"} "${project.name}"`}
+                    groups={[
+                      {
+                        entries: [
+                          {
+                            label: "Edit",
+                            icon: Pencil,
+                            onSelect: () => props.onEditList(project),
+                          },
+                          {
+                            label: isProject ? "Convert back to list" : "Turn into a project",
+                            icon: isProject ? List : FolderKanban,
+                            onSelect: () => props.onToggleListKind(project),
+                          },
+                          ...(canArchiveOrDelete
+                            ? [
+                                {
+                                  label: project.archivedAt ? "Unarchive" : "Archive",
+                                  icon: project.archivedAt ? ArchiveRestore : Archive,
+                                  onSelect: () => props.onToggleListArchive(project),
+                                },
+                              ]
+                            : []),
+                        ],
+                      },
+                      ...(canArchiveOrDelete
+                        ? [
+                            {
+                              entries: [
+                                {
+                                  label: `Delete ${isProject ? "project" : "list"}`,
+                                  icon: Trash2,
+                                  danger: true,
+                                  onSelect: () => props.onDeleteList(project),
+                                },
+                              ],
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </div>
               </li>
             );
           })}

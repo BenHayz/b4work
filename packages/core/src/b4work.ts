@@ -330,6 +330,7 @@ export class B4WorkCore {
       listEffectiveModules: (spaceId) => modulesDomain.listEffectiveModules(this.ctx, spaceId),
       getSpace: (id) => spacesDomain.getSpace(this.ctx, id),
       getProject: (id) => projectsDomain.getProject(this.ctx, id),
+      getDefaultListForSpace: (spaceId) => projectsDomain.getDefaultListForSpace(this.ctx, spaceId),
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
@@ -337,6 +338,7 @@ export class B4WorkCore {
       freezeAutoCompletedCycleIfNeeded: (cycleId, opts) =>
         cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId, opts),
       updateItem: (id, patch, opts) => itemsDomain.updateItem(this.ctx, id, patch, opts),
+      deleteItem: (id, opts) => itemsDomain.deleteItem(this.ctx, id, opts),
     };
   }
 
@@ -914,7 +916,13 @@ export class B4WorkCore {
   deleteProject(
     id: string,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string; detachedItemIds: string[]; affectedItems: number } {
+  ): {
+    deleted: true;
+    batchId: string;
+    deletedItemIds: string[];
+    detachedItemIds: string[];
+    affectedItems: number;
+  } {
     return projectsDomain.deleteProject(this.ctx, id, options);
   }
 
@@ -922,6 +930,7 @@ export class B4WorkCore {
     input: CreateSpaceInput,
     options: MutationOptions & {
       initialStatuses?: readonly spacesDomain.InitialSpaceStatusSpec[];
+      skipDefaultList?: boolean;
     } = {},
   ): SpaceWithMeta {
     return spacesDomain.createSpace(this.ctx, input, options);

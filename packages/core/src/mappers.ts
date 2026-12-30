@@ -134,6 +134,7 @@ export interface ProjectRow {
   name: string;
   description: string;
   color: string;
+  kind?: string;
   status: string;
   target_date: string | null;
   position: string;
@@ -689,6 +690,7 @@ export function mapProjectRow(row: ProjectRow): Project {
     name: row.name,
     description: row.description,
     color: row.color,
+    kind: row.kind === "list" ? "list" : "project",
     status: row.status as ProjectStatus,
     targetDate: row.target_date ?? null,
     position: row.position ?? "aV",

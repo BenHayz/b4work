@@ -454,13 +454,22 @@ export function describeSpace(entry: SpaceWithMeta, names: Names) {
       .filter(({ spaceId, status }) => spaceId === space.id && status !== "completed")
       .map(({ name }) => cleanLine(name)),
     projects: (entry.projects ?? [])
-      .filter((project) => project.archivedAt === null && isOpenProjectStatus(project.status))
+      .filter(
+        (project) =>
+          project.archivedAt === null &&
+          (project.kind === "list" || isOpenProjectStatus(project.status)),
+      )
       .map((project) => ({
         id: shortId(project.id),
         name: cleanLine(project.name),
-        status: project.status,
-        targetDate: project.targetDate ?? undefined,
-        progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
+        kind: project.kind,
+        ...(project.kind === "project"
+          ? {
+              status: project.status,
+              targetDate: project.targetDate ?? undefined,
+              progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
+            }
+          : {}),
         openItems: project.openItems,
       })),
     hasRepository: entry.hasRepo || undefined,

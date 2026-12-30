@@ -109,6 +109,7 @@ import type {
   PlannedWindow,
   PresetId,
   Project,
+  ProjectKind,
   ProjectsOverviewResponse,
   ProjectWithProgress,
   PromoteLabelInput,
@@ -756,11 +757,12 @@ export const api = {
 
   listSpaceProjects: (
     spaceId: string,
-    params?: { includeArchived?: boolean; includeClosed?: boolean },
+    params?: { includeArchived?: boolean; includeClosed?: boolean; kind?: ProjectKind },
   ) => {
     const qs = new URLSearchParams();
     if (params?.includeArchived) qs.set("includeArchived", "true");
     if (params?.includeClosed === false) qs.set("includeClosed", "false");
+    if (params?.kind) qs.set("kind", params.kind);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return apiFetch<{ projects: ProjectWithProgress[] }>(
       `/api/spaces/${spaceId}/projects${suffix}`,
