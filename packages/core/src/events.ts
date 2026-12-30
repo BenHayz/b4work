@@ -6338,9 +6338,14 @@ function applyItemPatchReverse(
           Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
         if (!listValid) {
           const fallbackList = ctx.getDefaultListForSpace(targetSpaceId);
-          const nextId = fallbackList?.id ?? null;
-          if (nextId !== effectiveListId) {
-            appliedPatch.listId = nextId;
+          if (!fallbackList) {
+            throw new B4WorkError(
+              "CONFLICT",
+              "Can't put this item back because its Space has no active list.",
+            );
+          }
+          if (fallbackList.id !== effectiveListId) {
+            appliedPatch.listId = fallbackList.id;
             effectiveAfter = appliedPatch;
             effectiveBefore = {
               ...(effectiveBefore ?? normalizedPatchAfter ?? {}),
@@ -6392,7 +6397,12 @@ function applyItemPatchReverse(
         }
       }
 
-      if (!willBeHiddenInDeletedSpace && targetSpaceId !== null) {
+      if (
+        !willBeHiddenInDeletedSpace &&
+        current.deletedAt === null &&
+        targetSpaceId !== null &&
+        (targetSpaceId !== current.spaceId || "listId" in appliedPatch || !current.listId)
+      ) {
         const effectiveListId =
           "listId" in appliedPatch
             ? (appliedPatch.listId as string | null)
@@ -6405,9 +6415,14 @@ function applyItemPatchReverse(
           Boolean(list) && list?.deletedAt === null && list?.spaceId === targetSpaceId;
         if (!listValid) {
           const fallbackList = ctx.getDefaultListForSpace(targetSpaceId);
-          const nextId = fallbackList?.id ?? null;
-          if (nextId !== effectiveListId) {
-            appliedPatch.listId = nextId;
+          if (!fallbackList) {
+            throw new B4WorkError(
+              "CONFLICT",
+              "Can't undo this because that Space has no active list.",
+            );
+          }
+          if (fallbackList.id !== effectiveListId) {
+            appliedPatch.listId = fallbackList.id;
             effectiveAfter = appliedPatch;
             effectiveBefore = {
               ...(effectiveBefore ?? normalizedPatchAfter ?? {}),
