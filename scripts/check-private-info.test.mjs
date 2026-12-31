@@ -152,6 +152,7 @@ describe("isPrivateFile", () => {
     "src/csv.ts",
     "package.json",
     "tests/fixtures/release-1.8.0.sql",
+    "tests/fixtures/release-1.9.0.sql",
   ])("allows %s", (path) => expect(isPrivateFile(path)).toBe(false));
 });
 
