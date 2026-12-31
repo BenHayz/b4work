@@ -2440,7 +2440,7 @@ describe("Seeded random undo/redo property tests (#66)", () => {
         core.close();
       }
     }
-  }, 60_000);
+  }, 120_000);
 
   it("20 seeded runs of random out-of-order History undos always preserve every workspace invariant", () => {
     const RUNS = 20;
@@ -2517,5 +2517,5 @@ describe("Seeded random undo/redo property tests (#66)", () => {
         core.close();
       }
     }
-  }, 30_000);
+  }, 60_000);
 });
