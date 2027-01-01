@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { backgroundOf, type Job } from "../background.ts";
+import { backgroundOf, buildLaunchEnv, type Job } from "../background.ts";
 
 describe("running in the background", () => {
   let home: string;
@@ -147,6 +147,24 @@ describe("running in the background", () => {
       background.start();
       expect(commands).toEqual([]);
     });
+
+    it("throws and rolls back the systemd unit file when daemon-reload or enable fails", () => {
+      // Fresh install failure on enable removes the written unit file
+      failing = ["systemctl --user enable"];
+      expect(() => backgroundOn("linux", { node: "/new/node" }).register()).toThrow(
+        /systemctl --user enable b4work\.service/,
+      );
+      expect(existsSync(unit())).toBe(false);
+
+      // Upgrade failure on daemon-reload restores the previous unit file
+      failing = [];
+      backgroundOn("linux", { node: "/old/node" }).register();
+      failing = ["systemctl --user daemon-reload"];
+      expect(() => backgroundOn("linux", { node: "/broken/node" }).register()).toThrow(
+        /systemctl --user daemon-reload/,
+      );
+      expect(readFileSync(unit(), "utf8")).toContain("/old/node");
+    });
   });
 
   describe("on Windows", () => {
@@ -169,6 +187,36 @@ describe("running in the background", () => {
     it("leaves the entry of the version before, which has the same command", () => {
       backgroundOn("win32", { node, command }).register()();
       expect(commands.some((line) => line.startsWith("reg delete"))).toBe(false);
+    });
+
+    it("saves and restores a changed prior Windows Run entry on rollback", () => {
+      const oldValue = `"C:\\Program Files\\nodejs-old\\node.exe" "${command}" start --no-wait`;
+      answer = `\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    B4Work    REG_SZ    ${oldValue}\r\n`;
+      const undo = backgroundOn("win32", { node, command }).register();
+      commands = [];
+      undo();
+      expect(commands).toEqual([`reg add ${entry} /t REG_SZ /d ${oldValue} /f`]);
+    });
+  });
+
+  it("strips ambient B4WORK_* connection overrides from launch env unless explicitly provided", () => {
+    const base = {
+      PATH: "/usr/bin",
+      HOME: "/home/alex",
+      B4WORK_PORT: "9999",
+      B4WORK_HOST: "0.0.0.0",
+      B4WORK_TOKEN: "ambient-secret-token",
+      B4WORK_URL: "http://127.0.0.1:9999",
+      B4WORK_DB_PATH: "/tmp/ambient.sqlite",
+    };
+    const cleaned = buildLaunchEnv(base);
+    expect(cleaned).toEqual({ PATH: "/usr/bin", HOME: "/home/alex" });
+
+    const withExplicit = buildLaunchEnv(base, { B4WORK_DB_PATH: "/tmp/custom.sqlite" });
+    expect(withExplicit).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/home/alex",
+      B4WORK_DB_PATH: "/tmp/custom.sqlite",
     });
   });
 });

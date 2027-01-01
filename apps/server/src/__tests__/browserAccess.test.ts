@@ -379,4 +379,117 @@ describe("shared-computer browser access and one-time handoff (#118)", () => {
       }),
     ).toBe(baseUrl);
   });
+
+  it("guards GET * auto-cookie with Sec-Fetch-Site and Cache-Control: no-store, private", async () => {
+    // Allowed navigation contexts get Set-Cookie + Cache-Control: no-store, private
+    for (const extra of [{}, { "sec-fetch-site": "none" }, { "sec-fetch-site": "same-origin" }]) {
+      const res = await app.request("/", { headers: { host: HOST, ...extra } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("set-cookie")).toContain("b4work_token=");
+      expect(res.headers.get("cache-control")).toBe("no-store, private");
+    }
+
+    // Cross-site / same-site (another localhost port) fetches MUST NOT receive Set-Cookie
+    for (const site of ["same-site", "cross-site", "Same-Site"]) {
+      const res = await app.request("/", { headers: { host: HOST, "sec-fetch-site": site } });
+      expect(res.status, site).toBe(200);
+      expect(res.headers.get("set-cookie"), site).toBeNull();
+      expect(res.headers.get("cache-control"), site).toBe("no-cache");
+    }
+  });
+
+  it("throttles repeated failed POST /api/auth/session attempts with exponential backoff and resets on success", async () => {
+    const postLogin = (token: string) =>
+      app.request("/api/auth/session", {
+        method: "POST",
+        headers: { host: HOST, "content-type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+
+    // First 5 failures return 401; the 5th engages a 1s backoff window
+    for (let i = 0; i < 5; i += 1) {
+      const bad = await postLogin("wrong-token");
+      expect(bad.status).toBe(401);
+      expect(bad.headers.get("cache-control")).toBe("no-store, private");
+    }
+
+    // Immediate next attempt (even with valid token) is throttled with 429 + Retry-After
+    const throttled = await postLogin(HUMAN_TOKEN);
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("retry-after")).toBe("1");
+    expect(throttled.headers.get("cache-control")).toBe("no-store, private");
+    expect(await throttled.json()).toMatchObject({ code: "TOO_MANY_REQUESTS" });
+
+    // After 1s expires, another failure doubles backoff to 2s
+    now += 1_000;
+    expect((await postLogin("wrong-token-again")).status).toBe(401);
+    const throttled2 = await postLogin(HUMAN_TOKEN);
+    expect(throttled2.status).toBe(429);
+    expect(throttled2.headers.get("retry-after")).toBe("2");
+
+    // After 2s expires, a valid login succeeds and resets the failure counter
+    now += 2_000;
+    const ok = await postLogin(HUMAN_TOKEN);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("set-cookie")).toContain("b4work_token=");
+
+    // A single subsequent wrong attempt does not trigger immediate throttling
+    expect((await postLogin("wrong-after-reset")).status).toBe(401);
+    expect((await postLogin(HUMAN_TOKEN)).status).toBe(200);
+  });
+
+  it("rejects non-object JSON payloads on object-spread routes and returns JSON 404 for unknown /api/* routes", async () => {
+    const { space } = core.createSpace({ name: "HttpContract" });
+    const item = core.createItem({ spaceId: space.id, title: "Target item" });
+    const page = core.createPage({ spaceId: space.id, title: "Target page", contentMd: "Hello" });
+    const label = core.createLabel({ spaceId: space.id, name: "urgent" });
+
+    for (const badBody of ["[]", "null", '"hello"', "123", "true"]) {
+      for (const [method, path] of [
+        ["PATCH", `/api/items/${item.id}`],
+        ["PATCH", `/api/spaces/${space.id}`],
+        ["PATCH", `/api/pages/${page.id}`],
+        ["POST", `/api/labels/${label.id}/promote`],
+        ["POST", `/api/items/${item.id}/duplicate`],
+      ] as const) {
+        const res = await app.request(path, {
+          method,
+          headers: humanHeaders(),
+          body: badBody,
+        });
+        expect(res.status, `${method} ${path} with ${badBody}`).toBe(400);
+        expect(await res.json(), `${method} ${path} with ${badBody}`).toMatchObject({
+          code: "VALIDATION",
+        });
+      }
+    }
+
+    // Unknown /api/* routes return JSON 404 across HTTP methods (with and without webDistDir)
+    for (const method of ["GET", "POST", "PATCH", "DELETE"] as const) {
+      const res = await app.request("/api/does-not-exist", {
+        method,
+        headers: humanHeaders(),
+        ...(method === "POST" || method === "PATCH" ? { body: "{}" } : {}),
+      });
+      expect(res.status, `with webDistDir ${method}`).toBe(404);
+      expect(await res.json(), `with webDistDir ${method}`).toEqual({
+        error: "Not found",
+        code: "NOT_FOUND",
+      });
+    }
+
+    const apiOnlyApp = createApp(core, { authToken: HUMAN_TOKEN, agentToken: AGENT_TOKEN });
+    for (const method of ["GET", "POST", "DELETE"] as const) {
+      const res = await apiOnlyApp.request("/api/does-not-exist", {
+        method,
+        headers: humanHeaders(),
+        ...(method === "POST" ? { body: "{}" } : {}),
+      });
+      expect(res.status, `api-only ${method}`).toBe(404);
+      expect(await res.json(), `api-only ${method}`).toEqual({
+        error: "Not found",
+        code: "NOT_FOUND",
+      });
+    }
+  });
 });

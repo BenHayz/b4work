@@ -58,7 +58,11 @@ import {
   snapshotLiveSqliteDatabaseSync,
   verifySqliteBackup,
 } from "@b4work/core";
-import { assertNotInstalledFromCheckout, InstalledTargetBlockedError } from "./checkoutGuard.ts";
+import {
+  assertNotInstalledFromCheckout,
+  InstalledTargetBlockedError,
+  isInstalledAllowedFromCheckout,
+} from "./checkoutGuard.ts";
 import { appCommands } from "./cli-app.ts";
 import {
   runAddCommand,
@@ -552,7 +556,13 @@ async function main(): Promise<void> {
       }
       throw new CliExitError(1, msg);
     }
-    const conn = buildCliConnArgs(parsed.flags);
+    const skipInstalledDbInCheckout =
+      checkOnly &&
+      !RELEASE_DIR &&
+      !isInstalledAllowedFromCheckout({ installed: cliInstalledOptIn }) &&
+      !parsed.flags.has("--db") &&
+      !process.env.B4WORK_DB_PATH?.trim();
+    const dbPath = skipInstalledDbInCheckout ? ":memory:" : buildCliConnArgs(parsed.flags).dbPath;
     const cancel = new AbortController();
     const onAbort = () => cancel.abort(new Error("Cancelled."));
     for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
@@ -560,7 +570,7 @@ async function main(): Promise<void> {
     }
     try {
       const code = await runUpdateCommand({
-        dbPath: conn.dbPath,
+        dbPath,
         checkOnly,
         json,
         signal: cancel.signal,

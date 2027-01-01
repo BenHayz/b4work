@@ -2,6 +2,13 @@
 
 What's new for people who use B4Work, newest version first.
 
+## Unreleased
+
+- **Server HTTP, authentication, CLI, daemon, and Markdown/tooling hardening:**
+  - **Hardened HTTP & session auth boundaries:** rejected non-object JSON payloads (`[]`, `null`, primitives) with `400 VALIDATION` across object-spread mutation routes, registered a global `app.notFound()` JSON `404` handler for all unknown `/api/*` paths/methods, guarded `GET *` loopback auto-cookie issuance against `Sec-Fetch-Site: same-site|cross-site` with `Cache-Control: no-store, private`, removed `?token=` query-string authentication from `/api/stream`, and added progressive exponential backoff (`429` + `Retry-After`) on repeated failed `POST /api/auth/session` attempts
+  - **Safer agent config rewrites, CLI updates, and wait exit codes:** `b4work disconnect` now surfaces JSON/TOML parse errors instead of succeeding silently, `claude-code` checks `claude` availability up front and reports malformed `.claude.json` cleanly, `replaceSettings` writes agent config temp files atomically with random suffixes and `O_NOFOLLOW`/`0600` (preserving existing file modes without a world-readable window), `b4work update --check` works from source checkouts without touching `~/.b4work`, `extractReleaseTarball` parses POSIX PAX record lengths in UTF-8 bytes so multi-byte filenames extract reliably, and `b4work wait` exits `3` (`deferred` / `waiting_on_other`) when an item is moved to Later or waiting on someone else even if it had an earlier reply
+  - **Cleaner daemon launches, installer rollbacks, word counting, and dev scripts:** `thisComputer.launch()` strips ambient `B4WORK_*` connection overrides for registered installed-app starts on Windows and non-systemd Linux, `install()` compares `releaseDir` and `appDir` with `isSamePath`, `systemd` and Windows Run `register()` roll back unit files and prior registry entries cleanly on failure, `countMarkdownWords` no longer strips text after `<!--` inside inline code or fenced code blocks, HTML entity decoders use null-prototype maps and `Object.hasOwn` so `&toString;`/`&constructor;` never leak `Object.prototype` methods, `scripts/release-notes.mjs` runs cleanly on Node 22.18 via `isDirectRun`, and `scripts/dev.mjs` detaches signal listeners before re-raising child exit signals
+
 ## 1.9.0 - 2026-12-30
 
 - **Unlimited-depth inline indented tasks & customizable nested-item statuses:**

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   extractMarkdownChecklists,
+  inPlainWords,
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
 } from "../wikiLinks.ts";
+import { countMarkdownWords } from "../words.ts";
 
 describe("uncheckChecklistBoxes", () => {
   it("resets checked unordered, ordered, nested, blockquoted, and empty task list boxes to unchecked", () => {
@@ -161,5 +163,42 @@ describe("toggleMarkdownChecklistLine", () => {
       `${"> ".repeat(5000)}- [x] nested task`,
     );
     expect(performance.now() - startedWithBox).toBeLessThan(200);
+  });
+});
+
+describe("HTML comments in code and safe HTML entity decoding", () => {
+  it("does not wipe words after <!-- inside inline code spans or fenced code blocks", () => {
+    const inlineMd = "Intro.\n\nUse `<!--` to start a comment.\n\nMore words here.";
+    // Intro (1) + Use to start a comment (5) + More words here (3) = 9
+    expect(countMarkdownWords(inlineMd).words).toBe(9);
+
+    const doubleTickMd = "Start `` `<!--` `` end words.";
+    // Start (1) + end (1) + words (1) = 3
+    expect(countMarkdownWords(doubleTickMd).words).toBe(3);
+
+    const fencedMd = [
+      "Intro.",
+      "",
+      "```html",
+      "<!-- unclosed snippet",
+      "const x = 1;",
+      "```",
+      "",
+      "After fence words.",
+    ].join("\n");
+    // Intro (1) + unclosed snippet (2) + const x 1 (3) + After fence words (3) = 9
+    expect(countMarkdownWords(fencedMd).words).toBe(9);
+
+    // Code fences inside real HTML comments must not swallow subsequent prose
+    const commentedFenceMd = "Before.\n\n<!--\n```\n-->\n\nAfter comment words.";
+    expect(countMarkdownWords(commentedFenceMd).words).toBe(4);
+  });
+
+  it("never leaks Object.prototype properties from named HTML entities", () => {
+    expect(inPlainWords("Hello &toString; &constructor; &valueOf; &amp; world")).toBe(
+      "Hello &toString; &constructor; &valueOf; & world",
+    );
+    // "&constructor;" must count as 1 word, NOT "function Object() { [native code] }" (4 words)
+    expect(countMarkdownWords("&constructor; &toString; &valueOf;").words).toBe(3);
   });
 });

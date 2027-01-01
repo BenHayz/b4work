@@ -60,27 +60,34 @@ function isAllZeroBlock(block: Buffer): boolean {
 }
 
 function parsePaxRecords(data: Buffer): { path?: string; size?: number } {
-  const text = data.toString("utf8");
   const parsed: { path?: string; size?: number } = {};
-  let index = 0;
-  while (index < text.length) {
-    const space = text.indexOf(" ", index);
+  let byteIndex = 0;
+  while (byteIndex < data.length) {
+    const space = data.indexOf(0x20, byteIndex);
     if (space === -1) break;
-    const len = Number.parseInt(text.slice(index, space), 10);
-    if (!Number.isInteger(len) || len <= space - index + 1) {
+    const rawLen = data.subarray(byteIndex, space).toString("ascii");
+    if (!/^\d+$/.test(rawLen)) {
       throw new Error("Release archive has a malformed extended header.");
     }
-    const end = index + len;
-    if (end > text.length) {
+    const len = Number.parseInt(rawLen, 10);
+    if (!Number.isSafeInteger(len) || len <= space - byteIndex + 1) {
+      throw new Error("Release archive has a malformed extended header.");
+    }
+    const byteEnd = byteIndex + len;
+    if (byteEnd > data.length) {
       throw new Error("Release archive has a truncated extended header.");
     }
-    const record = text.slice(space + 1, end).replace(/\n$/, "");
+    const recordEnd = data[byteEnd - 1] === 0x0a ? byteEnd - 1 : byteEnd;
+    const record = data.subarray(space + 1, recordEnd).toString("utf8");
     const eq = record.indexOf("=");
     if (eq !== -1) {
       const key = record.slice(0, eq);
       const value = record.slice(eq + 1);
       if (key === "path") parsed.path = value;
       else if (key === "size") {
+        if (!/^\d+$/.test(value)) {
+          throw new Error("Release archive has an invalid file size.");
+        }
         const size = Number.parseInt(value, 10);
         if (!Number.isSafeInteger(size) || size < 0) {
           throw new Error("Release archive has an invalid file size.");
@@ -88,7 +95,7 @@ function parsePaxRecords(data: Buffer): { path?: string; size?: number } {
         parsed.size = size;
       }
     }
-    index = end;
+    byteIndex = byteEnd;
   }
   return parsed;
 }
