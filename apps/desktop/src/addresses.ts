@@ -7,10 +7,12 @@ import { cleanLine } from "@b4work/contracts/text";
  * belongs in the browser, the email app, or an approved note app (`message:`, `obsidian:`,
  * `notion:`). Others could start any program, so they lead nowhere.
  */
-export function kindOf(address: string, home: string): "page" | "file" | "outside" | null {
+export function kindOf(address: string, home: string | null): "page" | "file" | "outside" | null {
   if (!URL.canParse(address)) return null;
   const { origin, pathname, protocol } = new URL(address);
-  if (origin === new URL(home).origin) return pathname.startsWith("/files/") ? "file" : "page";
+  if (home && URL.canParse(home) && origin === new URL(home).origin) {
+    return pathname.startsWith("/files/") ? "file" : "page";
+  }
   if (["http:", "https:", "mailto:", "tel:"].includes(protocol)) return "outside";
   return validateItemLinkUrl(address, { allowAppSchemes: true }).ok ? "outside" : null;
 }
@@ -109,22 +111,22 @@ function hasRawPathTraversal(rawUrl: string): boolean {
  * loads and Chromium's built-in PDF viewer internals while blocking `/api/*`, app pages,
  * WebSockets, and external origins.
  */
-export function isAllowedFileSessionRequest(rawUrl: string, home: string): boolean {
+export function isAllowedFileSessionRequest(rawUrl: string, home: string | null): boolean {
   if (!rawUrl || !URL.canParse(rawUrl)) return false;
   const parsed = new URL(rawUrl);
   if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-    return kindOf(rawUrl, home) === "file" && !hasRawPathTraversal(rawUrl);
+    return home !== null && kindOf(rawUrl, home) === "file" && !hasRawPathTraversal(rawUrl);
   }
   if (parsed.protocol === "ws:" || parsed.protocol === "wss:") return false;
   return FILE_VIEWER_INTERNAL_PROTOCOLS.has(parsed.protocol);
 }
 
-function isAllowedFileSubframeUrl(rawUrl: string, home: string): boolean {
+function isAllowedFileSubframeUrl(rawUrl: string, home: string | null): boolean {
   if (rawUrl === "about:blank") return true;
   if (!URL.canParse(rawUrl)) return false;
   const parsed = new URL(rawUrl);
   if (FILE_SUBFRAME_INTERNAL_PROTOCOLS.has(parsed.protocol)) return true;
-  return kindOf(rawUrl, home) === "file" && !hasRawPathTraversal(rawUrl);
+  return home !== null && kindOf(rawUrl, home) === "file" && !hasRawPathTraversal(rawUrl);
 }
 
 export type NavigationDecision = "allow" | "deny" | "open" | "open-external";
@@ -137,7 +139,7 @@ export function decideNavigation(params: {
   eventKind: "will-navigate" | "will-redirect" | "will-frame-navigate" | "window-open";
   url: string;
   isMainFrame: boolean;
-  home: string;
+  home: string | null;
 }): NavigationDecision {
   const { windowKind, eventKind, url, isMainFrame, home } = params;
   const kind = kindOf(url, home);
@@ -224,8 +226,9 @@ export interface NavigationHistoryLike {
 export function canNavigateHistory(
   history: NavigationHistoryLike,
   direction: "back" | "forward",
-  home: string,
+  home: string | null,
 ): boolean {
+  if (!home) return false;
   const canMove = direction === "back" ? history.canGoBack() : history.canGoForward();
   if (!canMove) return false;
   const targetIndex = history.getActiveIndex() + (direction === "back" ? -1 : 1);

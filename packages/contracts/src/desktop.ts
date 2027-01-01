@@ -105,10 +105,17 @@ export interface DesktopGoPlace {
   section: "pages" | "spaces" | "bottom";
 }
 
+export interface DesktopMenuBarTarget {
+  path: string;
+  search?: Record<string, string>;
+}
+
 /** Everything the Mac menu bar, Dock menu, and top Go menu show from the live workspace. */
 export interface DesktopMenuBarState {
   waitingCount: number;
   waitingItems: DesktopMenuBarWaitingItem[];
+  /** Destination for the tray menu's "and N more…" waiting overflow entry when Today is off. */
+  waitingOverflowTarget?: DesktopMenuBarTarget;
   todayEnabled: boolean;
   today: DesktopMenuBarToday | null;
   focus: DesktopMenuBarFocus | null;

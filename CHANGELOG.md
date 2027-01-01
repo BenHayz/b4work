@@ -2,6 +2,14 @@
 
 What's new for people who use B4Work, newest version first.
 
+## Unreleased
+
+- **Mac desktop app window lifecycle, shortcuts, attachment search, menu bar counts, and browser handoff fixes:**
+  - **Window startup, Quick Add recovery, background reconnects, and secondary windows:** initialized the desktop app's daemon URL as unset (`null`) until startup finishes so early Quick Add, New Window, Open in Browser, and menu commands never target a portless `http://127.0.0.1` address; reset Quick Add's load state on failed loads so it retries instead of staying stuck; tracked initial main-window display so background reconnects never pop up a user-hidden main window; and attached `did-fail-load` recovery to secondary page windows so reconnects reload and rebase them cleanly
+  - **Window-local menu shortcuts and `⌘F` in standalone file windows:** prevented `⌘F`/`⌘G`/`⇧⌘G`, `⌘K`, `⌘\`, `⌘N`, and `⌘P` from hijacking focus to the main window (or printing Quick Add) while Quick Add or a standalone attachment window is focused, and added an isolated child Find bar for standalone `.pdf`, `.txt`, and `.svg` file windows so `⌘F`/`⌘G`/`⇧⌘G` search open attachments without exposing app APIs to untrusted files
+  - **Accurate menu bar & tab badges, `"and N more…"` overflow routing, and escaped `&` labels:** unified waiting counts across tab titles, app badges, and the Mac menu bar (`needsMe` when Today or Agents is active, plus `pendingProposals` whenever Agents is enabled globally or *Per Space*), prevented legacy `showCount` calls from clobbering full menu bar state, routed the tray menu's `"and N more…"` item to the right Space Agents view when Today is off in *Per Space* Agents mode, and escaped `&` as `&&` after truncation on all dynamic Go and Tray menu labels
+  - **Auth handoff for *File → Open in Browser*, prerelease version checks, and overlay Space links:** *File → Open in Browser* now exchanges a short-lived single-use `/api/auth/handoff` code for B4Work pages so it signs in cleanly when *"Ask for the key in a new browser"* is enabled, desktop version comparisons now delegate to shared semver parsing (`isNewerVersion`) for prerelease versions, and `OpenItem`'s Space link now respects `ItemPanel`'s `overlay` state so clicking a Space on `768–1023px` desktop windows closes the overlay instead of leaving it covering the Space
+
 ## 1.9.0 - 2026-12-30
 
 - **Unlimited-depth inline indented tasks & customizable nested-item statuses:**

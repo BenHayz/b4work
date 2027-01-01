@@ -543,6 +543,42 @@ describe("Notifications", () => {
       expect(setAppBadge).toHaveBeenLastCalledWith(3);
       rerender(makeBootstrap());
       expect(setAppBadge).toHaveBeenLastCalledWith(0);
+
+      // Per-Space Agents mode with Today disabled still counts both needsMe and pendingProposals
+      const garden = makeSpace("garden", "Garden");
+      const perSpaceModules = resolveEffectiveModules([]).map((entry) => {
+        if (entry.manifest.id === "today") {
+          return { ...entry, globalMode: "disabled" as const, effectiveEnabled: false };
+        }
+        if (entry.manifest.id === "agents") {
+          return { ...entry, globalMode: "per_space" as const, effectiveEnabled: false };
+        }
+        return entry;
+      });
+      const gardenWithAgents = {
+        ...garden,
+        modules: resolveEffectiveModules([]).map((entry) =>
+          entry.manifest.id === "agents"
+            ? { ...entry, globalMode: "per_space" as const, effectiveEnabled: true }
+            : entry,
+        ),
+      };
+      rerender(
+        makeBootstrap({
+          modules: perSpaceModules,
+          spaces: [gardenWithAgents],
+          counts: { ...makeBootstrap().counts, needsMe: 2, pendingProposals: 3 },
+        }),
+      );
+      expect(setAppBadge).toHaveBeenLastCalledWith(5);
+
+      // Loading window (bootstrap undefined) does not flash 0 to setAppBadge or showCount
+      const showCount = vi.fn(async () => {});
+      vi.stubGlobal("b4workDesktop", { showCount });
+      setAppBadge.mockClear();
+      renderHook(() => useNotifications(undefined, openItem));
+      expect(setAppBadge).not.toHaveBeenCalled();
+      expect(showCount).not.toHaveBeenCalled();
     });
   });
 });

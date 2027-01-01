@@ -1,7 +1,7 @@
 import type { BootstrapPayload } from "@b4work/contracts";
 import { useEffect, useRef } from "react";
 import { computeFocusCountdown, formatCountdownMmSs } from "./focusFormat.ts";
-import { isModuleOn } from "./modules.ts";
+import { isModuleOn, isModuleOnAnywhere } from "./modules.ts";
 import { listPlaces } from "./places.ts";
 
 function nameOfPage(pathname: string, bootstrap: BootstrapPayload): string | null {
@@ -12,11 +12,10 @@ function nameOfPage(pathname: string, bootstrap: BootstrapPayload): string | nul
 
 /** How many items and requests need this person. */
 export function countWaiting(bootstrap: BootstrapPayload): number {
+  const todayEnabled = isModuleOn(bootstrap, "today");
+  const agentsActive = isModuleOnAnywhere(bootstrap, "agents");
   const { needsMe, pendingProposals } = bootstrap.counts;
-  return (
-    (isModuleOn(bootstrap, "today") ? needsMe : 0) +
-    (isModuleOn(bootstrap, "agents") ? pendingProposals : 0)
-  );
+  return (todayEnabled || agentsActive ? needsMe : 0) + (agentsActive ? pendingProposals : 0);
 }
 
 export function formatDocumentTitle(params: {
