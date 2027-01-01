@@ -401,8 +401,11 @@ export async function readSpace(api: AgentApi, given: string, agentId?: string) 
     items.map((item) => describeInSpace(item, counts));
   const first = [...withAgents.items, ...overview.upNext];
   const listedFirst = new Set(first.map((item) => item.id));
+  const listedFirstTopLevel = new Set(
+    first.filter((item) => !item.parentId || item.parentTitle === null).map((item) => item.id),
+  );
   const others = open.items.filter((item) => !listedFirst.has(item.id));
-  const more = open.total - others.length - first.filter((item) => !item.parentId).length;
+  const more = Math.max(0, open.total - others.length - listedFirstTopLevel.size);
   const started = overview.statuses.filter(({ group }) => group === "in_progress");
   return {
     ...describeSpace(entry, names),
@@ -542,7 +545,7 @@ export const listHabits = defineTool({
     "Lists habits and how they are going this week (starting Monday). Pass from (and optional to) to see logged days and notes in a date range.",
   effect: "reads",
   input: {
-    space: name().optional(),
+    space: name().nullable().optional().describe("null: habits without a Space"),
     from: day().optional().describe("First day of a date range, such as 2026-12-21"),
     to: day().optional().describe("Last day of the range (defaults to today)"),
   },
@@ -551,11 +554,11 @@ export const listHabits = defineTool({
       throw new Error('Give "from" as well when setting "to".');
     }
     const names = await Names.load(api);
-    const spaceEntry = space ? await names.findSpace(space) : undefined;
+    const spaceEntry = typeof space === "string" ? await names.findSpace(space) : undefined;
     const response = await api.get<{ habits: HabitWithProgress[]; from?: string; to?: string }>(
       "/api/habits",
       {
-        spaceId: spaceEntry?.space.id,
+        spaceId: space === null ? null : spaceEntry?.space.id,
         from,
         to,
       },

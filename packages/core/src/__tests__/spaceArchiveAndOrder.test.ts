@@ -433,4 +433,75 @@ describe("Space archiving and ordering (#59)", () => {
       core.close();
     }
   });
+
+  it("clears cross-Space blockers in archived Spaces for lists, counts, and startAgentWork, and restores them on unarchive", () => {
+    const core = makeCore();
+    try {
+      const activeSpace = core.createSpace({ name: "Active", template: "project" });
+      const otherSpace = core.createSpace({ name: "Other", template: "project" });
+
+      const blockerInOther = core.createItem({
+        spaceId: otherSpace.space.id,
+        title: "Blocker in Other",
+      });
+      const activeItem = core.createItem({
+        spaceId: activeSpace.space.id,
+        title: "Blocked in Active",
+        blockedByIds: [blockerInOther.id],
+      });
+      const upstreamActive = core.createItem({
+        spaceId: activeSpace.space.id,
+        title: "Upstream in Active",
+      });
+      const downstreamInOther = core.createItem({
+        spaceId: otherSpace.space.id,
+        title: "Downstream in Other",
+        blockedByIds: [upstreamActive.id],
+      });
+
+      // Before archiving Other: blocker is active everywhere
+      expect(core.listItems({ blockedOnly: true }).map((i) => i.id)).toContain(activeItem.id);
+      expect(core.listItems({ unblockedOnly: true }).map((i) => i.id)).not.toContain(activeItem.id);
+      expect(core.getActiveBlockerCounts([activeItem.id])).toEqual({ [activeItem.id]: 1 });
+      expect(core.getActiveBlockingCounts([blockerInOther.id, upstreamActive.id])).toEqual({
+        [blockerInOther.id]: 1,
+        [upstreamActive.id]: 1,
+      });
+      expect(core.listBlockedByItems(activeItem).map((i) => i.id)).toEqual([blockerInOther.id]);
+      expect(core.listBlockingItems(blockerInOther.id).map((i) => i.id)).toEqual([activeItem.id]);
+      expect(core.listBlockingItems(upstreamActive.id).map((i) => i.id)).toEqual([
+        downstreamInOther.id,
+      ]);
+      expect(() => core.startAgentWork({ itemId: activeItem.id }, { actor: AGENT })).toThrow(
+        /is blocked by/,
+      );
+
+      // Archive Other: cross-Space blockers and archived downstream targets clear immediately
+      core.updateSpace(otherSpace.space.id, { archivedAt: `${TODAY}T12:00:00.000Z` });
+      expect(core.listItems({ blockedOnly: true }).map((i) => i.id)).not.toContain(activeItem.id);
+      expect(core.listItems({ unblockedOnly: true }).map((i) => i.id)).toContain(activeItem.id);
+      expect(core.getActiveBlockerCounts([activeItem.id])).toEqual({});
+      expect(core.getActiveBlockingCounts([blockerInOther.id, upstreamActive.id])).toEqual({});
+      expect(core.listBlockedByItems(activeItem)).toEqual([]);
+      expect(core.listBlockingItems(upstreamActive.id)).toEqual([]);
+      expect(core.getItemForAgent(activeItem.id).id).toBe(activeItem.id);
+      expect(core.startAgentWork({ itemId: activeItem.id }, { actor: AGENT }).item.id).toBe(
+        activeItem.id,
+      );
+
+      // Unarchiving Other restores the blocker relationship automatically
+      core.updateSpace(otherSpace.space.id, { archivedAt: null });
+      expect(core.getActiveBlockerCounts([activeItem.id])).toEqual({ [activeItem.id]: 1 });
+      expect(core.getActiveBlockingCounts([blockerInOther.id, upstreamActive.id])).toEqual({
+        [blockerInOther.id]: 1,
+        [upstreamActive.id]: 1,
+      });
+      expect(core.listBlockedByItems(activeItem).map((i) => i.id)).toEqual([blockerInOther.id]);
+      expect(core.listBlockingItems(upstreamActive.id).map((i) => i.id)).toEqual([
+        downstreamInOther.id,
+      ]);
+    } finally {
+      core.close();
+    }
+  });
 });

@@ -15,9 +15,10 @@ import { dirname, join, resolve } from "node:path";
 import type { AgentServer } from "@b4work/contracts";
 import { B4WorkCore } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type AgentPlace, agentConnections } from "../agentConnections.ts";
+import { type AgentPlace, agentConnections, agentServerFor } from "../agentConnections.ts";
 import { createApp } from "../app.ts";
 import { runConnectCommand } from "../cli-connect.ts";
+import { CLI_PATH } from "../paths.ts";
 
 const isWindows = process.platform === "win32";
 const COMMAND = "/Users/alex/.b4work/app/b4work.mjs";
@@ -527,4 +528,50 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
     expect(statusOf("cursor")).toBe("none");
     core.close();
   });
+
+  it.skipIf(isWindows)(
+    "agentServerFor handles symlinked homes and sets B4WORK_ALLOW_INSTALLED for source checkouts",
+    () => {
+      const realHome = join(home, "real-home");
+      const linkHome = join(home, "link-home");
+      mkdirSync(join(realHome, ".b4work"), { recursive: true });
+      symlinkSync(realHome, linkHome);
+      const symlinkedDb = join(linkHome, ".b4work", "state.sqlite");
+
+      // Source checkout without installed b4work.mjs: recognizes usual DB through symlink and passes B4WORK_ALLOW_INSTALLED
+      const sourceServer = agentServerFor(symlinkedDb, {
+        home: realHome,
+        isSourceCheckout: true,
+      });
+      expect(sourceServer.args).toEqual([CLI_PATH, "mcp"]);
+      expect(sourceServer.env).toEqual({ B4WORK_ALLOW_INSTALLED: "1" });
+
+      // Built release without installed app/b4work.mjs: recognizes usual DB and omits env
+      const releaseServer = agentServerFor(symlinkedDb, {
+        home: realHome,
+        isSourceCheckout: false,
+      });
+      expect(releaseServer.args).toEqual([CLI_PATH, "mcp"]);
+      expect(releaseServer.env).toBeUndefined();
+
+      // Once installed app/b4work.mjs exists: points at installed script with no env
+      const installedCmd = join(realHome, ".b4work", "app", "b4work.mjs");
+      mkdirSync(dirname(installedCmd), { recursive: true });
+      writeFileSync(installedCmd, "// installed");
+      const installedServer = agentServerFor(symlinkedDb, {
+        home: realHome,
+        isSourceCheckout: true,
+      });
+      expect(installedServer.args).toEqual([join(linkHome, ".b4work", "app", "b4work.mjs"), "mcp"]);
+      expect(installedServer.env).toBeUndefined();
+
+      // Non-usual DB path still passes B4WORK_DB_PATH without B4WORK_ALLOW_INSTALLED
+      const customDb = join(realHome, "dev", "dev.sqlite");
+      const customServer = agentServerFor(customDb, {
+        home: realHome,
+        isSourceCheckout: true,
+      });
+      expect(customServer.env).toEqual({ B4WORK_DB_PATH: resolve(customDb) });
+    },
+  );
 });

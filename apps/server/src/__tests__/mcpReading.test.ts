@@ -1485,4 +1485,77 @@ describe("What agents read in B4Work", () => {
     const oddMatched = await agent.use("list_items", { space: "Editorial", status: "Backlog" });
     expect(titles(oddMatched.items)).toEqual(["Draft issue"]);
   });
+
+  it("rejects empty filter arrays in b4work_list_items instead of failing with raw HTTP 400", async () => {
+    core.createItem({ spaceId: website, title: "Fix header" });
+    for (const input of [{ status: [] }, { label: [] }, { priority: [] }, { waitingOn: [] }]) {
+      const err = await agent.fail("list_items", input);
+      expect(err).not.toMatch(/Filter ID query parameter|400|invalid enum/i);
+      expect(err).toMatch(/Too small|at least 1/i);
+    }
+  });
+
+  it("accepts space: null in b4work_list_habits", async () => {
+    core.setModuleConfig("habits", { spaceId: website, enabled: true });
+    core.createHabit({ spaceId: website, title: "Review PRs", targetPerWeek: 5 });
+    expect(await agent.use("list_habits", { space: null })).toEqual({ total: 0 });
+    expect((await agent.use("list_habits", { space: "Website" })).total).toBe(1);
+  });
+
+  it("does not double-count overlapping items between withAgents and upNext in b4work_get_space_context", async () => {
+    const items = Array.from({ length: 51 }, (_, idx) =>
+      core.createItem({ spaceId: website, title: `Task ${idx + 1}` }),
+    );
+    const overlapA = items[0];
+    const overlapB = items[1];
+    if (!overlapA || !overlapB) throw new Error("Expected items");
+
+    // Simulate overlap between withAgents and overview.upNext (e.g., race or disabled-agent view)
+    const baseApi = await openDataFile(core);
+    const wrappedApi: typeof baseApi = {
+      ...baseApi,
+      async get<T>(route: string, query?: Record<string, unknown>): Promise<T> {
+        const res = await baseApi.get<T>(route, query as never);
+        if (route === "/api/items" && query?.waitingOn === "agent") {
+          return { ...(res as object), items: [overlapA, overlapB], total: 2 } as T;
+        }
+        if (route === `/api/spaces/${website}/overview`) {
+          const ov = res as { overview: { upNext: unknown[] } };
+          return {
+            ...ov,
+            overview: { ...ov.overview, upNext: [overlapA, overlapB] },
+          } as T;
+        }
+        return res;
+      },
+      withIdentity(getIdentity) {
+        const inner = baseApi.withIdentity?.(getIdentity) ?? baseApi;
+        return {
+          ...inner,
+          async get<T>(route: string, query?: Record<string, unknown>): Promise<T> {
+            const res = await inner.get<T>(route, query as never);
+            if (route === "/api/items" && query?.waitingOn === "agent") {
+              return { ...(res as object), items: [overlapA, overlapB], total: 2 } as T;
+            }
+            if (route === `/api/spaces/${website}/overview`) {
+              const ov = res as { overview: { upNext: unknown[] } };
+              return {
+                ...ov,
+                overview: { ...ov.overview, upNext: [overlapA, overlapB] },
+              } as T;
+            }
+            return res;
+          },
+        };
+      },
+    };
+    const overlapAgent = await connectAgent(wrappedApi);
+    try {
+      const ctx = await overlapAgent.use("get_space_context", { space: "Website" });
+      // 51 open items total: 2 unique top-level items in withAgents/upNext + 48 in others -> "and 1 more"
+      expect(ctx.otherOpenItems.at(-1)).toBe("and 1 more");
+    } finally {
+      await overlapAgent.close();
+    }
+  });
 });

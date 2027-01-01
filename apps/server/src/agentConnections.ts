@@ -32,7 +32,14 @@ import {
   parseTree,
 } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
-import { CLI_PATH, lastingNodePath, layoutOf, USUAL_DB_PATH } from "./paths.ts";
+import {
+  CLI_PATH,
+  IS_SOURCE_CHECKOUT,
+  isSamePath,
+  isUsualDbPath,
+  lastingNodePath,
+  layoutOf,
+} from "./paths.ts";
 import { findProgram, PROGRAM_FOLDERS, runProgram } from "./programs.ts";
 
 /** What agents call B4Work. Their users see it in front of its tools. */
@@ -68,14 +75,26 @@ interface Agent {
 }
 
 /** What agents run to work with the data in `dbPath`. */
-export function agentServerFor(dbPath: string): AgentServer {
+export function agentServerFor(
+  dbPath: string,
+  options: { home?: string; platform?: NodeJS.Platform; isSourceCheckout?: boolean } = {},
+): AgentServer {
   const resolved = resolve(dbPath);
-  const isUsual = samePath(resolved, resolve(USUAL_DB_PATH), process.platform);
+  const isUsual = isUsualDbPath(
+    resolved,
+    options.home ?? homedir(),
+    options.platform ?? process.platform,
+  );
   const installed = layoutOf(resolved).command;
+  const useInstalled = isUsual && existsSync(installed);
+  const isSource = options.isSourceCheckout ?? IS_SOURCE_CHECKOUT;
+  const env: Record<string, string> = {};
+  if (!isUsual) env.B4WORK_DB_PATH = resolved;
+  if (isSource && isUsual && !useInstalled) env.B4WORK_ALLOW_INSTALLED = "1";
   return {
     command: lastingNodePath(),
-    args: [isUsual && existsSync(installed) ? installed : CLI_PATH, "mcp"],
-    ...(isUsual ? {} : { env: { B4WORK_DB_PATH: resolved } }),
+    args: [useInstalled ? installed : CLI_PATH, "mcp"],
+    ...(Object.keys(env).length > 0 ? { env } : {}),
   };
 }
 
@@ -90,10 +109,6 @@ type AgentState =
   | { status: "connected" }
   | { status: "outdated" }
   | { status: "other"; otherDataDir: string };
-
-function samePath(a: string, b: string, platform: NodeJS.Platform): boolean {
-  return platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
 
 function expandHome(raw: string, home: string): string {
   if (raw === "~") return home;
@@ -151,7 +166,7 @@ export function agentConnections(server: AgentServer, place: AgentPlace = thisPl
     }
     if (!entry) return { status: "none" };
     const entryDbPath = dbPathOf(entry, place);
-    if (!samePath(entryDbPath, ownDbPath, place.platform)) {
+    if (!isSamePath(entryDbPath, ownDbPath, place.platform)) {
       return { status: "other", otherDataDir: dirname(entryDbPath) };
     }
     const [program, ...args] = [entry.command, entry.args].flat();

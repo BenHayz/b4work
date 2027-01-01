@@ -1018,4 +1018,125 @@ describe("What agents ask approval for", () => {
       "Run checks before handing in.",
     );
   });
+
+  it("groups same-Space parent and subtask updates by resolved statusId and rejects empty delete_items", async () => {
+    const parent = core.createItem({ spaceId, title: "Launch page" });
+    const subtask = core.createItem({ spaceId, parentId: parent.id, title: "Check links" });
+
+    // Same resolved statusId ("Done" / "In Progress") succeeds in one proposal
+    const doneReq = await ask(
+      "update_item",
+      { itemIds: [parent.id, subtask.id], status: "Done" },
+      "Finish launch and subtask",
+    );
+    expect(doneReq.status).toBe("waiting");
+    approveAll();
+    expect(core.getItem(parent.id)?.completedAt).not.toBeNull();
+    expect(core.getItem(subtask.id)?.completedAt).not.toBeNull();
+
+    // Divergent resolved statuses in the same Space ("Backlog" -> Backlog vs Todo) explain the split accurately
+    expect(
+      await agent.fail("propose_action", {
+        action: "update_item",
+        input: { itemIds: [parent.id, subtask.id], status: "Backlog" },
+        title: "Move back to Backlog",
+      }),
+    ).toBe(
+      "Error: Top-level items and subtasks resolve that status differently in this Space. Ask for top-level items and subtasks separately.",
+    );
+
+    // When the Space uses Space statuses for subtasks, Backlog resolves identically and succeeds in one proposal
+    core.updateSpace(spaceId, {
+      settings: { ...core.getSpace(spaceId)?.settings, subtaskStatuses: "space" },
+    });
+    const backlogReq = await ask(
+      "update_item",
+      { itemIds: [parent.id, subtask.id], status: "Backlog" },
+      "Move both to Backlog",
+    );
+    expect(backlogReq.status).toBe("waiting");
+    approveAll();
+    const backlogStatus = core.listStatuses(spaceId).find((s) => s.name === "Backlog");
+    expect(core.getItem(parent.id)?.statusId).toBe(backlogStatus?.id);
+    expect(core.getItem(subtask.id)?.statusId).toBe(backlogStatus?.id);
+
+    // delete_items rejects empty arrays before queueing a proposal
+    expect(
+      await agent.fail("propose_action", {
+        action: "delete_items",
+        input: { itemIds: [] },
+        title: "Delete nothing",
+      }),
+    ).toContain("Say which items to delete.");
+    expect(core.listProposals({ status: "pending" })).toEqual([]);
+  });
+
+  it("scopes update_label and delete_label strictly without global fallback and supports space: null", async () => {
+    const globalUrgent = core.createLabel({ spaceId: null, name: "urgent", color: "#ef4444" });
+    const globalBug = core.createLabel({ spaceId: null, name: "bug", color: "#dc2626" });
+    const siteBug = core.createLabel({ spaceId, name: "bug", color: "#f97316" });
+
+    // Specifying a Space that lacks the label must NOT fall back to the global label
+    expect(
+      await agent.fail("propose_action", {
+        action: "update_label",
+        input: { label: "urgent", space: "Website", name: "p0" },
+        title: "Rename urgent",
+      }),
+    ).toBe(
+      'Error: There is no label called "urgent" in Website; there is one for all Spaces (use space: null).',
+    );
+    expect(
+      await agent.fail("propose_action", {
+        action: "delete_label",
+        input: { label: "urgent", space: "Website" },
+        title: "Delete urgent",
+      }),
+    ).toBe(
+      'Error: There is no label called "urgent" in Website; there is one for all Spaces (use space: null).',
+    );
+
+    // Ambiguous label shared between a Space and global mentions space: null
+    expect(
+      await agent.fail("propose_action", {
+        action: "delete_label",
+        input: { label: "bug" },
+        title: "Delete bug",
+      }),
+    ).toBe(
+      'Error: Several labels are called "bug". Say which Space you mean, or pass space: null for the label for all Spaces.',
+    );
+
+    // space: null targets ONLY the shadowed global label
+    await ask(
+      "update_label",
+      { label: "bug", space: null, name: "global-bug" },
+      "Rename global bug",
+    );
+    approveAll();
+    expect(core.listLabels().find((l) => l.id === globalBug.id)?.name).toBe("global-bug");
+    expect(core.listLabels().find((l) => l.id === siteBug.id)?.name).toBe("bug");
+    expect(core.listLabels().find((l) => l.id === globalUrgent.id)?.name).toBe("urgent");
+
+    // space: null deletes ONLY the global label; space: "Website" deletes ONLY Website's label
+    await ask("delete_label", { label: "global-bug", space: null }, "Delete global bug");
+    approveAll();
+    expect(core.listLabels().map((l) => l.id)).toEqual(
+      expect.arrayContaining([globalUrgent.id, siteBug.id]),
+    );
+    expect(core.listLabels().some((l) => l.id === globalBug.id)).toBe(false);
+
+    await ask("delete_label", { label: "bug", space: "Website" }, "Delete Website bug");
+    approveAll();
+    expect(core.listLabels().map((l) => l.id)).toEqual([globalUrgent.id]);
+
+    // Missing global label with space: null reports only global labels
+    expect(
+      await agent.fail("propose_action", {
+        action: "delete_label",
+        input: { label: "missing", space: null },
+        title: "Delete missing",
+      }),
+    ).toBe('Error: There is no label called "missing" for all Spaces. Use urgent.');
+  });
 });
