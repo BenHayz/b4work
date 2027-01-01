@@ -217,7 +217,7 @@ it("b4work habits is a command of its own", async () => {
       note: "Garden deck workout",
     });
     const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
-    const clockSetup = fileURLToPath(new URL("../../../../tests/setup/clock.mts", import.meta.url));
+    const clockSetup = new URL("../../../../tests/setup/clock.mts", import.meta.url).href;
     const run = async (...args: string[]) =>
       (
         await promisify(execFile)(process.execPath, [
