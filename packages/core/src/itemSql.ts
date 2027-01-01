@@ -14,7 +14,7 @@ export const IS_BLOCKED_SQL = `(i.blocked_by_ids_json != '[]' AND ${IS_OPEN_SQL}
   WHERE b.deleted_at IS NULL
     AND b.archived_at IS NULL
     AND b.completed_at IS NULL
-    AND (b.space_id IS NULL OR bsp.deleted_at IS NULL)
+    AND (b.space_id IS NULL OR (bsp.deleted_at IS NULL AND bsp.archived_at IS NULL))
     AND (bst."group" IS NULL OR bst."group" NOT IN ('done', 'canceled'))
 ))`;
 

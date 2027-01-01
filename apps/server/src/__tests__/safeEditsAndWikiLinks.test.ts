@@ -806,5 +806,64 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
       expect(agentRes.status).toBe(200);
       expect(((await agentRes.json()) as { pages: Array<{ title: string }> }).pages).toEqual([]);
     });
+
+    it("single-change Undo on one agent page rename never reverts wiki-link updates from another rename in the same batch", async () => {
+      const alpha = core.createPage({ spaceId: house.space.id, title: "Alpha", contentMd: "A" });
+      const beta = core.createPage({ spaceId: house.space.id, title: "Beta", contentMd: "B" });
+      const refA = core.createPage({
+        spaceId: house.space.id,
+        title: "Ref A",
+        contentMd: "Links to [[Alpha]].",
+      });
+      const refB = core.createPage({
+        spaceId: house.space.id,
+        title: "Ref B",
+        contentMd: "Links to [[Beta]].",
+      });
+      const index = core.createPage({
+        spaceId: house.space.id,
+        title: "Index",
+        contentMd: "Both [[Alpha]] and [[Beta]].",
+      });
+
+      // Two agent renames within 2 minutes share one MCP batchId
+      const renamedAlpha = await agent.use("write_page", { pageId: alpha.id, title: "Alpha 2" });
+      const renamedBeta = await agent.use("write_page", { pageId: beta.id, title: "Beta 2" });
+      expect(renamedBeta.batchId).toBe(renamedAlpha.batchId);
+      expect(core.getPage(refA.id)?.contentMd).toBe("Links to [[Alpha 2]].");
+      expect(core.getPage(refB.id)?.contentMd).toBe("Links to [[Beta 2]].");
+      expect(core.getPage(index.id)?.contentMd).toBe("Both [[Alpha 2]] and [[Beta 2]].");
+
+      // Single-change Undo on Alpha's rename reverts Alpha + Ref A, keeps Beta + Ref B + Index's Beta 2 link!
+      const alphaEvent = core
+        .listHistory({ limit: 20 })
+        .find((e) => e.action === "page.updated" && e.entityId === alpha.id);
+      expect(alphaEvent).toBeDefined();
+      const undoneAlpha = core.undoChange(alphaEvent?.id ?? "", USER);
+      expect(undoneAlpha.keptCount).toBe(1); // Index was modified later by Beta's rename
+      expect(core.getPage(alpha.id)?.title).toBe("Alpha");
+      expect(core.getPage(refA.id)?.contentMd).toBe("Links to [[Alpha]].");
+      expect(core.getPage(beta.id)?.title).toBe("Beta 2");
+      expect(core.getPage(refB.id)?.contentMd).toBe("Links to [[Beta 2]].");
+      expect(core.getPage(index.id)?.contentMd).toContain("[[Beta 2]]");
+
+      // Also verify an unlinked rename followed by a linked rename in the same batch doesn't pull the second's links
+      const gamma = core.createPage({ spaceId: house.space.id, title: "Gamma", contentMd: "G" });
+      const delta = core.createPage({ spaceId: house.space.id, title: "Delta", contentMd: "D" });
+      const refDelta = core.createPage({
+        spaceId: house.space.id,
+        title: "Ref Delta",
+        contentMd: "See [[Delta]].",
+      });
+      await agent.use("write_page", { pageId: gamma.id, title: "Gamma 2" });
+      await agent.use("write_page", { pageId: delta.id, title: "Delta 2" });
+      const gammaEvent = core
+        .listHistory({ limit: 20 })
+        .find((e) => e.action === "page.updated" && e.entityId === gamma.id);
+      expect(core.undoChange(gammaEvent?.id ?? "", USER).keptCount).toBe(0);
+      expect(core.getPage(gamma.id)?.title).toBe("Gamma");
+      expect(core.getPage(delta.id)?.title).toBe("Delta 2");
+      expect(core.getPage(refDelta.id)?.contentMd).toBe("See [[Delta 2]].");
+    });
   });
 });

@@ -1340,4 +1340,153 @@ describe("What agents change in B4Work", () => {
       });
     });
   });
+
+  describe("no-op updates, undo recovery, and header sanitization", () => {
+    it("rejects links: [] with null guidance and rejects empty delta-only updates while keeping labels: [] and blockedBy: []", async () => {
+      const blocker = inWebsite("Finish spec");
+      const task = await agent.use("create_item", {
+        title: "Build header",
+        space: "Website",
+        labels: ["bug"],
+        blockedBy: [blocker.id],
+        links: [{ url: "https://example.com/pr/1", title: "PR 1" }],
+      });
+
+      // links: [] is always rejected with guidance to pass links: null
+      expect(await agent.fail("update_item", { itemIds: task.id, links: [] })).toBe(
+        "Error: To clear all links, pass links: null. To add links, give at least one link.",
+      );
+      expect(
+        await agent.fail("update_item", { itemIds: task.id, title: "Renamed", links: [] }),
+      ).toBe("Error: To clear all links, pass links: null. To add links, give at least one link.");
+      expect((await read(task)).links).toEqual([
+        { url: "https://example.com/pr/1", title: "PR 1" },
+      ]);
+
+      // Empty additive/subtractive deltas and skipOccurrence: false alone are rejected
+      for (const noOp of [
+        { addLabels: [] },
+        { removeLabels: [] },
+        { removeLinks: [] },
+        { skipOccurrence: false },
+        { addLabels: [], removeLabels: [], removeLinks: [], skipOccurrence: false },
+      ]) {
+        expect(await agent.fail("update_item", { itemIds: task.id, ...noOp })).toBe(
+          "Error: Say what to change.",
+        );
+      }
+
+      // labels: [] and blockedBy: [] remain valid replace-all clears
+      expect((await agent.use("update_item", { itemIds: task.id, labels: [] })).labels).toBe(
+        undefined,
+      );
+      await agent.use("update_item", { itemIds: task.id, blockedBy: [] });
+      expect((await read(task)).blockedBy).toBeUndefined();
+    });
+
+    it("does not let no-op mutations poison Changes.#made when calling b4work_undo_batch", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      const created = await agent.use("create_item", {
+        title: "Real task",
+        space: "Website",
+        priority: "high",
+      });
+      // Advance past batch window so the no-op mutation creates a fresh empty batch
+      vi.advanceTimersByTime(3 * 60_000);
+      const noop1 = await agent.use("update_item", { itemIds: created.id, priority: "high" });
+      expect(noop1.batchId).not.toBe(created.batchId);
+
+      // Explicit undo of the no-op batch fails cleanly without touching the real batch, and splices it out
+      expect(await agent.fail("undo_batch", { batchId: noop1.batchId })).toContain(
+        "That group of changes wasn't found.",
+      );
+
+      // Add another no-op batch and verify bare undo_batch skips it and undoes the real batch
+      vi.advanceTimersByTime(3 * 60_000);
+      const noop2 = await agent.use("update_item", { itemIds: created.id, priority: "high" });
+      expect(noop2.batchId).not.toBe(created.batchId);
+
+      const undone = await agent.use("undo_batch");
+      expect(undone.batchId).toBe(created.batchId);
+      expect(core.listItems({ spaceId: website.space.id })).toEqual([]);
+    });
+
+    it("sanitizes actor, batch, and thread headers on mutations and proposals", async () => {
+      const baseApi = await openDataFile(core);
+      const seenHeaders: Array<Record<string, string>> = [];
+      const observedApi: typeof baseApi = {
+        ...baseApi,
+        run(command, by) {
+          seenHeaders.push({
+            agentId: by.agentId,
+            batchId: by.batchId,
+            threadId: by.threadId,
+          });
+          return baseApi.run(command, by);
+        },
+        propose(command, request, by) {
+          seenHeaders.push({
+            agentId: by.agentId,
+            batchId: by.batchId,
+            threadId: by.threadId,
+          });
+          return baseApi.propose(command, request, by);
+        },
+        withIdentity(getIdentity) {
+          const inner = baseApi.withIdentity?.(getIdentity) ?? baseApi;
+          return {
+            ...inner,
+            run(command, by) {
+              seenHeaders.push({
+                agentId: by.agentId,
+                batchId: by.batchId,
+                threadId: by.threadId,
+              });
+              return inner.run(command, by);
+            },
+            propose(command, request, by) {
+              seenHeaders.push({
+                agentId: by.agentId,
+                batchId: by.batchId,
+                threadId: by.threadId,
+              });
+              return inner.propose(command, request, by);
+            },
+          };
+        },
+      };
+
+      const oddAgent = await connectAgent(observedApi, {
+        agentId: "Agent α\r\nName",
+        threadId: "thread 1\r\nβγ",
+      });
+      try {
+        const created = await oddAgent.use("create_item", {
+          title: "Header-safe item",
+          space: "Website",
+        });
+        expect(created.title).toBe("Header-safe item");
+        const proposed = await oddAgent.use("propose_action", {
+          action: "delete_items",
+          input: { itemIds: [created.id] },
+          title: "Delete header-safe item",
+        });
+        expect(proposed.status).toBe("waiting");
+        expect(seenHeaders.length).toBeGreaterThanOrEqual(2);
+        for (const h of seenHeaders) {
+          expect(h.agentId).toMatch(/^[\x21-\x7e]+$/);
+          expect(h.batchId).toMatch(/^[\x21-\x7e]+$/);
+          expect(h.threadId).toMatch(/^[\x21-\x7e]+$/);
+        }
+        // Also verify openDataFile itself accepts unsanitized ChangeBy values directly without throwing
+        const direct = await baseApi.run(
+          { commandId: "items.create", payload: { spaceId: website.space.id, title: "Direct" } },
+          { agentId: "bad \r\n id", batchId: "batch \n 1", threadId: "thread \r\n α" },
+        );
+        expect(direct.result).toMatchObject({ title: "Direct" });
+      } finally {
+        await oddAgent.close();
+      }
+    });
+  });
 });

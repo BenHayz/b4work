@@ -56,19 +56,19 @@ type ItemPage = ItemCounts & { items: Item[]; total: number; subtaskTotal?: numb
 const filters = {
   space: name().nullable().optional().describe("null: items without a Space"),
   view: name().optional().describe("A saved view, which has its own filters"),
-  status: listOf(name(), 20)
+  status: listOf(name(), 20, { min: 1 })
     .optional()
     .describe(
       "Stage names (top-level items only, unless parentId or includeSubtasks is set), or kinds: backlog, todo, in_progress, done, canceled",
     ),
-  priority: listOf(priority(), 5).optional(),
-  label: listOf(name(), 20).optional(),
+  priority: listOf(priority(), 5, { min: 1 }).optional(),
+  label: listOf(name(), 20, { min: 1 }).optional(),
   list: name()
     .nullable()
     .optional()
     .describe('List name or ID in the Space, or "none" / null for items without a list'),
   cycle: name().nullable().optional(),
-  waitingOn: listOf(z.enum([...waitingOn().options, "nobody"]), 5).optional(),
+  waitingOn: listOf(z.enum([...waitingOn().options, "nobody"]), 5, { min: 1 }).optional(),
   intake: z.boolean().optional().describe("true: only what is in Intake; false: leave out Intake"),
   from: day().optional().describe("Planned or due on this day or later"),
   to: day().optional().describe("Planned or due on this day or before"),
