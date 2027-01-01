@@ -217,9 +217,19 @@ it("b4work habits is a command of its own", async () => {
       note: "Garden deck workout",
     });
     const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+    const clockSetup = fileURLToPath(new URL("../../../../tests/setup/clock.mts", import.meta.url));
     const run = async (...args: string[]) =>
-      (await promisify(execFile)(process.execPath, [cli, "habits", ...args, "--db", dbPath]))
-        .stdout;
+      (
+        await promisify(execFile)(process.execPath, [
+          "--import",
+          clockSetup,
+          cli,
+          "habits",
+          ...args,
+          "--db",
+          dbPath,
+        ])
+      ).stdout;
     expect(await run("log", "walk", "--date", TODAY, "--note", "Along the river")).toBe(
       'Checked off "Morning walk" for Tue, Dec 22: Along the river\n',
     );
@@ -229,6 +239,8 @@ it("b4work habits is a command of its own", async () => {
     );
     const searchOut = (
       await promisify(execFile)(process.execPath, [
+        "--import",
+        clockSetup,
         cli,
         "search",
         "deck",
