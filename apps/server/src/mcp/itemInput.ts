@@ -763,6 +763,9 @@ export async function toUpdateCommands(
   const [first] = items;
   if (!first) throw new Error("Say which items to change.");
 
+  if (Array.isArray(links) && links.length === 0) {
+    throw new Error("To clear all links, pass links: null. To add links, give at least one link.");
+  }
   if (skipOccurrence) {
     assertOnly(
       input,
@@ -772,7 +775,19 @@ export async function toUpdateCommands(
     const payload = { id: first.id, expectedVersion: input.expectedVersion };
     if (items.length === 1) return [{ commandId: "items.skip_occurrence", payload }];
   }
-  if (givenKeys(input).every((key) => key === "itemIds" || key === "expectedVersion")) {
+  const effectiveKeys = givenKeys(input).filter((key) => {
+    if (key === "itemIds" || key === "expectedVersion") return false;
+    if (key === "skipOccurrence" && skipOccurrence === false) return false;
+    if (
+      (key === "addLabels" || key === "removeLabels" || key === "removeLinks") &&
+      Array.isArray(input[key]) &&
+      input[key].length === 0
+    ) {
+      return false;
+    }
+    return true;
+  });
+  if (effectiveKeys.length === 0) {
     throw new Error("Say what to change.");
   }
 
@@ -863,7 +878,7 @@ export async function toUpdateCommands(
     }
   }
   const hasNames = Boolean(
-    changes.status ?? changes.list ?? changes.cycle ?? changes.addLabels ?? removeLabels[0],
+    changes.status ?? changes.list ?? changes.cycle ?? addLabels[0] ?? removeLabels[0],
   );
   const groups = new Map<
     string,
@@ -874,7 +889,9 @@ export async function toUpdateCommands(
     const nextIsSubtask =
       changes.parentId !== undefined ? changes.parentId !== null : item.parentId !== null;
     const forSubtask = Boolean(changes.status) && nextIsSubtask;
-    const key = `${space?.space.id ?? ""}:${forSubtask ? "sub" : "top"}`;
+    const resolvedStatusId =
+      changes.status !== undefined ? names.findStatus(space, changes.status, forSubtask).id : "";
+    const key = `${space?.space.id ?? ""}:${resolvedStatusId}`;
     const entry = groups.get(key);
     if (entry) entry.ids.push(item.id);
     else groups.set(key, { space, forSubtask, ids: [item.id] });
@@ -886,8 +903,11 @@ export async function toUpdateCommands(
         ids,
         patch: {
           ...(await toChange(space, forSubtask)),
-          addLabelIds: changes.addLabels?.map((label) => names.findLabel(space, label).id),
-          removeLabelIds: changes.removeLabels && names.labelIds(space, changes.removeLabels),
+          addLabelIds:
+            addLabels.length > 0
+              ? addLabels.map((label) => names.findLabel(space, label).id)
+              : undefined,
+          removeLabelIds: removeLabels.length > 0 ? names.labelIds(space, removeLabels) : undefined,
         },
       },
     })),

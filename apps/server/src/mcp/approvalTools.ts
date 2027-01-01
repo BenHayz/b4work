@@ -82,10 +82,49 @@ async function findSpaceStatus(names: Names, spaceName: string, given: string) {
 }
 
 /** Without a Space, a label of any Space as long as it is clear which one is meant. */
-async function findLabel(names: Names, space: string | undefined, given: string): Promise<Label> {
-  if (space !== undefined) return names.findLabel(await names.findSpace(space), given);
-  const [label, another] = names.labels.filter((entry) => isNamed(entry.name, given));
-  if (another) throw new Error(`Several labels are called "${given}". Say which Space you mean.`);
+async function findLabel(
+  names: Names,
+  space: string | null | undefined,
+  given: string,
+): Promise<Label> {
+  if (space === null) {
+    const globals = names.labels.filter((entry) => entry.spaceId === null);
+    const label = globals.find((entry) => isNamed(entry.name, given));
+    if (label) return label;
+    throw notFound(
+      "label",
+      given,
+      globals.map((entry) => entry.name),
+      " for all Spaces",
+    );
+  }
+  if (typeof space === "string") {
+    const spaceEntry = await names.findSpace(space);
+    const own = names.labels.filter((entry) => entry.spaceId === spaceEntry.space.id);
+    const label = own.find((entry) => isNamed(entry.name, given));
+    if (label) return label;
+    if (names.labels.some((entry) => entry.spaceId === null && isNamed(entry.name, given))) {
+      throw new Error(
+        `There is no label called "${given}" in ${spaceEntry.space.name}; there is one for all Spaces (use space: null).`,
+      );
+    }
+    throw notFound(
+      "label",
+      given,
+      own.map((entry) => entry.name),
+      ` in ${spaceEntry.space.name}`,
+    );
+  }
+  const matches = names.labels.filter((entry) => isNamed(entry.name, given));
+  const [label, another] = matches;
+  if (another) {
+    const hasGlobal = matches.some((entry) => entry.spaceId === null);
+    throw new Error(
+      hasGlobal
+        ? `Several labels are called "${given}". Say which Space you mean, or pass space: null for the label for all Spaces.`
+        : `Several labels are called "${given}". Say which Space you mean.`,
+    );
+  }
   if (label) return label;
   throw notFound(
     "label",
@@ -128,19 +167,38 @@ const ACTIONS: Record<string, Action> = {
   update_item: action(
     updateItemInput(200),
     async (input, names, api) => {
-      const [command, another] = await toUpdateCommands(input, names, api);
-      if (command && !another) return command;
+      const commands = await toUpdateCommands(input, names, api);
+      if (commands.length === 1 && commands[0]) return commands[0];
+      if (input.status !== undefined && commands.length > 1) {
+        const statusSpaceIds = new Set(
+          commands.map((command) => {
+            const patch = command.payload.patch as { statusId?: unknown } | undefined;
+            return typeof patch?.statusId === "string"
+              ? names.status(patch.statusId)?.spaceId
+              : undefined;
+          }),
+        );
+        if (statusSpaceIds.size === 1 && !statusSpaceIds.has(undefined)) {
+          throw new Error(
+            "Top-level items and subtasks resolve that status differently in this Space. Ask for top-level items and subtasks separately.",
+          );
+        }
+      }
       throw new Error("These items are in several Spaces. Ask for each Space on its own.");
     },
     { likeTool: true },
   ),
-  delete_items: action({ itemIds: listOf(name(), 200) }, async ({ itemIds }, _names, api) => {
-    const found = await Promise.all(itemIds.map((id) => findItemId(api, id)));
-    const ids = [...new Set(found)];
-    return ids.length === 1
-      ? { commandId: "items.delete", payload: { id: ids[0] } }
-      : { commandId: "items.bulk_delete", payload: { ids } };
-  }),
+  delete_items: action(
+    { itemIds: listOf(name(), 200, { min: 1, minMessage: "Say which items to delete." }) },
+    async ({ itemIds }, _names, api) => {
+      const found = await Promise.all(itemIds.map((id) => findItemId(api, id)));
+      const ids = [...new Set(found)];
+      if (ids.length === 0) throw new Error("Say which items to delete.");
+      return ids.length === 1
+        ? { commandId: "items.delete", payload: { id: ids[0] } }
+        : { commandId: "items.bulk_delete", payload: { ids } };
+    },
+  ),
   add_comment: action(
     { itemId: name(), text: text(4000) },
     async (input, _names, api) => ({
@@ -172,7 +230,7 @@ const ACTIONS: Record<string, Action> = {
   update_label: action(
     {
       label: name(),
-      space: name().optional(),
+      space: name().nullable().optional().describe("a Space, or null for all Spaces"),
       name: line(48).optional(),
       color: color().optional(),
     },
@@ -182,7 +240,10 @@ const ACTIONS: Record<string, Action> = {
     }),
   ),
   delete_label: action(
-    { label: name(), space: name().optional() },
+    {
+      label: name(),
+      space: name().nullable().optional().describe("a Space, or null for all Spaces"),
+    },
     async ({ label, space }, names) => ({
       commandId: "labels.delete",
       payload: { id: (await findLabel(names, space, label)).id },

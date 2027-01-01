@@ -1550,12 +1550,20 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
     case "status.deleted":
       // Only people do this. Finishing its items can also have made the next one of those that repeat.
       return others;
-    case "page.updated":
-      // Renaming a page brings along the wiki-links updated with it. For agents, a batch can hold
-      // other unrelated work, so only pull in the wiki-link updates that accompanied this rename.
-      if (!after?.includes('"title":')) return [];
-      if (change.actor_type === "user") return others;
-      return others.filter((row) => row.summary.startsWith("Updated wiki-link in "));
+    case "page.updated": {
+      // Renaming a page brings along only the contiguous wiki-link updates recorded immediately
+      // after it in the same batch, never unrelated work or other page renames sharing the batch.
+      if (change.summary.startsWith("Updated wiki-link in ")) return [];
+      const parsedAfter = after ? safeJsonParse<Record<string, unknown> | null>(after, null) : null;
+      if (!parsedAfter || !("title" in parsedAfter)) return [];
+      const following = others.filter((row) => row.seq > change.seq).reverse();
+      const linked: EventRow[] = [];
+      for (const row of following) {
+        if (!row.summary.startsWith("Updated wiki-link in ")) break;
+        linked.push(row);
+      }
+      return linked.reverse();
+    }
     default:
       return [];
   }

@@ -131,11 +131,14 @@ export function clockTime() {
 }
 
 /** A list. Agents may give one text alone. */
-export function listOf<T extends z.ZodType>(entry: T, maxLength: number) {
-  return z.preprocess(
-    (given) => (typeof given === "string" ? [given] : given),
-    z.array(entry).max(maxLength),
-  );
+export function listOf<T extends z.ZodType>(
+  entry: T,
+  maxLength: number,
+  options?: { min?: number; minMessage?: string },
+) {
+  const base = z.array(entry).max(maxLength);
+  const schema = options?.min !== undefined ? base.min(options.min, options.minMessage) : base;
+  return z.preprocess((given) => (typeof given === "string" ? [given] : given), schema);
 }
 
 export function itemId() {
