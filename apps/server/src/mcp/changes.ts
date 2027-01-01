@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type { AgentApi, ChangeBy, Command, CommandEffects, RequestOutcome } from "./api.ts";
+import {
+  type AgentApi,
+  ApiError,
+  type ChangeBy,
+  type Command,
+  type CommandEffects,
+  headerSafe,
+  type RequestOutcome,
+} from "./api.ts";
 import { isId, shortId } from "./ids.ts";
 
 /** Changes further apart than this don't belong together. */
@@ -68,54 +76,65 @@ export class Changes {
     keptCreated?: Array<{ id: string; entityType: string; title: string; reason: string }>;
     alreadyRevertedCount?: number;
   }> {
-    const batchId = this.#find(given);
-    // Undoing is a change too, and stays out of the ones that it undoes
-    this.end();
-    const command = { commandId: "events.undo_batch", payload: { batchId } };
-    const { result: raw } = await this.#api.run<
-      | Array<{ summary: string }>
-      | {
-          events: Array<{ summary: string }>;
-          skipped?: Array<{ id: string; entityType: string; title: string; reason: string }>;
-          keptCreated?: Array<{ id: string; entityType: string; title: string; reason: string }>;
-          alreadyRevertedCount?: number;
+    while (true) {
+      const batchId = this.#find(given);
+      // Undoing is a change too, and stays out of the ones that it undoes
+      this.end();
+      const command = { commandId: "events.undo_batch", payload: { batchId } };
+      let raw:
+        | Array<{ summary: string }>
+        | {
+            events: Array<{ summary: string }>;
+            skipped?: Array<{ id: string; entityType: string; title: string; reason: string }>;
+            keptCreated?: Array<{ id: string; entityType: string; title: string; reason: string }>;
+            alreadyRevertedCount?: number;
+          };
+      try {
+        ({ result: raw } = await this.#api.run<typeof raw>(command, this.#by(randomUUID())));
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "NOT_FOUND") {
+          const missingIndex = this.#made.indexOf(batchId);
+          if (missingIndex !== -1) this.#made.splice(missingIndex, 1);
+          if (given === undefined) continue;
         }
-    >(command, this.#by(randomUUID()));
-    const events = Array.isArray(raw) ? raw : raw.events;
-    const index = this.#made.indexOf(batchId);
-    if (index !== -1) this.#made.splice(index, 1);
-    const out: {
-      batchId: string;
-      undone: string[];
-      skipped?: Array<{ id: string; entityType: string; title: string; reason: string }>;
-      keptCreated?: Array<{ id: string; entityType: string; title: string; reason: string }>;
-      alreadyRevertedCount?: number;
-    } = {
-      batchId: shortId(batchId),
-      undone: events.map(({ summary }) => summary.replace(/^Undid: /, "")),
-    };
-    if (!Array.isArray(raw)) {
-      if (raw.skipped && raw.skipped.length > 0) {
-        out.skipped = raw.skipped.map(({ id, entityType, title, reason }) => ({
-          id: shortId(id),
-          entityType,
-          title,
-          reason,
-        }));
+        throw err;
       }
-      if (raw.keptCreated && raw.keptCreated.length > 0) {
-        out.keptCreated = raw.keptCreated.map(({ id, entityType, title, reason }) => ({
-          id: shortId(id),
-          entityType,
-          title,
-          reason,
-        }));
+      const events = Array.isArray(raw) ? raw : raw.events;
+      const index = this.#made.indexOf(batchId);
+      if (index !== -1) this.#made.splice(index, 1);
+      const out: {
+        batchId: string;
+        undone: string[];
+        skipped?: Array<{ id: string; entityType: string; title: string; reason: string }>;
+        keptCreated?: Array<{ id: string; entityType: string; title: string; reason: string }>;
+        alreadyRevertedCount?: number;
+      } = {
+        batchId: shortId(batchId),
+        undone: events.map(({ summary }) => summary.replace(/^Undid: /, "")),
+      };
+      if (!Array.isArray(raw)) {
+        if (raw.skipped && raw.skipped.length > 0) {
+          out.skipped = raw.skipped.map(({ id, entityType, title, reason }) => ({
+            id: shortId(id),
+            entityType,
+            title,
+            reason,
+          }));
+        }
+        if (raw.keptCreated && raw.keptCreated.length > 0) {
+          out.keptCreated = raw.keptCreated.map(({ id, entityType, title, reason }) => ({
+            id: shortId(id),
+            entityType,
+            title,
+            reason,
+          }));
+        }
+        if (raw.alreadyRevertedCount && raw.alreadyRevertedCount > 0) {
+          out.alreadyRevertedCount = raw.alreadyRevertedCount;
+        }
       }
-      if (raw.alreadyRevertedCount && raw.alreadyRevertedCount > 0) {
-        out.alreadyRevertedCount = raw.alreadyRevertedCount;
-      }
+      return out;
     }
-    return out;
   }
 
   #find(given: string | undefined): string {
@@ -142,7 +161,10 @@ export class Changes {
 
   #by(batchId: string): ChangeBy {
     // It goes into a header, which can't have every character
-    const agentId = this.#getAgentId().replace(/[^\x21-\x7e]+/g, "-");
-    return { agentId, batchId, threadId: this.#threadId };
+    return {
+      agentId: headerSafe(this.#getAgentId()),
+      batchId: headerSafe(batchId),
+      threadId: headerSafe(this.#threadId),
+    };
   }
 }

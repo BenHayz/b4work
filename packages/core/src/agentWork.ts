@@ -98,7 +98,12 @@ function listOpenBlockers(
   item: Item,
 ): Array<{ id: string; title: string; spaceId: string | null }> {
   return listBlockedByItems(ctx, item)
-    .filter((blocker) => blocker.deletedAt === null && !isClosed(ctx, blocker))
+    .filter(
+      (blocker) =>
+        blocker.deletedAt === null &&
+        !isClosed(ctx, blocker) &&
+        (blocker.spaceId === null || ctx.getSpace(blocker.spaceId)?.archivedAt === null),
+    )
     .map(({ id, title, spaceId }) => ({ id, title, spaceId }));
 }
 

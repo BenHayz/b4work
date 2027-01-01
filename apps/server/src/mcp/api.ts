@@ -126,7 +126,7 @@ export async function openDataFile(
   return createApi(agentToken, (path, init) => app.request(path, init));
 }
 
-function headerSafe(value: string): string {
+export function headerSafe(value: string): string {
   return value.replace(/[^\x21-\x7e]+/g, "-");
 }
 
@@ -154,9 +154,9 @@ function createApi(token: string, send: Send, getIdentity?: () => AgentIdentity)
       headers: {
         "content-type": "application/json",
         "x-b4work-actor-type": "agent",
-        "x-b4work-actor-id": by.agentId,
-        "x-b4work-batch-id": by.batchId,
-        "x-b4work-thread-id": by.threadId,
+        "x-b4work-actor-id": headerSafe(by.agentId),
+        "x-b4work-batch-id": headerSafe(by.batchId),
+        "x-b4work-thread-id": headerSafe(by.threadId),
       },
     });
 
@@ -210,7 +210,9 @@ function toSearch(query: Query): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     // For the API, null as a text means "none", such as items without a Space
-    if (value !== undefined) search.set(key, String(value));
+    if (value === undefined) continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    search.set(key, String(value));
   }
   return search.size > 0 ? `?${search}` : "";
 }

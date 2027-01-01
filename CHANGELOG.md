@@ -2,6 +2,15 @@
 
 What's new for people who use B4Work, newest version first.
 
+## Unreleased
+
+- **MCP server, agent tools, and cross-Space blocker reliability fixes:**
+  - **Same-Space parent/subtask approval updates, accurate Space context counts, and sanitized mutation headers:** `b4work_propose_action(update_item)` now groups items by resolved `statusId` so parent items and subtasks resolving to the same status stay in one proposal (and explains top-level vs subtask status splits accurately instead of blaming multiple Spaces); `b4work_get_space_context` deduplicates top-level IDs shared between `withAgents` and `nextUp` before computing `and N more`; and MCP mutations and proposals now sanitize `x-b4work-actor-id`, `x-b4work-batch-id`, and `x-b4work-thread-id` headers consistently with reads
+  - **Strict `b4work_update_item` validation and resilient `b4work_undo_batch`:** `b4work_update_item` now rejects `links: []` with guidance to pass `links: null` to clear links, rejects empty-only `addLabels`/`removeLabels`/`removeLinks` and `skipOccurrence: false` updates (while keeping `labels: []` and `blockedBy: []` clears), and `Changes.undo()` now splices empty `NOT_FOUND` batches out of its history and advances to the previous undoable batch so no-op mutations can never break `b4work_undo_batch`
+  - **Archived-Space blockers cleared consistently:** open items in archived Spaces no longer act as active cross-Space blockers across `IS_BLOCKED_SQL`, blocker/blocking counts, `listBlockedByItems`/`listBlockingItems`, `getItemForAgent`, and `b4work_start_work` (resuming automatically if the Space is unarchived)
+  - **Scoped single-change Undo on page renames:** single-change Undo (`undoChange`) on a renamed page now pulls in only the contiguous wiki-link updates recorded immediately after that rename in the same batch, never reverting wiki-link updates from other page renames sharing the batch
+  - **Exact label scoping, symlink-safe agent connections, and non-empty MCP list checks:** `b4work_propose_action` (`update_label`/`delete_label`) now supports `space: null` for global labels and never falls back to a global label when a Space name is given; `agentServerFor()` now uses symlink-canonicalized `isUsualDbPath()` and includes `B4WORK_ALLOW_INSTALLED=1` for source checkouts targeting the usual database; `b4work_list_habits` accepts `space: null`; `b4work_propose_action(delete_items)` rejects empty `itemIds: []`; and `b4work_list_items` rejects empty `status`, `label`, `priority`, and `waitingOn` arrays cleanly instead of returning raw HTTP 400 errors
+
 ## 1.9.0 - 2026-12-30
 
 - **Unlimited-depth inline indented tasks & customizable nested-item statuses:**

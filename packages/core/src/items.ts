@@ -1229,7 +1229,7 @@ export function getActiveBlockerCounts(
            AND b.deleted_at IS NULL
            AND b.archived_at IS NULL
            AND b.completed_at IS NULL
-           AND (b.space_id IS NULL OR bsp.deleted_at IS NULL)
+           AND (b.space_id IS NULL OR (bsp.deleted_at IS NULL AND bsp.archived_at IS NULL))
            AND (bst."group" IS NULL OR bst."group" NOT IN ('done', 'canceled'))
          GROUP BY i.id`,
       )
@@ -1269,7 +1269,7 @@ export function getActiveBlockingCounts(
              AND d.archived_at IS NULL
              AND d.completed_at IS NULL
              AND d.blocked_by_ids_json != '[]'
-             AND (d.space_id IS NULL OR dsp.deleted_at IS NULL)
+             AND (d.space_id IS NULL OR (dsp.deleted_at IS NULL AND dsp.archived_at IS NULL))
              AND (dst."group" IS NULL OR dst."group" NOT IN ('done', 'canceled'))
          )
          SELECT b.id AS blocker_id, COUNT(DISTINCT bi.id) AS blocking_count
@@ -1282,7 +1282,7 @@ export function getActiveBlockingCounts(
            AND b.deleted_at IS NULL
            AND b.archived_at IS NULL
            AND b.completed_at IS NULL
-           AND (b.space_id IS NULL OR bsp.deleted_at IS NULL)
+           AND (b.space_id IS NULL OR (bsp.deleted_at IS NULL AND bsp.archived_at IS NULL))
            AND (bst."group" IS NULL OR bst."group" NOT IN ('done', 'canceled'))
          GROUP BY b.id`,
       )
@@ -1311,7 +1311,7 @@ export function listBlockedByItems(ctx: CoreContext, item: Item): Item[] {
          WHERE i.id IN (${placeholders})
            AND i.deleted_at IS NULL
            AND i.archived_at IS NULL
-           AND (i.space_id IS NULL OR s.deleted_at IS NULL)`,
+           AND (i.space_id IS NULL OR (s.deleted_at IS NULL AND s.archived_at IS NULL))`,
       )
       .all(...chunk) as unknown as ItemRow[];
     for (const row of rows) {
@@ -1335,7 +1335,7 @@ export function listBlockingItems(ctx: CoreContext, itemId: string): Item[] {
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.blocked_by_ids_json != '[]'
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND EXISTS (SELECT 1 FROM json_each(i.blocked_by_ids_json) WHERE value = ?)
        ORDER BY (i.completed_at IS NOT NULL) ASC, i.position ASC, i.created_at DESC
        LIMIT 100`,
