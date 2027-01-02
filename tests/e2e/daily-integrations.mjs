@@ -106,7 +106,7 @@ test("item thread reply, Hand off + Undo, Reply and finish, agent instructions, 
   await comments.getByText("Should we enable PKCE S256?").waitFor();
   await comments.getByText("Yes, ship PKCE S256 now.").waitFor();
   await threadPanel.getByRole("button", { name: "Show history" }).click();
-  await threadPanel.getByText(/Created task "v07 Thread Handback Item"/i).waitFor();
+  await threadPanel.getByText(/Added "v07 Thread Handback Item"/i).waitFor();
   await threadPanel.getByRole("button", { name: "Close the item" }).click();
 
   // Agent instructions + item links validation + copy prompt
