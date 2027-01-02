@@ -7,7 +7,7 @@ import { findWords } from "@b4work/contracts/searchWords";
 import {
   inPlainWords,
   normalizeWikiTarget,
-  stripCodeRegions,
+  stripNonWikiLinkRegions,
   WIKI_LINK_RE,
 } from "@b4work/contracts/wikiLinks";
 
@@ -30,8 +30,8 @@ export function excerptAroundLink(
   resolveItemTitle?: ItemTitleResolver,
 ): string {
   const wanted = normalizeWikiTarget(title);
-  // Links in code don't count
-  const withoutCode = stripCodeRegions(text).split("\n");
+  // Links in code or Markdown URL destinations don't count
+  const withoutCode = stripNonWikiLinkRegions(text).split("\n");
   const lines = splitLines(text);
   for (const [index, line] of withoutCode.entries()) {
     const link = [...line.matchAll(WIKI_LINK_RE)].find(

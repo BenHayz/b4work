@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   extractMarkdownChecklists,
+  extractMarkdownHeadings,
+  extractWikiLinks,
   inPlainWords,
+  normalizeWikiTarget,
+  rewriteWikiLinks,
+  stripCodeRegions,
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
 } from "../wikiLinks.ts";
@@ -200,5 +205,177 @@ describe("HTML comments in code and safe HTML entity decoding", () => {
     );
     // "&constructor;" must count as 1 word, NOT "function Object() { [native code] }" (4 words)
     expect(countMarkdownWords("&constructor; &toString; &valueOf;").words).toBe(3);
+  });
+});
+
+describe("inPlainWords code-span protection (#284 bb858e90)", () => {
+  it("protects inline code spans before HTML, comment, wiki-link, link, emphasis, and entity stripping", () => {
+    expect(inPlainWords("`<span>`")).toBe("<span>");
+    expect(inPlainWords("Use `<span>` and `<div>` tags")).toBe("Use <span> and <div> tags");
+    expect(inPlainWords("Write `[[Page]]` or `[a](https://example.com)`")).toBe(
+      "Write [[Page]] or [a](https://example.com)",
+    );
+    expect(inPlainWords("Start `<!--` comment and keep rest")).toBe(
+      "Start <!-- comment and keep rest",
+    );
+    expect(inPlainWords("Run `foo *bar* _baz_ ~~qux~~` and `&amp;`")).toBe(
+      "Run foo *bar* _baz_ ~~qux~~ and &amp;",
+    );
+    expect(inPlainWords("Double ticks `` `<span>` `` stay clean")).toBe(
+      "Double ticks `<span>` stay clean",
+    );
+    expect(inPlainWords("**`foo_bar`** and [`<span>` docs](https://example.com)")).toBe(
+      "foo_bar and <span> docs",
+    );
+    // Real HTML comments outside code are still stripped even when they contain backticks
+    expect(inPlainWords("Before <!-- `hidden` --> after")).toBe("Before after");
+  });
+
+  it("preserves headings whose text is an HTML tag inside inline code", () => {
+    const headings = extractMarkdownHeadings(
+      "## `<span>`\n\n### `[[WikiLink]]` and `*stars*`\n\n## `<!--` comment",
+    );
+    expect(headings.map((h) => ({ level: h.level, text: h.text }))).toEqual([
+      { level: 2, text: "<span>" },
+      { level: 3, text: "[[WikiLink]] and *stars*" },
+      { level: 2, text: "<!-- comment" },
+    ]);
+  });
+});
+
+describe("rewriteWikiLinks, stripCodeRegions, and extractWikiLinks code/URL boundaries (#284 bc765d5c, 56ad0b10)", () => {
+  it("normalizes NFD and NFC wiki-link targets equivalently", () => {
+    expect(normalizeWikiTarget("Mu\u0308ller")).toBe(normalizeWikiTarget("M\u00fcller"));
+    expect(
+      rewriteWikiLinks("See [[Mu\u0308ller]] and [[M\u00fcller]]", "Mu\u0308ller", "Miller"),
+    ).toEqual({ content: "See [[Miller]] and [[Miller]]", replacements: 2 });
+  });
+
+  it("ignores [[Title]] inside list-indented fences, 4-space code blocks, multi-line inline code, and Markdown URLs", () => {
+    const input = [
+      "    [[Plan]]",
+      "",
+      "Real link: [[Plan]]",
+      "",
+      "- List item with list-indented fence:",
+      "    ```",
+      "    [[Plan]]",
+      "    ```",
+      "- ```",
+      "  [[Plan]]",
+      "  ```",
+      "- List item real link: [[Plan]]",
+      "",
+      "Paragraph closing the list.",
+      "",
+      "    [[Plan]]",
+      "    still indented [[Plan]]",
+      "",
+      "- Parent",
+      "",
+      "      [[Plan]]",
+      "",
+      "Multi-line `inline code",
+      "[[Plan]]` followed by [[Plan]].",
+      "",
+      "Unclosed `backtick alone",
+      "",
+      "Next paragraph [[Plan]] with `real` code.",
+      "",
+      "Links: [docs](https://example.com/[[Plan]]) and ![img](https://example.com/[[Plan]].png)",
+      'Parens + title: [ref](https://example.com/a_(b)/[[Plan]] "See [[Plan]]")',
+      "Angle URL: [angle](<https://example.com/my [[Plan]]>) and <https://example.com/[[Plan]]>",
+      "[refdef]: https://example.com/[[Plan]]",
+      "After URLs: [[Plan|alias]]",
+    ].join("\n");
+
+    const rewritten = rewriteWikiLinks(input, "Plan", "Roadmap");
+    expect(rewritten.replacements).toBe(5);
+    expect(rewritten.content).toBe(
+      [
+        "    [[Plan]]",
+        "",
+        "Real link: [[Roadmap]]",
+        "",
+        "- List item with list-indented fence:",
+        "    ```",
+        "    [[Plan]]",
+        "    ```",
+        "- ```",
+        "  [[Plan]]",
+        "  ```",
+        "- List item real link: [[Roadmap]]",
+        "",
+        "Paragraph closing the list.",
+        "",
+        "    [[Plan]]",
+        "    still indented [[Plan]]",
+        "",
+        "- Parent",
+        "",
+        "      [[Plan]]",
+        "",
+        "Multi-line `inline code",
+        "[[Plan]]` followed by [[Roadmap]].",
+        "",
+        "Unclosed `backtick alone",
+        "",
+        "Next paragraph [[Roadmap]] with `real` code.",
+        "",
+        "Links: [docs](https://example.com/[[Plan]]) and ![img](https://example.com/[[Plan]].png)",
+        'Parens + title: [ref](https://example.com/a_(b)/[[Plan]] "See [[Plan]]")',
+        "Angle URL: [angle](<https://example.com/my [[Plan]]>) and <https://example.com/[[Plan]]>",
+        "[refdef]: https://example.com/[[Plan]]",
+        "After URLs: [[Roadmap|alias]]",
+      ].join("\n"),
+    );
+
+    // extractWikiLinks and stripCodeRegions agree on every code and URL boundary
+    expect(
+      extractWikiLinks(
+        [
+          "    [[Plan]]",
+          "",
+          "- Ex:",
+          "    ```",
+          "    [[Plan]]",
+          "    ```",
+          "",
+          "Closing paragraph.",
+          "",
+          "    [[Plan]]",
+          "",
+          "Code `across",
+          "[[Plan]]` line.",
+          "",
+          "[docs](https://example.com/[[Plan]])",
+          "![img](https://example.com/[[Plan]].png)",
+          "<https://example.com/[[Plan]]>",
+          "[ref]: https://example.com/[[Plan]]",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+
+    // stripCodeRegions preserves exact 1-to-1 line count across multi-line inline code
+    const multiLine = "Before `code\n[[Plan]]` after [[Plan]]";
+    const stripped = stripCodeRegions(multiLine);
+    expect(stripped.split("\n")).toHaveLength(2);
+    expect(stripped).not.toContain("code");
+    expect(stripped).toContain("after [[Plan]]");
+  });
+
+  it("preserves CRLF endings across multi-line inline code and runs in linear time on adversarial brackets", () => {
+    const crlf = "Start `code\r\n[[Plan]]` end\r\nReal [[Plan]]\r\n";
+    expect(rewriteWikiLinks(crlf, "Plan", "New")).toEqual({
+      content: "Start `code\r\n[[Plan]]` end\r\nReal [[New]]\r\n",
+      replacements: 1,
+    });
+
+    const adversarial = `${"[a](".repeat(20_000)}) [[Plan]]`;
+    const started = performance.now();
+    const res = rewriteWikiLinks(adversarial, "Plan", "New");
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(res.replacements).toBe(1);
+    expect(res.content.endsWith("[[New]]")).toBe(true);
   });
 });
