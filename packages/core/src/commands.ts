@@ -1922,6 +1922,8 @@ export class CommandRegistry {
 
     if (commandId === "items.create") {
       checkCreateItemObj(rawPayload, "items.create");
+    } else if (commandId === "items.instantiate_template") {
+      checkCreateItemObj(rawPayload, "items.instantiate_template");
     } else if (commandId === "items.create_plan") {
       const items = (rawPayload as { items?: unknown }).items;
       if (Array.isArray(items)) {

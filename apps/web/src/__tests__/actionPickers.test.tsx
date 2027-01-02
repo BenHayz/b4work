@@ -1,4 +1,4 @@
-import type { Item, SpaceItemTemplate } from "@b4work/contracts";
+import type { Item, Label, SpaceItemTemplate } from "@b4work/contracts";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -331,6 +331,157 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
       templateId: "tpl-bug-triage",
     });
     expect(createItem).not.toHaveBeenCalled();
+  });
+
+  it("AddItemForm 'From template…' parses typed quick-capture tokens and merges them onto the template (#105)", async () => {
+    const entry = makeSpace("events", "Events");
+    const labels: Label[] = [
+      {
+        id: "lbl-venue",
+        spaceId: "events",
+        name: "venue",
+        color: "#0ea5e9",
+        deletedAt: null,
+        createdAt: "2026-12-20T09:00:00.000Z",
+        updatedAt: "2026-12-20T09:00:00.000Z",
+      },
+      {
+        id: "lbl-vip",
+        spaceId: null,
+        name: "vip",
+        color: "#f59e0b",
+        deletedAt: null,
+        createdAt: "2026-12-20T09:00:00.000Z",
+        updatedAt: "2026-12-20T09:00:00.000Z",
+      },
+    ];
+    const templates: SpaceItemTemplate[] = [
+      {
+        id: "tpl-couple",
+        name: "New couple",
+        title: "New couple intake",
+        description: "Onboarding checklist",
+        priority: "medium",
+        labelIds: ["lbl-venue"],
+        subtasks: ["Send welcome packet", "Schedule tasting", "Confirm contract"],
+      },
+    ];
+
+    const createdItems: Item[] = [];
+    const runTemplate = vi.spyOn(api, "runItemTemplate").mockImplementation(async (input) => {
+      const tpl = templates.find((t) => t.id === input.templateId) ?? templates[0];
+      const mergedLabelIds = Array.from(
+        new Set([...(tpl?.labelIds ?? []), ...(input.labelIds ?? [])]),
+      );
+      const item = makeItem(input.title ?? tpl?.title ?? "Untitled", {
+        spaceId: input.spaceId,
+        priority: input.priority && input.priority !== "none" ? input.priority : tpl?.priority,
+        dueAt: input.dueAt ?? null,
+        scheduledFor: input.scheduledFor ?? null,
+        estimatedMinutes: input.estimatedMinutes ?? null,
+        daySlot: input.daySlot ?? null,
+        waitingOn: input.waitingOn ?? null,
+        waitingNote: input.waitingNote ?? null,
+        labelIds: mergedLabelIds,
+        meta: {
+          ...(input.meta ?? {}),
+          ...(input.startTime ? { startTime: input.startTime } : {}),
+          templateId: input.templateId,
+          templateName: tpl?.name ?? "",
+        },
+      });
+      createdItems.push(item);
+      return {
+        item,
+        subtasks: (tpl?.subtasks ?? []).map((title) =>
+          makeItem(title, { spaceId: input.spaceId, parentId: item.id }),
+        ),
+        batchId: `batch-${createdItems.length}`,
+        skippedLabelIds: [],
+      };
+    });
+
+    show(<AddItemForm entry={entry} labels={labels} templates={templates} agentsEnabled={false} />);
+
+    const input = screen.getByLabelText("Add item to Events") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Smith wedding due:fri !high #vip" } });
+
+    // Chips reflect the parsed fields while typing
+    expect(screen.getByText("Priority: high")).toBeTruthy();
+    expect(screen.getByText("#vip")).toBeTruthy();
+
+    // Pick "New couple" from From template…
+    fireEvent.click(screen.getByRole("button", { name: "Create from template" }));
+    fireEvent.click(screen.getByRole("option", { name: "New couple (3)" }));
+
+    await waitFor(() => expect(runTemplate).toHaveBeenCalledTimes(1));
+    expect(runTemplate).toHaveBeenCalledWith({
+      spaceId: "events",
+      templateId: "tpl-couple",
+      title: "Smith wedding",
+      priority: "high",
+      dueAt: "2026-12-25T23:59:59.000Z",
+      labelIds: ["lbl-vip"],
+    });
+    expect(createdItems[0]).toMatchObject({
+      title: "Smith wedding",
+      priority: "high",
+      dueAt: "2026-12-25T23:59:59.000Z",
+      labelIds: ["lbl-venue", "lbl-vip"],
+    });
+    await waitFor(() => expect(input.value).toBe(""));
+
+    // Metadata-only input preserves the template's title while still applying parsed due date and label
+    fireEvent.change(input, { target: { value: "due:fri #vip" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create from template" }));
+    fireEvent.click(screen.getByRole("option", { name: "New couple (3)" }));
+
+    await waitFor(() => expect(runTemplate).toHaveBeenCalledTimes(2));
+    expect(runTemplate).toHaveBeenLastCalledWith({
+      spaceId: "events",
+      templateId: "tpl-couple",
+      dueAt: "2026-12-25T23:59:59.000Z",
+      labelIds: ["lbl-vip"],
+    });
+    expect(createdItems[1]).toMatchObject({
+      title: "New couple intake",
+      priority: "medium",
+      dueAt: "2026-12-25T23:59:59.000Z",
+      labelIds: ["lbl-venue", "lbl-vip"],
+    });
+    await waitFor(() => expect(input.value).toBe(""));
+
+    // Rich quick-capture tokens (schedule, clock time, estimate, daySlot, waitingOn/Note, link, label)
+    fireEvent.change(input, {
+      target: {
+        value:
+          "Taylor wedding tomorrow 14:30 ~1h @afternoon waiting for Pat https://example.com/venue #vip",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create from template" }));
+    fireEvent.click(screen.getByRole("option", { name: "New couple (3)" }));
+
+    await waitFor(() => expect(runTemplate).toHaveBeenCalledTimes(3));
+    expect(runTemplate).toHaveBeenLastCalledWith({
+      spaceId: "events",
+      templateId: "tpl-couple",
+      title: "Taylor wedding",
+      scheduledFor: "2026-12-23",
+      startTime: "14:30",
+      estimatedMinutes: 60,
+      daySlot: "afternoon",
+      waitingOn: "other",
+      waitingNote: "Pat",
+      labelIds: ["lbl-vip"],
+      meta: {
+        links: [
+          expect.objectContaining({
+            url: "https://example.com/venue",
+            kind: "url",
+          }),
+        ],
+      },
+    });
   });
 
   it("ItemFields Space picker waits for Enter and never moves an item twice on 'bike shop two'", async () => {

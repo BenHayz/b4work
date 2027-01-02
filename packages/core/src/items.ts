@@ -146,6 +146,19 @@ import { restoreConnectorCanceledItem } from "./trash.ts";
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_AGENT_CREATE_META_KEYS = new Set(["links", "startTime"]);
 
+function assertAgentItemCreateMeta(meta: Record<string, unknown>): void {
+  if (Object.hasOwn(meta, "email") || meta.connector === "email") {
+    throw new B4WorkError("FORBIDDEN", "Agents cannot set verified email metadata.");
+  }
+  const disallowedKeys = Object.keys(meta).filter((k) => !ALLOWED_AGENT_CREATE_META_KEYS.has(k));
+  if (disallowedKeys.length > 0) {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      `Agents cannot set internal item metadata (${disallowedKeys.join(", ")}).`,
+    );
+  }
+}
+
 function assertAgentItemCreateFields(input: CreateItemInput, options: MutationOptions): void {
   if (options.actor?.type !== "agent" || options.allowInternalAgentFields) return;
   if (input.id !== undefined) {
@@ -158,18 +171,7 @@ function assertAgentItemCreateFields(input: CreateItemInput, options: MutationOp
     throw new B4WorkError("FORBIDDEN", "Agents cannot set externalRef on items.");
   }
   if (input.meta !== undefined) {
-    if (Object.hasOwn(input.meta, "email") || input.meta.connector === "email") {
-      throw new B4WorkError("FORBIDDEN", "Agents cannot set verified email metadata.");
-    }
-    const disallowedKeys = Object.keys(input.meta).filter(
-      (k) => !ALLOWED_AGENT_CREATE_META_KEYS.has(k),
-    );
-    if (disallowedKeys.length > 0) {
-      throw new B4WorkError(
-        "FORBIDDEN",
-        `Agents cannot set internal item metadata (${disallowedKeys.join(", ")}).`,
-      );
-    }
+    assertAgentItemCreateMeta(input.meta);
   }
 }
 
@@ -4823,8 +4825,17 @@ export function instantiateItemTemplate(
       ctx.assertAgentsAllowedForAgent(space.id);
       assertAgentCanReferenceItemFields(ctx, {
         statusId: input.statusId,
+        listId: input.listId,
         cycleId: input.cycleId,
+        labelIds: input.labelIds,
       });
+    }
+    if (
+      options.actor?.type === "agent" &&
+      !options.allowInternalAgentFields &&
+      input.meta !== undefined
+    ) {
+      assertAgentItemCreateMeta(input.meta);
     }
     const templates = listSpaceItemTemplates(ctx, space.id);
     const template = templates.find((t) => t.id === input.templateId);
@@ -4871,10 +4882,29 @@ export function instantiateItemTemplate(
       }
     }
 
-    // Gracefully skip deleted or out-of-scope labels so deleting a label never breaks a template
-    const dedupedLabels = Array.from(new Set(template.labelIds));
-    const validLabelIds = filterValidLabelsForSpaceMove(ctx, dedupedLabels, space.id);
-    const skippedLabelIds = dedupedLabels.filter((lid) => !validLabelIds.includes(lid));
+    // Gracefully skip deleted or out-of-scope labels so deleting a label never breaks a template,
+    // while strictly validating explicitly supplied override labels and merging cleanly without duplicates.
+    const dedupedTemplateLabels = Array.from(new Set(template.labelIds));
+    const validTemplateLabelIds = filterValidLabelsForSpaceMove(
+      ctx,
+      dedupedTemplateLabels,
+      space.id,
+    );
+    const skippedLabelIds = dedupedTemplateLabels.filter(
+      (lid) => !validTemplateLabelIds.includes(lid),
+    );
+    const validatedInputLabelIds =
+      input.labelIds !== undefined ? validateLabelIdsForSpace(ctx, input.labelIds, space.id) : [];
+    const mergedLabelIds = Array.from(
+      new Set([...validTemplateLabelIds, ...validatedInputLabelIds]),
+    );
+
+    const trimmedTitle = input.title?.trim();
+    const resolvedTitle = trimmedTitle && trimmedTitle.length > 0 ? trimmedTitle : template.title;
+    const resolvedPriority =
+      input.priority !== undefined && input.priority !== "none"
+        ? input.priority
+        : template.priority;
 
     const batchId = options.batchId ?? randomUUID();
     const batchOpts: MutationOptions = { ...options, batchId, allowInternalAgentFields: true };
@@ -4887,18 +4917,24 @@ export function instantiateItemTemplate(
       {
         spaceId: space.id,
         type: "task",
-        title: input.title ?? template.title,
+        title: resolvedTitle,
         description: template.description,
         statusId: resolvedStatusId,
-        priority: template.priority,
-        labelIds: validLabelIds,
+        priority: resolvedPriority,
+        labelIds: mergedLabelIds,
         ...(input.listId !== undefined ? { listId: input.listId } : {}),
         cycleId: input.cycleId ?? null,
         scheduledFor: input.scheduledFor ?? null,
+        ...(input.startTime !== undefined ? { startTime: input.startTime } : {}),
         dueAt: input.dueAt ?? null,
+        estimatedMinutes: input.estimatedMinutes ?? null,
+        daySlot: input.daySlot ?? null,
+        repeatRule: input.repeatRule ?? null,
         waitingOn: input.waitingOn ?? null,
         waitingNote: input.waitingNote ?? null,
+        agentRef: input.agentRef ?? null,
         meta: {
+          ...(input.meta ?? {}),
           templateId: template.id,
           templateName: template.name,
         },

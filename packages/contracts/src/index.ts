@@ -1529,12 +1529,20 @@ export const InstantiateItemTemplateInputSchema = z.object({
   templateId: z.string().min(1),
   title: z.string().trim().min(1).max(240).optional(),
   statusId: z.string().nullable().optional(),
+  priority: ItemPrioritySchema.optional(),
   listId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
+  labelIds: z.array(z.string().min(1)).max(20).optional(),
   scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
+  estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
+  daySlot: DaySlotSchema.nullable().optional(),
+  repeatRule: RepeatRuleSchema.nullable().optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   waitingNote: z.string().max(500).nullable().optional(),
+  agentRef: z.string().max(500).nullable().optional(),
+  meta: ItemMetaSchema.optional(),
 });
 export type InstantiateItemTemplateInput = z.infer<typeof InstantiateItemTemplateInputSchema>;
 
