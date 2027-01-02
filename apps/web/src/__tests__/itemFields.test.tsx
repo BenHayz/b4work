@@ -552,15 +552,13 @@ describe("an item that repeats", () => {
     await screen.findByText(/^Next: Mon, Jan 4, 2027/);
     expect(button(/^Skip this time/)).toBeTruthy();
 
-    // Choosing Canceled shows "It won't come back." with Undo, hides Next + Skip this time (also in Snooze), and notes it won't come back
+    // Choosing Canceled shows "It won't come back." with Undo, hides Next + Skip this time + Snooze (#42), and notes it won't come back
     choose("Status", "Canceled");
     await screen.findByText('Moved "Water the plants" to Canceled. It won\'t come back.');
     await screen.findByText("Won't come back while canceled.");
     expect(screen.queryByText(/^Next:/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Skip this time/ })).toBeNull();
-    click(/^Snooze/);
-    expect(screen.queryByRole("menuitem", { name: "Skip this time" })).toBeNull();
-    click(/^Snooze/);
+    expect(screen.queryByRole("button", { name: /^Snooze/ })).toBeNull();
 
     // Undo restores the open status and brings back Next + Skip this time
     click("Undo");

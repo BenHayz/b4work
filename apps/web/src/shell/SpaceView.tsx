@@ -13,6 +13,7 @@ import { api } from "../lib/api.ts";
 import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { scrollIntoHorizontalView } from "../lib/scroll.ts";
 import { useLinkDrop } from "../lib/useLinkDrop.ts";
 import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
@@ -44,12 +45,14 @@ export function SpaceView(props: {
   hasActiveFocus?: boolean;
   dailyCapacityMinutes?: number | null;
   initialView?: string;
+  initialSearchText?: string;
   initialCycleId?: string;
   initialHabitId?: string;
   initialHabitDate?: string;
   initialSavedViewId?: string;
   onSavedViewApplied?: (switchToViewId?: string) => void;
   onChangeView?: (viewId: string, options?: { replace: boolean }) => void;
+  onChangeSearchText?: (text: string) => unknown;
   onSpaceDeleted?: () => void;
   onOpenItem: (itemId: string) => void;
 }) {
@@ -67,9 +70,11 @@ export function SpaceView(props: {
   const [selectedViewId, setSelectedViewId] = useState(
     () => initialView ?? String(readStored(lastViewKey(space.id)) ?? "list"),
   );
-  useEffect(() => {
+  const [prevInitialView, setPrevInitialView] = useState(initialView);
+  if (initialView !== prevInitialView) {
+    setPrevInitialView(initialView);
     if (initialView) setSelectedViewId(initialView);
-  }, [initialView]);
+  }
 
   const isEnabled = (moduleId: string) =>
     modules.some((m) => m.manifest.id === moduleId && m.effectiveEnabled);
@@ -92,7 +97,7 @@ export function SpaceView(props: {
   const activeTab = useRef<HTMLButtonElement | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: follows the tab
   useEffect(() => {
-    activeTab.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
+    scrollIntoHorizontalView(activeTab.current);
   }, [activeViewId]);
 
   const showsItems = ITEM_VIEWS.includes(activeViewId);
@@ -136,7 +141,12 @@ export function SpaceView(props: {
   const cycles = cyclesEnabled ? (cyclesQuery.data?.cycles ?? []) : [];
   const cyclesLoaded = !cyclesEnabled || cyclesQuery.isSuccess;
 
-  const filtering = useSpaceFilters(props.entry, labels, { cycles, cyclesLoaded });
+  const filtering = useSpaceFilters(props.entry, labels, {
+    cycles,
+    cyclesLoaded,
+    initialFilterText: props.initialSearchText,
+    onFilterTextChange: props.onChangeSearchText,
+  });
   const found = useSpaceItems(
     space.id,
     showsFilters ? filtering.filters : NO_FILTERS,
@@ -174,8 +184,11 @@ export function SpaceView(props: {
     filtering.showView(matched);
     if (!FILTERED_VIEWS.includes(activeViewId)) {
       writeStored(lastViewKey(space.id), "list");
-      startTransition(() => setSelectedViewId("list"));
-      onSavedViewApplied?.("list");
+      if (onSavedViewApplied) {
+        onSavedViewApplied("list");
+      } else {
+        startTransition(() => setSelectedViewId("list"));
+      }
     } else {
       onSavedViewApplied?.();
     }
@@ -184,8 +197,11 @@ export function SpaceView(props: {
   function selectView(viewId: string): void {
     if (viewId === activeViewId) return;
     writeStored(lastViewKey(space.id), viewId);
-    onChangeView?.(viewId);
-    startTransition(() => setSelectedViewId(viewId));
+    if (onChangeView) {
+      onChangeView(viewId);
+    } else {
+      startTransition(() => setSelectedViewId(viewId));
+    }
   }
 
   return (

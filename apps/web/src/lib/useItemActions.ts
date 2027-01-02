@@ -15,6 +15,7 @@ import { useRef } from "react";
 import { api } from "./api.ts";
 import { createClientBatchId } from "./batchId.ts";
 import { dayInWords, useTodayDateKey } from "./date.ts";
+import { isItemOpen } from "./items.ts";
 import { formatMoveItemToast } from "./moveToast.ts";
 import { queryKeys } from "./queryKeys.ts";
 import { useT3 } from "./t3.ts";
@@ -185,6 +186,17 @@ export function useItemActions() {
     return null;
   }
 
+  function findSpaceStatuses(spaceId: string | null): readonly Status[] | undefined {
+    if (!spaceId) return undefined;
+    for (const [, data] of queryClient.getQueriesData<BootstrapPayload>({
+      queryKey: queryKeys.bootstrapPrefix,
+    })) {
+      const found = data?.spaces.find(({ space }) => space.id === spaceId)?.statuses;
+      if (found) return found;
+    }
+    return undefined;
+  }
+
   function findInboxListId(): string | null {
     for (const [, data] of queryClient.getQueriesData<BootstrapPayload>({
       queryKey: queryKeys.bootstrapPrefix,
@@ -328,7 +340,7 @@ export function useItemActions() {
     remove,
     setPriority: (item: Item, priority: ItemPriority) => save(item, { priority }),
     startFocus: (item: Item) => {
-      if (!item.completedAt && !timer.isBusy) {
+      if (isItemOpen(item, findSpaceStatuses(item.spaceId)) && !timer.isBusy) {
         timer.start({ itemId: item.id, plannedMinutes: 25 });
       }
     },

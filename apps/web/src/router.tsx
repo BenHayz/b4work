@@ -188,6 +188,7 @@ interface RootSearch {
   heading?: string;
   view?: string;
   space?: string;
+  q?: string;
   cycle?: string;
   habit?: string;
   habitDate?: string;
@@ -200,6 +201,8 @@ interface RootSearch {
   url?: string;
   notes?: string;
 }
+
+const FILTERED_SPACE_VIEWS = new Set(["list", "kanban", "table", "calendar"]);
 
 function isValidCalendarDateKey(value: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -278,6 +281,7 @@ function RootLayout() {
     (itemId: string, itemFind?: string) => {
       void navigate({
         to: ".",
+        resetScroll: false,
         search: (prev: Record<string, unknown>) => ({
           ...prev,
           item: itemId,
@@ -308,6 +312,7 @@ function RootLayout() {
     void navigate({
       to: ".",
       replace: true,
+      resetScroll: false,
       search: (prev: Record<string, unknown>) => ({
         ...prev,
         capture: undefined,
@@ -320,6 +325,7 @@ function RootLayout() {
   const closeItem = useCallback(() => {
     void navigate({
       to: ".",
+      resetScroll: false,
       search: (prev: Record<string, unknown>) => {
         const { item: _removed, itemFind: _removedItemFind, ...rest } = prev;
         return rest;
@@ -331,6 +337,7 @@ function RootLayout() {
     void navigate({
       to: ".",
       replace: true,
+      resetScroll: false,
       search: (prev: Record<string, unknown>) => ({ ...prev, itemFind: undefined }),
     });
   }, [navigate]);
@@ -992,6 +999,7 @@ function SpaceRoutePage() {
       void navigate({
         to: ".",
         replace: true,
+        resetScroll: false,
         search: (prev: Record<string, unknown>) => {
           const { savedView: _removedSavedView, ...rest } = prev;
           return switchToViewId ? { ...rest, view: switchToViewId } : rest;
@@ -1001,30 +1009,50 @@ function SpaceRoutePage() {
     [navigate],
   );
 
-  if (!entry) return <SpaceNotFound />;
+  const handleChangeView = useCallback(
+    (viewId: string, options?: { replace: boolean }) => {
+      void navigate({
+        to: ".",
+        resetScroll: !options?.replace,
+        search: (prev: Record<string, unknown>) => {
+          const {
+            cycle,
+            habit,
+            habitDate,
+            q,
+            date: _removedDate,
+            savedView: _removedSavedView,
+            ...rest
+          } = prev;
+          return {
+            ...rest,
+            ...(FILTERED_SPACE_VIEWS.has(viewId) ? { q } : {}),
+            ...(viewId === "cycles" ? { cycle } : {}),
+            ...(viewId === "habits" ? { habit, habitDate } : {}),
+            view: viewId,
+          };
+        },
+        ...options,
+      });
+    },
+    [navigate],
+  );
 
-  const handleChangeView = (viewId: string, options?: { replace: boolean }) => {
-    void navigate({
-      to: ".",
-      search: (prev: Record<string, unknown>) => {
-        const {
-          cycle,
-          habit,
-          habitDate,
-          date: _removedDate,
-          savedView: _removedSavedView,
-          ...rest
-        } = prev;
-        return {
-          ...rest,
-          ...(viewId === "cycles" ? { cycle } : {}),
-          ...(viewId === "habits" ? { habit, habitDate } : {}),
-          view: viewId,
-        };
-      },
-      ...options,
-    });
-  };
+  const handleChangeSearchText = useCallback(
+    (nextText: string) =>
+      navigate({
+        to: ".",
+        replace: true,
+        resetScroll: false,
+        search: (prev: Record<string, unknown>) => ({
+          ...prev,
+          q: nextText || undefined,
+        }),
+      }),
+    [navigate],
+  );
+
+  if (!entry) return <SpaceNotFound />;
 
   // Keyed by space.id so switching Spaces never leaks local draft state or error screens
   return (
@@ -1040,12 +1068,14 @@ function SpaceRoutePage() {
           hasActiveFocus={Boolean(bootstrap.activeFocusSession)}
           dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
           initialView={search.view}
+          initialSearchText={search.q}
           initialCycleId={search.cycle}
           initialHabitId={search.habit}
           initialHabitDate={search.habitDate}
           initialSavedViewId={search.savedView}
           onSavedViewApplied={handleSavedViewApplied}
           onChangeView={handleChangeView}
+          onChangeSearchText={handleChangeSearchText}
           onSpaceDeleted={() => leaveSpace(entry.space.id)}
           onOpenItem={openItem}
         />
@@ -1056,8 +1086,22 @@ function SpaceRoutePage() {
 
 function SpaceListRoutePage() {
   const { slug, listSlug } = useParams({ from: "/s/$slug/l/$listSlug" });
+  const search = useSearch({ from: "__root__" });
   const navigate = useNavigate();
   const { bootstrap, openItem } = useShell();
+  const handleChangeSearchText = useCallback(
+    (nextText: string) =>
+      navigate({
+        to: ".",
+        replace: true,
+        resetScroll: false,
+        search: (prev: Record<string, unknown>) => ({
+          ...prev,
+          q: nextText || undefined,
+        }),
+      }),
+    [navigate],
+  );
   const entry = bootstrap.spaces.find((s) => s.space.slug === slug);
   if (!entry) return <SpaceNotFound />;
   const list = (entry.lists ?? []).find((l) => l.slug === listSlug);
@@ -1098,6 +1142,8 @@ function SpaceListRoutePage() {
           pins={bootstrap.pins}
           hasActiveFocus={Boolean(bootstrap.activeFocusSession)}
           dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
+          initialSearchText={search.q}
+          onChangeSearchText={handleChangeSearchText}
           onListDeleted={() => {
             void navigate({
               to: "/s/$slug",
@@ -1222,19 +1268,42 @@ function ViewsRoutePage() {
   const { bootstrap, openItem } = useShell();
   const search = useSearch({ from: "__root__" });
   const navigate = useNavigate();
+  const handleSelectViewId = useCallback(
+    (viewId: string, options?: { replace: boolean }) => {
+      void navigate({
+        to: ".",
+        resetScroll: !options?.replace,
+        search: (prev: Record<string, unknown>) => {
+          const { q: _removedQ, ...rest } = prev;
+          return { ...rest, view: viewId };
+        },
+        ...options,
+      });
+    },
+    [navigate],
+  );
+  const handleChangeSearchText = useCallback(
+    (nextText: string) =>
+      navigate({
+        to: ".",
+        replace: true,
+        resetScroll: false,
+        search: (prev: Record<string, unknown>) => ({
+          ...prev,
+          q: nextText || undefined,
+        }),
+      }),
+    [navigate],
+  );
   return (
     <ErrorBoundary resetKey={search.view ?? "default"} label="Views">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading views...</p>}>
         <LazyViewsPage
           bootstrap={bootstrap}
           initialViewId={search.view}
-          onSelectViewId={(viewId, options) => {
-            void navigate({
-              to: ".",
-              search: (prev: Record<string, unknown>) => ({ ...prev, view: viewId }),
-              ...options,
-            });
-          }}
+          initialSearchText={search.q}
+          onSelectViewId={handleSelectViewId}
+          onChangeSearchText={handleChangeSearchText}
           onOpenItem={openItem}
         />
       </Suspense>
@@ -1306,6 +1375,7 @@ const rootRoute = createRootRoute({
       typeof search.heading === "string" && search.heading.length > 0 ? search.heading : undefined,
     view: typeof search.view === "string" && search.view.length > 0 ? search.view : undefined,
     space: typeof search.space === "string" && search.space.length > 0 ? search.space : undefined,
+    q: typeof search.q === "string" && search.q.length > 0 ? search.q : undefined,
     cycle: typeof search.cycle === "string" && search.cycle.length > 0 ? search.cycle : undefined,
     habit: typeof search.habit === "string" && search.habit.length > 0 ? search.habit : undefined,
     habitDate:
@@ -1502,6 +1572,8 @@ export function stringifyAppSearch(search: Record<string, unknown>): string {
 export function createAppRouter() {
   return createRouter({
     routeTree,
+    scrollRestoration: true,
+    scrollToTopSelectors: ['[data-scroll-restoration-id="main"]'],
     parseSearch: parseAppSearch,
     stringifySearch: stringifyAppSearch,
     defaultNotFoundComponent: RouteNotFound,
