@@ -25,6 +25,11 @@ export function truncateMenuLabel(raw: string, maxLen: number): string {
   return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
 
+/** Escapes `&` so Electron does not interpret single ampersands as menu mnemonics. */
+export function escapeMenuLabel(label: string): string {
+  return label.replaceAll("&", "&&");
+}
+
 export interface GoMenuCallbacks {
   onNavigate: (target: { path: string; search?: Record<string, string> }) => void;
 }
@@ -42,7 +47,7 @@ export function buildGoMenuItems(
   const bottom = places.filter((place) => place.section === "bottom");
 
   const toItem = (place: DesktopGoPlace): MenuItemConstructorOptions => ({
-    label: place.key ? `${place.name} · G then ${place.key}` : place.name,
+    label: escapeMenuLabel(place.key ? `${place.name} · G then ${place.key}` : place.name),
     click: () => callbacks.onNavigate({ path: place.path, search: place.search }),
   });
 
@@ -104,7 +109,7 @@ export function buildTrayMenuItems(
 
   if (state.focus) {
     const focusDisplay = formatMenuBarFocusDisplay(state.focus, nowMs);
-    const label = truncateMenuLabel(state.focus.label || "Focus session", 42);
+    const label = escapeMenuLabel(truncateMenuLabel(state.focus.label || "Focus session", 42));
     items.push(
       { label: `${label} · ${focusDisplay.menuLeft}`, click: callbacks.onOpenFocus },
       focusDisplay.isPaused
@@ -125,7 +130,7 @@ export function buildTrayMenuItems(
   if (waiting.length > 0) {
     for (const entry of waiting) {
       items.push({
-        label: truncateMenuLabel(entry.label, 64),
+        label: escapeMenuLabel(truncateMenuLabel(entry.label, 64)),
         click: () => {
           if (entry.kind === "proposal") {
             callbacks.onOpenApproval(entry.path ?? "/agents", entry.search);
@@ -137,11 +142,31 @@ export function buildTrayMenuItems(
     }
     const remainingWaiting = Math.max(0, state.waitingCount - waiting.length);
     if (remainingWaiting > 0) {
+      const hasGlobalAgents = state.places.some((place) => place.path === "/agents");
+      const firstProposalWithRoute = state.waitingItems.find(
+        (entry) => entry.kind === "proposal" && entry.path,
+      );
+      const overflowTarget = state.waitingOverflowTarget
+        ? state.waitingOverflowTarget
+        : state.todayEnabled
+          ? { path: "/today" }
+          : hasGlobalAgents
+            ? { path: "/agents" }
+            : firstProposalWithRoute?.path
+              ? { path: firstProposalWithRoute.path, search: firstProposalWithRoute.search }
+              : null;
       items.push({
         label: `and ${remainingWaiting} more…`,
         click: () => {
-          if (state.todayEnabled) callbacks.onOpenToday();
-          else callbacks.onOpenApproval("/agents");
+          if (!overflowTarget) {
+            callbacks.onOpenMain();
+            return;
+          }
+          if (overflowTarget.path === "/today" && !overflowTarget.search) {
+            callbacks.onOpenToday();
+          } else {
+            callbacks.onOpenApproval(overflowTarget.path, overflowTarget.search);
+          }
         },
       });
     }
@@ -157,7 +182,7 @@ export function buildTrayMenuItems(
       });
       for (const nextItem of nextItems.slice(0, MAX_TODAY_LINES)) {
         items.push({
-          label: truncateMenuLabel(nextItem.title, 60),
+          label: escapeMenuLabel(truncateMenuLabel(nextItem.title, 60)),
           click: () => callbacks.onOpenItem(nextItem.id),
         });
       }

@@ -10,7 +10,7 @@ import { buildAppContentSecurityPolicy, extractInlineScriptHashes } from "../sec
 describe("serving the built web app", () => {
   let core: B4WorkCore;
   let webDistDir: string;
-  let get: (path: string) => Promise<Response>;
+  let get: (path: string, headers?: Record<string, string>) => Promise<Response>;
 
   beforeEach(() => {
     core = new B4WorkCore(":memory:");
@@ -20,7 +20,8 @@ describe("serving the built web app", () => {
     writeFileSync(join(webDistDir, "manifest.webmanifest"), "{}");
     writeFileSync(join(webDistDir, "assets/TodayView-abc123.js"), "export {};");
     const app = createApp(core, { authToken: "test-secret-token-0123456789", webDistDir });
-    get = async (path) => app.request(path, { headers: { host: "127.0.0.1:4310" } });
+    get = async (path, headers) =>
+      app.request(path, { headers: { host: "127.0.0.1:4310", ...headers } });
   });
 
   afterEach(() => {
@@ -29,13 +30,22 @@ describe("serving the built web app", () => {
   });
 
   it("lets browsers keep hashed files for good, and check the rest for updates", async () => {
-    const cacheControl = async (path: string) => (await get(path)).headers.get("cache-control");
+    const cacheControl = async (path: string, headers?: Record<string, string>) =>
+      (await get(path, headers)).headers.get("cache-control");
     expect(await cacheControl("/assets/TodayView-abc123.js")).toBe(
       "public, max-age=31536000, immutable",
     );
     expect(await cacheControl("/manifest.webmanifest")).toBe("no-cache");
-    expect(await cacheControl("/")).toBe("no-cache");
-    expect(await cacheControl("/today")).toBe("no-cache");
+    // Loopback HTML page requests that auto-issue Set-Cookie must not be cached
+    const start = await get("/");
+    expect(start.headers.get("set-cookie")).toContain("b4work_token=");
+    expect(start.headers.get("cache-control")).toBe("no-store, private");
+    expect(await cacheControl("/today")).toBe("no-store, private");
+    // HTML page requests that do not issue Set-Cookie keep Cache-Control: no-cache
+    const noAutoCookie = await get("/", { "sec-fetch-site": "cross-site" });
+    expect(noAutoCookie.headers.get("set-cookie")).toBeNull();
+    expect(noAutoCookie.headers.get("cache-control")).toBe("no-cache");
+    expect(await cacheControl("/today", { "sec-fetch-site": "cross-site" })).toBe("no-cache");
   });
 
   it("says a file from another version is gone instead of answering with the start page", async () => {

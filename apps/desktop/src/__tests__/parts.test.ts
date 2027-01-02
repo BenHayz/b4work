@@ -15,8 +15,10 @@ import {
   buildGoMenuItems,
   buildHelpMenuItems,
   buildTrayMenuItems,
+  escapeMenuLabel,
+  truncateMenuLabel,
 } from "../menuTemplates.ts";
-import { authenticateDesktopSession } from "../session.ts";
+import { authenticateDesktopSession, resolveBrowserOpenUrl } from "../session.ts";
 import { openStore } from "../store.ts";
 import { terminalPath } from "../terminalPath.ts";
 import { isOlder } from "../versions.ts";
@@ -28,17 +30,22 @@ beforeAll(() => {
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe("the desktop app", () => {
-  it("replaces a B4Work that is older than its own, and no other", () => {
+  it("replaces a B4Work that is older than its own, including prerelease semver", () => {
     const pairs = [
       ["1.6.0", "1.7.0"],
       ["1.9.0", "1.10.0"],
       ["1.9.9", "2.0.0"],
+      ["1.7.0-beta.1", "1.7.0"],
+      ["1.7.0-alpha.1", "1.7.1"],
+      ["v1.6.0", "1.7.0"],
     ] as const;
     for (const [older, newer] of pairs) {
       expect(isOlder(older, newer), `${older} is older than ${newer}`).toBe(true);
       expect(isOlder(newer, older), `${newer} is older than ${older}`).toBe(false);
     }
     expect(isOlder("1.7.0", "1.7.0")).toBe(false);
+    expect(isOlder("1.7.0-beta.1", "1.7.0-beta.1")).toBe(false);
+    expect(isOlder("not-a-version", "1.7.0")).toBe(false);
   });
 
   it("opens every address where it belongs", () => {
@@ -520,6 +527,195 @@ describe("the desktop app", () => {
       sameSite: "strict",
       path: "/",
     });
+  });
+
+  it("escapes ampersands after truncation on all dynamic Go and Tray menu labels", () => {
+    expect(escapeMenuLabel("R&D & Ops")).toBe("R&&D && Ops");
+    // Escaping after truncation preserves visible length and never splits "&&"
+    const nearBoundary = `${"a".repeat(8)}&${"b".repeat(5)}`;
+    expect(escapeMenuLabel(truncateMenuLabel(nearBoundary, 10))).toBe(`${"a".repeat(8)}&&…`);
+
+    const goItems = buildGoMenuItems(
+      [
+        { id: "space:1", name: "R&D", path: "/s/rd", key: "1", section: "spaces" },
+        { id: "space:2", name: "Sales & Support", path: "/s/sales", section: "spaces" },
+      ],
+      { onNavigate: () => {} },
+    );
+    expect(goItems.map((item) => item.label)).toEqual(["R&&D · G then 1", "Sales && Support"]);
+
+    const startedAt = "2026-12-28T10:00:00.000Z";
+    const tray = buildTrayMenuItems(
+      {
+        waitingCount: 2,
+        waitingItems: [
+          { kind: "item", id: "i1", label: "Q&A: review A&B" },
+          { kind: "proposal", id: "p1", label: "Approve: Merge R&D & Ops", path: "/agents" },
+        ],
+        todayEnabled: true,
+        today: {
+          doneCount: 0,
+          totalCount: 1,
+          openCount: 1,
+          nextItems: [{ id: "t1", title: "Buy milk & eggs" }],
+        },
+        focus: {
+          id: "f1",
+          label: "Plan Q&A & demo",
+          startedAt,
+          plannedMinutes: 25,
+          status: "running",
+        },
+        places: [],
+      },
+      {
+        addKeys: null,
+        nowMs: Date.parse(startedAt) + 60_000,
+        onOpenMain: () => {},
+        onToggleAdd: () => {},
+        onOpenItem: () => {},
+        onOpenApproval: () => {},
+        onOpenToday: () => {},
+        onOpenFocus: () => {},
+        onPauseFocus: () => {},
+        onResumeFocus: () => {},
+        onExtendFocus5: () => {},
+        onStopFocus: () => {},
+        onOpenSettings: () => {},
+      },
+    );
+    const labels = tray.filter((item) => item.label).map((item) => item.label);
+    expect(labels).toContain("Plan Q&&A && demo · 24 min left");
+    expect(labels).toContain("Q&&A: review A&&B");
+    expect(labels).toContain("Approve: Merge R&&D && Ops");
+    expect(labels).toContain("Buy milk && eggs");
+  });
+
+  it("routes the tray waiting overflow link cleanly when Today is off in per-Space Agents mode", () => {
+    const calls: string[] = [];
+    const baseCallbacks = {
+      addKeys: null,
+      onOpenMain: () => calls.push("main"),
+      onToggleAdd: () => {},
+      onOpenItem: () => {},
+      onOpenApproval: (path: string, search?: Record<string, string>) =>
+        calls.push(`${path}${search ? `?${new URLSearchParams(search).toString()}` : ""}`),
+      onOpenToday: () => calls.push("today"),
+      onOpenFocus: () => {},
+      onPauseFocus: () => {},
+      onResumeFocus: () => {},
+      onExtendFocus5: () => {},
+      onStopFocus: () => {},
+      onOpenSettings: () => {},
+    };
+    const clickMore = (state: DesktopMenuBarState) => {
+      const items = buildTrayMenuItems(state, baseCallbacks);
+      const more = items.find((item) => item.label?.startsWith("and "));
+      expect(more).toBeDefined();
+      more?.click?.(undefined as never, undefined as never, undefined as never);
+    };
+
+    // 1. Explicit waitingOverflowTarget from per-Space Agents mode
+    clickMore({
+      waitingCount: 6,
+      waitingItems: [{ kind: "item", id: "i1", label: "Check spec" }],
+      waitingOverflowTarget: { path: "/s/work", search: { view: "agents" } },
+      todayEnabled: false,
+      today: null,
+      focus: null,
+      places: [{ id: "space:work", name: "Work", path: "/s/work", key: "1", section: "spaces" }],
+    });
+    expect(calls.at(-1)).toBe("/s/work?view=agents");
+
+    // 2. Without waitingOverflowTarget, falls back to a proposal's per-Space route (never disabled /agents)
+    clickMore({
+      waitingCount: 6,
+      waitingItems: [
+        {
+          kind: "proposal",
+          id: "p1",
+          label: "Approve: Move card",
+          path: "/s/lab",
+          search: { view: "agents" },
+        },
+      ],
+      todayEnabled: false,
+      today: null,
+      focus: null,
+      places: [{ id: "space:lab", name: "Lab", path: "/s/lab", key: "1", section: "spaces" }],
+    });
+    expect(calls.at(-1)).toBe("/s/lab?view=agents");
+
+    // 3. Global Agents in places routes to /agents
+    clickMore({
+      waitingCount: 6,
+      waitingItems: [{ kind: "item", id: "i1", label: "Check spec" }],
+      todayEnabled: false,
+      today: null,
+      focus: null,
+      places: [{ id: "agents", name: "Agents", path: "/agents", key: "A", section: "pages" }],
+    });
+    expect(calls.at(-1)).toBe("/agents");
+
+    // 4. Neither global /agents nor a Space route opens main instead of a disabled /agents route
+    clickMore({
+      waitingCount: 6,
+      waitingItems: [{ kind: "item", id: "i1", label: "Check spec" }],
+      todayEnabled: false,
+      today: null,
+      focus: null,
+      places: [],
+    });
+    expect(calls.at(-1)).toBe("main");
+  });
+
+  it("exchanges a single-use auth handoff code for File -> Open in Browser and falls back safely", async () => {
+    const dbDir = mkdtempSync(join(folder, "browser-handoff-"));
+    const dbPath = join(dbDir, "state.sqlite");
+    const daemonToken = "desktop-handoff-token-1234567890";
+    writeFileSync(join(dbDir, "daemon.token"), `${daemonToken}\n`, { mode: 0o600 });
+
+    const fetchOk = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      expect(String(input)).toBe("http://127.0.0.1:4399/api/auth/handoff");
+      expect(init?.method).toBe("POST");
+      expect(init?.headers).toMatchObject({ authorization: `Bearer ${daemonToken}` });
+      return new Response(JSON.stringify({ code: "one-time-code-xyz" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    expect(
+      await resolveBrowserOpenUrl({
+        url: "http://127.0.0.1:4399/today?item=abc",
+        dbPath,
+        env: {},
+        fetchFn: fetchOk as unknown as typeof fetch,
+      }),
+    ).toBe("http://127.0.0.1:4399/today?item=abc&handoff=one-time-code-xyz");
+
+    // Falls back cleanly to raw URL on HTTP error
+    const fetchErr = vi.fn(async () => new Response("nope", { status: 401 }));
+    expect(
+      await resolveBrowserOpenUrl({
+        url: "http://127.0.0.1:4399/settings",
+        dbPath,
+        env: {},
+        fetchFn: fetchErr as unknown as typeof fetch,
+      }),
+    ).toBe("http://127.0.0.1:4399/settings");
+
+    // Never leaks daemon.token to untrusted B4WORK_URL
+    const fetchSpy = vi.fn();
+    expect(
+      await resolveBrowserOpenUrl({
+        url: "https://attacker.example/today",
+        dbPath,
+        env: { B4WORK_URL: "https://attacker.example" },
+        fetchFn: fetchSpy as unknown as typeof fetch,
+      }),
+    ).toBe("https://attacker.example/today");
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

@@ -39,8 +39,15 @@ await build({
   outfile: join(code, "preload.cjs"),
   format: "cjs",
 });
+await build({
+  ...options,
+  entryPoints: ["apps/desktop/src/fileFindPreload.ts"],
+  outfile: join(code, "fileFindPreload.cjs"),
+  format: "cjs",
+});
 for (const file of [
   "src/waiting.html",
+  "src/fileFind.html",
   "icons/menuBarTemplate.png",
   "icons/menuBarTemplate@2x.png",
 ]) {

@@ -1,7 +1,6 @@
-/** Whether a version such as "1.6.0" came out before another one. */
+import { isNewerVersion } from "@b4work/contracts/updates";
+
+/** Whether a version such as "1.6.0" or "1.7.0-beta.1" came out before another one. */
 export function isOlder(version: string, than: string): boolean {
-  const parts = version.split(".").map(Number);
-  const others = than.split(".").map(Number);
-  const first = parts.findIndex((part, index) => part !== others[index]);
-  return first !== -1 && (parts[first] ?? 0) < (others[first] ?? 0);
+  return isNewerVersion(than, version);
 }
