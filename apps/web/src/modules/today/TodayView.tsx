@@ -76,10 +76,7 @@ export default function TodayView(props: ModuleRouteProps) {
     const canceled = items.filter((item) => !item.completedAt && isCanceled(item.statusId));
     const open = items.filter((item) => !item.completedAt && !isCanceled(item.statusId));
     const openIds = new Set(open.map((item) => item.id));
-    const dueCandidates = [
-      ...(summary?.dueItems ?? []),
-      ...(isToday ? (summary?.needsMeItems ?? []) : []),
-    ];
+    const dueCandidates = [...(summary?.dueItems ?? []), ...(summary?.needsMeItems ?? [])];
     const unscheduledDue: typeof open = [];
     const seenDue = new Set<string>();
     for (const item of dueCandidates) {
@@ -101,7 +98,7 @@ export default function TodayView(props: ModuleRouteProps) {
       closed: [...done, ...canceled],
       unscheduledDue,
     };
-  }, [summary, canceledStatusIds, isToday, dateKey]);
+  }, [summary, canceledStatusIds, dateKey]);
 
   const showDay = (day: string) => onChangeDateKey?.(day === todayKey ? undefined : day);
   const dropDateKey = isPast ? todayKey : dateKey;

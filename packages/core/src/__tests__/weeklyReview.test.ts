@@ -68,7 +68,8 @@ describe("the weekly review", () => {
       waitingOn: "me",
       dueAt: "2026-12-26",
     });
-    core.createItem({ title: "Pay the bill", spaceId: space.id, dueAt: "2026-12-31" });
+    core.createItem({ title: "Pay the bill", spaceId: space.id, dueAt: "2026-12-30" });
+    core.createItem({ title: "Day eight", spaceId: space.id, dueAt: "2026-12-31" });
     core.createItem({ title: "Late already", type: "task", dueAt: "2026-12-01" });
     core.createItem({ title: "Next month", type: "task", dueAt: "2027-01-20" });
 

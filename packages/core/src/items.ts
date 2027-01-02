@@ -140,7 +140,7 @@ import {
   listSpaceItemTemplates,
 } from "./spaces.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
-import { carryRecurringTodayOrder } from "./todayOrder.ts";
+import { carryRecurringTodayOrder, hasRecurringTodayOrderToCarry } from "./todayOrder.ts";
 import { restoreConnectorCanceledItem } from "./trash.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -619,8 +619,10 @@ function buildItemFilterClauses(
     params.push(...priorities);
   }
   if (filter.scheduledFor) {
-    clauses.push("i.scheduled_for = ?");
-    params.push(filter.scheduledFor);
+    clauses.push(
+      `(i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?)`,
+    );
+    params.push(filter.scheduledFor, filter.scheduledFor);
   }
   if (filter.scheduledFrom && filter.scheduledTo) {
     clauses.push(
@@ -948,7 +950,7 @@ export function countItemGroups(
          CASE
            WHEN i.completed_at IS NOT NULL OR st."group" IN ('done', 'canceled') THEN 'done'
            WHEN i.scheduled_for IS NULL THEN 'none'
-           WHEN i.scheduled_for = ? THEN 'today'
+           WHEN i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ? THEN 'today'
            WHEN i.scheduled_for = ? THEN 'tomorrow'
            WHEN i.scheduled_for > ? THEN 'upcoming'
            ELSE 'earlier'
@@ -980,7 +982,7 @@ export function countItemGroups(
        ${where}
        GROUP BY 1, 2, 3, 4, 5, 6, 7`,
     )
-    .all(...waitingOnKeyParams, todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
+    .all(...waitingOnKeyParams, todayKey, todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
     statusKey: string;
     priorityKey: string;
     waitingOnKey: string;
@@ -4110,17 +4112,50 @@ export function skipRecurringOccurrence(
 
     const oldParentBase = existing.scheduledFor ?? dueDateKey ?? todayKey;
     const deltaDays = diffDateKeys(oldParentBase, nextDateKey);
-    const subtasksToShift =
+    const nextParentCycleId = resolveCarriedCycleId(
+      ctx,
+      existing.spaceId,
+      existing.cycleId,
+      nextDateKey,
+    );
+    const subtasksToUpdate =
       deltaDays !== 0
-        ? collectDescendantSubtasks(ctx, id).filter(
-            (sub) =>
-              sub.archivedAt === null &&
-              isItemOpen(ctx, sub) &&
-              (sub.scheduledFor !== null || sub.dueAt !== null),
-          )
+        ? collectDescendantSubtasks(ctx, id).flatMap((sub) => {
+            if (sub.archivedAt !== null || !isItemOpen(ctx, sub)) return [];
+            const nextSubScheduledFor =
+              sub.scheduledFor !== null ? shiftDateKey(sub.scheduledFor, deltaDays) : null;
+            const nextSubDueAt = sub.dueAt !== null ? shiftIsoByDays(sub.dueAt, deltaDays) : null;
+            const nextSubCycleId =
+              sub.cycleId !== null
+                ? resolveCarriedCycleId(
+                    ctx,
+                    sub.spaceId,
+                    sub.cycleId,
+                    nextSubScheduledFor ?? nextSubDueAt?.slice(0, 10) ?? nextDateKey,
+                  )
+                : null;
+            const cycleChanged = sub.cycleId !== null && nextSubCycleId !== sub.cycleId;
+            if (sub.scheduledFor === null && sub.dueAt === null && !cycleChanged) return [];
+            return [
+              {
+                sub,
+                patch: {
+                  ...(nextSubScheduledFor !== null ? { scheduledFor: nextSubScheduledFor } : {}),
+                  ...(nextSubDueAt !== null ? { dueAt: nextSubDueAt } : {}),
+                  ...(cycleChanged ? { cycleId: nextSubCycleId } : {}),
+                } satisfies UpdateItemInput,
+              },
+            ];
+          })
         : [];
+    const willCarryTodayOrder = hasRecurringTodayOrderToCarry(
+      ctx,
+      existing,
+      nextDateKey,
+      existing.scheduledFor,
+    );
     const effectiveOpts: MutationOptions =
-      subtasksToShift.length > 0 && !options.batchId
+      (subtasksToUpdate.length > 0 || willCarryTodayOrder) && !options.batchId
         ? { ...options, batchId: randomUUID() }
         : options;
 
@@ -4134,24 +4169,21 @@ export function skipRecurringOccurrence(
       {
         scheduledFor: nextDateKey,
         ...(nextDueAt !== undefined ? { dueAt: nextDueAt } : {}),
+        ...(nextParentCycleId !== existing.cycleId ? { cycleId: nextParentCycleId } : {}),
         meta: nextMeta,
         expectedVersion: params.expectedVersion,
       },
       { ...effectiveOpts, allowInternalAgentFields: true },
     );
 
-    if (subtasksToShift.length > 0) {
-      const { itemEffects: _omitEffects, ...subOpts } = effectiveOpts;
-      for (const sub of subtasksToShift) {
-        const subPatch: UpdateItemInput = {
-          ...(sub.scheduledFor !== null
-            ? { scheduledFor: shiftDateKey(sub.scheduledFor, deltaDays) }
-            : {}),
-          ...(sub.dueAt !== null ? { dueAt: shiftIsoByDays(sub.dueAt, deltaDays) } : {}),
-        };
-        updateItemInternal(ctx, sub.id, subPatch, subOpts, { fromParent: true });
+    const { itemEffects: _omitEffects, ...followUpOpts } = effectiveOpts;
+    if (subtasksToUpdate.length > 0) {
+      for (const { sub, patch } of subtasksToUpdate) {
+        updateItemInternal(ctx, sub.id, patch, followUpOpts, { fromParent: true });
       }
     }
+
+    carryRecurringTodayOrder(ctx, existing, updatedParent, followUpOpts, existing.scheduledFor);
 
     return updatedParent;
   });

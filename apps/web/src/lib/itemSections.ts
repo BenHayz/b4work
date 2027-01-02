@@ -5,7 +5,8 @@ import type {
   SpaceWithMeta,
   Status,
 } from "@b4work/contracts";
-import { shiftDateKey } from "@b4work/contracts/date";
+import { multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
+import { dueDatesOf } from "@b4work/contracts/itemFilters";
 import { parseWaitingNote } from "@b4work/contracts/waiting";
 import { PRIORITIES } from "./priority.ts";
 import { waitingOnChoices } from "./waitingOn.ts";
@@ -180,13 +181,21 @@ export function byPerson(items: readonly Item[]): SectionRule[] {
 
 export function bySchedule(todayKey: string, closed?: ClosedStatuses): SectionRule[] {
   const tomorrowKey = shiftDateKey(todayKey, 1);
+  const effectiveEnd = (item: Item) => multiDaySpanOf(item)?.endDate ?? item.scheduledFor;
   return [
     {
       key: "schedule:earlier",
       label: "From earlier",
       color: COLOR.late,
-      matches: (item) =>
-        !isClosedItem(item, closed) && item.scheduledFor !== null && item.scheduledFor < todayKey,
+      matches: (item) => {
+        const end = effectiveEnd(item);
+        return (
+          !isClosedItem(item, closed) &&
+          item.scheduledFor !== null &&
+          end !== null &&
+          end < todayKey
+        );
+      },
     },
     {
       key: "schedule:today",
@@ -194,7 +203,16 @@ export function bySchedule(todayKey: string, closed?: ClosedStatuses): SectionRu
       color: COLOR.now,
       newItem: { scheduledFor: todayKey },
       showsEmpty: true,
-      matches: (item) => !isClosedItem(item, closed) && item.scheduledFor === todayKey,
+      matches: (item) => {
+        const end = effectiveEnd(item);
+        return (
+          !isClosedItem(item, closed) &&
+          item.scheduledFor !== null &&
+          end !== null &&
+          item.scheduledFor <= todayKey &&
+          end >= todayKey
+        );
+      },
     },
     {
       key: "schedule:tomorrow",
@@ -275,7 +293,7 @@ export function byCycle(
 }
 
 export function byDueDate(todayKey: string, closed?: ClosedStatuses): SectionRule[] {
-  const nextWeekKey = shiftDateKey(todayKey, 7);
+  const nextWeekKey = dueDatesOf("next_7d", todayKey).dueBefore ?? shiftDateKey(todayKey, 6);
   /** The due date, with or without a time. */
   const dueKey = (item: Item) => item.dueAt?.slice(0, 10) ?? null;
   const isDue = (item: Item, matches: (dateKey: string) => boolean) => {

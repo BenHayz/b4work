@@ -841,6 +841,43 @@ function describeUpdate(changes: Record<string, unknown>): string {
   return "Updated";
 }
 
+function generateFreshHabitSlots(
+  ctx: CoreContext,
+  targetIds: readonly string[],
+  count: number,
+): string[] {
+  const otherRows = (
+    targetIds.length > 0
+      ? ctx.conn.db
+          .prepare(
+            `SELECT position FROM habits
+             WHERE id NOT IN (SELECT value FROM json_each(?))
+               AND position != ''
+             ORDER BY position DESC`,
+          )
+          .all(JSON.stringify(targetIds))
+      : ctx.conn.db
+          .prepare(
+            `SELECT position FROM habits
+             WHERE position != ''
+             ORDER BY position DESC`,
+          )
+          .all()
+  ) as Array<{ position: string }>;
+
+  const taken = new Set(otherRows.map((r) => r.position));
+  let cursor = otherRows.find((r) => isValidOrderKey(r.position))?.position ?? null;
+  const keys: string[] = [];
+  while (keys.length < count) {
+    const nextKey = generateOrderKeyBetween(cursor, null);
+    cursor = nextKey;
+    if (!taken.has(nextKey)) {
+      keys.push(nextKey);
+    }
+  }
+  return keys;
+}
+
 /**
  * Atomically reorders active habits (globally or within one Space) while keeping other Spaces'
  * relative slots untouched. Records one reversible `habit.reordered` event. Human-only.
@@ -871,13 +908,18 @@ export function reorderHabits(
     }
 
     // Reuse the sorted set of existing order keys held by these habits so Space-scoped reorders
-    // never scramble habits from other Spaces. If any keys are missing or collided, generate fresh ones.
+    // never scramble habits from other Spaces. If any keys are missing or collided, allocate fresh
+    // keys strictly after non-target habits' existing keys so other Spaces are never clobbered.
     const existingPositions = habits.map((h) => h.position).filter((pos) => isValidOrderKey(pos));
     const uniqueSorted = [...new Set(existingPositions)].sort();
     const targetSlots =
       uniqueSorted.length === habits.length
         ? uniqueSorted
-        : generateOrderKeysBetween(null, null, habits.length);
+        : generateFreshHabitSlots(
+            ctx,
+            habits.map((h) => h.id),
+            habits.length,
+          );
 
     const positionsBefore: Record<string, string> = {};
     const positionsAfter: Record<string, string> = {};

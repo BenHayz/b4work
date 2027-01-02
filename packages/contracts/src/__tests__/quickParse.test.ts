@@ -969,7 +969,7 @@ describe("an item typed in one line", () => {
       parse("[Standup at 14:30](https://example.com/standup) every mon and thu 9:00"),
     ).toMatchObject({
       title: "Standup at 14:30",
-      scheduledFor: TODAY,
+      scheduledFor: "2026-12-24",
       startTime: "09:00",
       repeatRule: {
         frequency: "weekly",
@@ -1103,7 +1103,7 @@ describe("an item typed in one line", () => {
     });
     expect(parse("Standup 9:00 every mon and thu")).toMatchObject({
       title: "Standup",
-      scheduledFor: TODAY,
+      scheduledFor: "2026-12-24",
       startTime: "09:00",
       repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["mon", "thu"] },
       hasMetadata: true,
@@ -1382,6 +1382,250 @@ describe("an item typed in one line", () => {
     expect(parse('Water the plants "weekly"')).toMatchObject({
       title: "Water the plants weekly",
       repeatRule: undefined,
+    });
+  });
+
+  describe("calendar-anchored timed repeats, repeat modifiers, and renamed #space matching (#284)", () => {
+    it("anchors timed repeating items onto the first matching cadence date on or after defaultDateKey/todayKey", () => {
+      // TODAY = 2026-12-22 (Tuesday)
+      expect(parse("Standup every mon and thu 9:00")).toMatchObject({
+        title: "Standup",
+        scheduledFor: "2026-12-24", // Thursday
+        startTime: "09:00",
+        repeatRule: {
+          frequency: "weekly",
+          interval: 1,
+          from: "scheduled",
+          weekdays: ["mon", "thu"],
+        },
+        warnings: [],
+      });
+      expect(
+        parseQuickCapture("Standup every mon and thu 9:00", TODAY, SPACES, LABELS, {
+          defaultDateKey: "2026-12-25", // Friday -> next Monday
+        }),
+      ).toMatchObject({
+        title: "Standup",
+        scheduledFor: "2026-12-28",
+        startTime: "09:00",
+      });
+      expect(
+        parseQuickCapture("Standup every weekday 9:00", "2026-12-26", SPACES, LABELS), // Saturday -> Monday
+      ).toMatchObject({
+        title: "Standup",
+        scheduledFor: "2026-12-28",
+        startTime: "09:00",
+      });
+      expect(parse("Standup every weekday 9:00")).toMatchObject({
+        title: "Standup",
+        scheduledFor: TODAY, // Tuesday already matches weekdays
+        startTime: "09:00",
+      });
+      expect(parse("Send invoice every last day 10:00")).toMatchObject({
+        title: "Send invoice",
+        scheduledFor: "2026-12-31",
+        startTime: "10:00",
+      });
+      expect(parse("Retro every first tue 14:00")).toMatchObject({
+        title: "Retro",
+        scheduledFor: "2027-01-05",
+        startTime: "14:00",
+      });
+      expect(parse("Retro every last fri 14:00")).toMatchObject({
+        title: "Retro",
+        scheduledFor: "2026-12-25",
+        startTime: "14:00",
+      });
+      // Explicit date overrides the cadence default
+      expect(parse("Standup tomorrow every mon and thu 9:00")).toMatchObject({
+        title: "Standup",
+        scheduledFor: "2026-12-23",
+        startTime: "09:00",
+      });
+    });
+
+    it("warns and preserves duplicate until/count modifiers and resolves until <current month> <year> to month end", () => {
+      const dupUntil = parse("Pay rent every month until jan 10 until feb 10");
+      expect(dupUntil.title).toBe("Pay rent until feb 10");
+      expect(dupUntil.repeatRule).toEqual({
+        frequency: "monthly",
+        interval: 1,
+        from: "scheduled",
+        until: "2027-01-10",
+      });
+      expect(dupUntil.warnings).toEqual([
+        { token: "until feb 10", reason: "A repeat can only have one end date" },
+      ]);
+
+      const dupCount = parse("Exercises daily for 5 times for 10 times");
+      expect(dupCount.title).toBe("Exercises for 10 times");
+      expect(dupCount.repeatRule).toEqual({
+        frequency: "daily",
+        interval: 1,
+        from: "scheduled",
+        count: 5,
+      });
+      expect(dupCount.warnings).toEqual([
+        { token: "for 10 times", reason: "A repeat can only have one repeat count" },
+      ]);
+
+      // Current month + year resolves to the last day of that month (never pre-expired)
+      expect(parse("Standup every day until dec 2026")).toMatchObject({
+        title: "Standup",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2026-12-31" },
+        warnings: [],
+      });
+      expect(
+        parseQuickCapture("Standup every day until feb 2028", "2028-02-15", SPACES, LABELS),
+      ).toMatchObject({
+        title: "Standup",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2028-02-29" },
+        warnings: [],
+      });
+      // Future month + year keeps the 1st of that month
+      expect(parse("Standup every day until june 2027")).toMatchObject({
+        title: "Standup",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2027-06-01" },
+        warnings: [],
+      });
+    });
+
+    it("matches renamed multi-word and accented Space names via normalized #space slugs", () => {
+      const renamedSpaces = [
+        { id: "s1", slug: "work", name: "Client Ops" },
+        { id: "s2", slug: "notes", name: "Café Notes" },
+      ];
+      expect(parseQuickCapture("Send report #client-ops", TODAY, renamedSpaces, [])).toMatchObject({
+        title: "Send report",
+        spaceId: "s1",
+        spaceName: "Client Ops",
+      });
+      expect(parseQuickCapture("Send report #work", TODAY, renamedSpaces, [])).toMatchObject({
+        title: "Send report",
+        spaceId: "s1",
+        spaceName: "Client Ops",
+      });
+      expect(parseQuickCapture("Roast list #cafe-notes", TODAY, renamedSpaces, [])).toMatchObject({
+        title: "Roast list",
+        spaceId: "s2",
+        spaceName: "Café Notes",
+      });
+      expect(
+        parseQuickCapture('Keep "#client-ops" literal', TODAY, renamedSpaces, []),
+      ).toMatchObject({
+        title: "Keep #client-ops literal",
+        spaceId: undefined,
+      });
+
+      // Ambiguous normalized slug across two Spaces does not guess
+      const ambiguousSpaces = [
+        { id: "a", slug: "s-a", name: "Client Ops" },
+        { id: "b", slug: "s-b", name: "Client-Ops" },
+      ];
+      expect(
+        parseQuickCapture("Send report #client_ops", TODAY, ambiguousSpaces, []),
+      ).toMatchObject({
+        title: "Send report #client_ops",
+        spaceId: undefined,
+      });
+    });
+
+    it("protects today/tomorrow inside repeat breaks and parses interleaved single-word repeats with clock times and modifiers", () => {
+      expect(parse("Choir every day not from today to dec 30")).toMatchObject({
+        title: "Choir",
+        scheduledFor: undefined,
+        repeatRule: {
+          frequency: "daily",
+          interval: 1,
+          from: "scheduled",
+          breaks: [{ from: "2026-12-22", to: "2026-12-30" }],
+        },
+        warnings: [],
+      });
+      expect(parse("Choir every day not from tomorrow to dec 30")).toMatchObject({
+        title: "Choir",
+        scheduledFor: undefined,
+        repeatRule: {
+          frequency: "daily",
+          interval: 1,
+          from: "scheduled",
+          breaks: [{ from: "2026-12-23", to: "2026-12-30" }],
+        },
+        warnings: [],
+      });
+      expect(parse("Choir every day not from dec 22 to tomorrow")).toMatchObject({
+        title: "Choir",
+        scheduledFor: undefined,
+        repeatRule: {
+          frequency: "daily",
+          interval: 1,
+          from: "scheduled",
+          breaks: [{ from: "2026-12-22", to: "2026-12-23" }],
+        },
+        warnings: [],
+      });
+      expect(parse("Choir daily not from today to tomorrow")).toMatchObject({
+        title: "Choir",
+        scheduledFor: undefined,
+        repeatRule: {
+          frequency: "daily",
+          interval: 1,
+          from: "scheduled",
+          breaks: [{ from: "2026-12-22", to: "2026-12-23" }],
+        },
+        warnings: [],
+      });
+      expect(parse("Choir every day not from today to dec 30 today")).toMatchObject({
+        title: "Choir",
+        scheduledFor: TODAY,
+        repeatRule: {
+          frequency: "daily",
+          interval: 1,
+          from: "scheduled",
+          breaks: [{ from: "2026-12-22", to: "2026-12-30" }],
+        },
+        warnings: [],
+      });
+
+      // Interleaved <daily/weekly/monthly/yearly> <clock time> <repeat modifier>
+      expect(parse("Standup daily 9:00 until jan 10")).toMatchObject({
+        title: "Standup",
+        scheduledFor: TODAY,
+        startTime: "09:00",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2027-01-10" },
+        warnings: [],
+      });
+      expect(parse("Standup weekly at 3 pm for 5 times")).toMatchObject({
+        title: "Standup",
+        scheduledFor: TODAY,
+        startTime: "15:00",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", count: 5 },
+        warnings: [],
+      });
+      expect(parse("Choir daily 18:30 not from today to dec 30")).toMatchObject({
+        title: "Choir",
+        scheduledFor: "2026-12-31",
+        startTime: "18:30",
+        repeatRule: {
+          frequency: "daily",
+          interval: 1,
+          from: "scheduled",
+          breaks: [{ from: "2026-12-22", to: "2026-12-30" }],
+        },
+        warnings: [],
+      });
+      expect(parse("Standup daily 9:00 until jan 10 #work")).toMatchObject({
+        title: "Standup",
+        spaceId: "work",
+        scheduledFor: TODAY,
+        startTime: "09:00",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2027-01-10" },
+      });
+      expect(parse('Standup "daily" 9:00 until jan 10')).toMatchObject({
+        title: "Standup daily 9:00 until jan 10",
+        repeatRule: undefined,
+        startTime: undefined,
+      });
     });
   });
 });

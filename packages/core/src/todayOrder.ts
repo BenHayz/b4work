@@ -358,8 +358,31 @@ function candidateSourceDatesForItem(
 }
 
 /**
- * When a completed repeating item had an explicit Today order on its source day, places its newly
- * spawned next occurrence into `today_order[nextItem.scheduledFor]` at the corresponding relative
+ * Whether `carryRecurringTodayOrder` will record a Today-order entry for `nextDateKey`.
+ * Used by callers such as `skipRecurringOccurrence` to group multi-event mutations into one batch.
+ */
+export function hasRecurringTodayOrderToCarry(
+  ctx: CoreContext,
+  sourceItem: Item,
+  nextDateKey: string | null,
+  previousScheduledFor?: string | null,
+): boolean {
+  if (!ctx.isModuleEnabled("today")) return false;
+  if (!nextDateKey || !DATE_KEY_RE.test(nextDateKey)) return false;
+  const orderMap = loadTodayOrderMap(ctx);
+  const candidates = candidateSourceDatesForItem(
+    sourceItem,
+    ctx.todayDateKey(),
+    previousScheduledFor,
+  );
+  return candidates.some(
+    (candidate) => candidate !== nextDateKey && orderMap[candidate]?.[sourceItem.id] !== undefined,
+  );
+}
+
+/**
+ * When a completed or skipped repeating item had an explicit Today order on its source day, places
+ * its next occurrence into `today_order[nextItem.scheduledFor]` at the corresponding relative
  * position and logs a reversible `today.reordered` event in the same undoable batch.
  */
 export function carryRecurringTodayOrder(
@@ -420,11 +443,19 @@ export function carryRecurringTodayOrder(
     const targetPos = targetBucket[id];
     if (targetPos === undefined) continue;
     const spawnedFromItemId = spawnedFromById.get(id) ?? null;
+    // Recognize both spawned successors (meta.spawnedFromItemId in sourceBucket) and skipped-in-place
+    // peers (the item's own id in sourceBucket) so skipping or completing in any order preserves order.
+    const carriedFromId =
+      spawnedFromItemId && sourceBucket[spawnedFromItemId] !== undefined
+        ? spawnedFromItemId
+        : sourceBucket[id] !== undefined
+          ? id
+          : spawnedFromItemId;
     existingEntries.push({
       id,
       targetPos,
-      spawnedFromItemId,
-      sourcePos: spawnedFromItemId ? (sourceBucket[spawnedFromItemId] ?? null) : null,
+      spawnedFromItemId: carriedFromId,
+      sourcePos: carriedFromId ? (sourceBucket[carriedFromId] ?? null) : null,
     });
   }
   existingEntries.sort((a, b) => {
