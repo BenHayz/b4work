@@ -457,6 +457,67 @@ describe("CLI `b4work wait <ID>` (#134)", () => {
         reason: "taken_back",
       });
 
+      // 5b. Exits 3 (NOT 0 with stale prior answer) when deferred to Later or waiting on someone else
+      const deferredAfterReply = core.createItem({
+        spaceId: space.id,
+        title: "Deferred after prior reply",
+      });
+      core.askHuman(
+        { itemId: deferredAfterReply.id, question: "First question?" },
+        { actor: { type: "agent", id: "claude-code" } },
+      );
+      core.replyToItem(
+        { itemId: deferredAfterReply.id, body: "Old answer", handback: "clear" },
+        USER,
+      );
+      core.updateItem(deferredAfterReply.id, { waitingOn: "date" }, USER);
+      expect(core.getLatestUserAnswerForItem(deferredAfterReply.id)).not.toBeNull();
+      const ioDeferred = makeIo();
+      expect(
+        await runWaitCommand({
+          ...connBase,
+          idOrPrefix: deferredAfterReply.id,
+          json: true,
+          io: ioDeferred.io,
+        }),
+      ).toBe(3);
+      expect(JSON.parse(ioDeferred.stdout())).toMatchObject({
+        status: "stopped",
+        reason: "deferred",
+      });
+
+      const waitingOtherAfterReply = core.createItem({
+        spaceId: space.id,
+        title: "Waiting on someone else after prior reply",
+      });
+      core.askHuman(
+        { itemId: waitingOtherAfterReply.id, question: "First question?" },
+        { actor: { type: "agent", id: "claude-code" } },
+      );
+      core.replyToItem(
+        { itemId: waitingOtherAfterReply.id, body: "Old answer", handback: "clear" },
+        USER,
+      );
+      core.updateItem(
+        waitingOtherAfterReply.id,
+        { waitingOn: "other", waitingNote: "Sam from legal" },
+        USER,
+      );
+      expect(core.getLatestUserAnswerForItem(waitingOtherAfterReply.id)).not.toBeNull();
+      const ioOther = makeIo();
+      expect(
+        await runWaitCommand({
+          ...connBase,
+          idOrPrefix: waitingOtherAfterReply.id,
+          json: true,
+          io: ioOther.io,
+        }),
+      ).toBe(3);
+      expect(JSON.parse(ioOther.stdout())).toMatchObject({
+        status: "stopped",
+        reason: "waiting_on_other",
+      });
+
       // 6. Exits 3 when archived, canceled, completed without approval, or deleted
       const archived = core.createItem({ spaceId: space.id, title: "Archive test" });
       core.askHuman(

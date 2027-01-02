@@ -295,15 +295,18 @@ export function extractWikiLinks(markdown: string): ExtractedWikiLink[] {
   return results;
 }
 
-const ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  "#39": "'",
-  nbsp: " ",
-};
+const ENTITIES: Readonly<Record<string, string>> = Object.assign(
+  Object.create(null) as Record<string, string>,
+  {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    "#39": "'",
+    nbsp: " ",
+  },
+);
 /** Where a sign goes that has a backslash before it, while the formatting is taken out. */
 const HIDDEN_SIGNS = 0xe000;
 const hideSign = (sign: string) => String.fromCharCode(HIDDEN_SIGNS + sign.charCodeAt(0));
@@ -330,7 +333,9 @@ export function inPlainWords(raw: string): string {
       .replace(/<\/?[a-z][^<>]*>/gi, " ")
       .replace(/(?<=\S)\*+|\*+(?=\S)|~~/g, "")
       .replace(/(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu, "")
-      .replace(/&([a-z]+|#39);/g, (all, name: string) => ENTITIES[name] ?? all)
+      .replace(/&([a-z]+|#39);/g, (all, name: string) =>
+        Object.hasOwn(ENTITIES, name) ? (ENTITIES[name] ?? all) : all,
+      )
       .replace(/[\ue021-\ue07e]/g, (sign) => String.fromCharCode(sign.charCodeAt(0) - HIDDEN_SIGNS))
       .replace(/\s+/g, " ")
       .trim()

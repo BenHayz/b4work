@@ -258,52 +258,62 @@ function readHref(tag: string): string | null {
 }
 
 /** WHATWG HTML5 Windows-1252 mappings for numeric character references 128–159 (e.g. `&#146;` -> `’`). */
-const WINDOWS_1252_ENTITIES: Readonly<Record<number, number>> = {
-  128: 0x20ac,
-  130: 0x201a,
-  131: 0x0192,
-  132: 0x201e,
-  133: 0x2026,
-  134: 0x2020,
-  135: 0x2021,
-  136: 0x02c6,
-  137: 0x2030,
-  138: 0x0160,
-  139: 0x2039,
-  140: 0x0152,
-  142: 0x017d,
-  145: 0x2018,
-  146: 0x2019,
-  147: 0x201c,
-  148: 0x201d,
-  149: 0x2022,
-  150: 0x2013,
-  151: 0x2014,
-  152: 0x02dc,
-  153: 0x2122,
-  154: 0x0161,
-  155: 0x203a,
-  156: 0x0153,
-  158: 0x017e,
-  159: 0x0178,
-};
+const WINDOWS_1252_ENTITIES: Readonly<Record<number, number>> = Object.assign(
+  Object.create(null) as Record<number, number>,
+  {
+    128: 0x20ac,
+    130: 0x201a,
+    131: 0x0192,
+    132: 0x201e,
+    133: 0x2026,
+    134: 0x2020,
+    135: 0x2021,
+    136: 0x02c6,
+    137: 0x2030,
+    138: 0x0160,
+    139: 0x2039,
+    140: 0x0152,
+    142: 0x017d,
+    145: 0x2018,
+    146: 0x2019,
+    147: 0x201c,
+    148: 0x201d,
+    149: 0x2022,
+    150: 0x2013,
+    151: 0x2014,
+    152: 0x02dc,
+    153: 0x2122,
+    154: 0x0161,
+    155: 0x203a,
+    156: 0x0153,
+    158: 0x017e,
+    159: 0x0178,
+  },
+);
 
 function decodeEntities(text: string): string {
   return text.replace(
     /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,31}));/gi,
     (entity, dec, hex, name) => {
       if (name) {
-        const exact = HTML_NAMED_ENTITIES[name];
+        const exact = Object.hasOwn(HTML_NAMED_ENTITIES, name)
+          ? HTML_NAMED_ENTITIES[name]
+          : undefined;
         if (exact !== undefined) return exact;
         if (name === name.toUpperCase()) {
-          const lower = HTML_NAMED_ENTITIES[name.toLowerCase()];
+          const lowerName = name.toLowerCase();
+          const lower = Object.hasOwn(HTML_NAMED_ENTITIES, lowerName)
+            ? HTML_NAMED_ENTITIES[lowerName]
+            : undefined;
           if (lower !== undefined) return lower;
         }
         return entity;
       }
       const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16);
       if (code >= 0x80 && code <= 0x9f) {
-        const mapped = WINDOWS_1252_ENTITIES[code];
+        const mapped = Object.hasOwn(WINDOWS_1252_ENTITIES, code)
+          ? WINDOWS_1252_ENTITIES[code]
+          : undefined;
         return mapped !== undefined ? String.fromCodePoint(mapped) : "";
       }
       if (code >= 0xd800 && code <= 0xdfff) return "";

@@ -335,22 +335,35 @@ test("Back restores scroll position and search text in a long list (#130)", asyn
       return row.bottom > box.top && row.top < box.bottom;
     });
 
+  const rowTopInMain = (title) =>
+    page.getByRole("button", { name: title, exact: true }).evaluate((el) => {
+      const container = el.closest("main");
+      if (!container) return Number.NaN;
+      return Math.round(el.getBoundingClientRect().top - container.getBoundingClientRect().top);
+    });
+
   // Scroll down until Crate 060 is near the top of <main>
   const targetRow = page.getByRole("button", { name: "Crate 060", exact: true });
   await targetRow.evaluate((el) => el.scrollIntoView({ block: "start" }));
   await waitUntil(scrollTop, (top) => top > 500);
-  const savedTop = await scrollTop();
+  const savedRowTop = await rowTopInMain("Crate 060");
   assert.equal(await isRowInMainView("Crate 060"), true);
 
-  // Opening and closing an item beside the list leaves it where it was
+  // Opening and closing an item beside the list leaves the row pinned where it was (narrowing
+  // <main> can wrap the toolbar above the list, so browser scroll anchoring adjusts scrollTop)
   await targetRow.click();
   await page.getByRole("complementary", { name: "Item", exact: true }).waitFor();
-  assert.ok(Math.abs((await scrollTop()) - savedTop) <= 4);
+  assert.equal(await isRowInMainView("Crate 060"), true);
+  assert.ok(Math.abs((await rowTopInMain("Crate 060")) - savedRowTop) <= 16);
+  assert.ok((await scrollTop()) > 500);
   await page.keyboard.press("Escape");
   await page
     .getByRole("complementary", { name: "Item", exact: true })
     .waitFor({ state: "detached" });
-  assert.ok(Math.abs((await scrollTop()) - savedTop) <= 4);
+  assert.equal(await isRowInMainView("Crate 060"), true);
+  assert.ok(Math.abs((await rowTopInMain("Crate 060")) - savedRowTop) <= 16);
+  const savedTop = await scrollTop();
+  assert.ok(savedTop > 500);
 
   // Go to Today (starts at top), press Back -> same row is visible at the saved scroll offset
   await page.getByRole("navigation").getByRole("link", { name: "Today" }).click();

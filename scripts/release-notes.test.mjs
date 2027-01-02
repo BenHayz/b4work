@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { changesIn, releaseNotes } from "./release-notes.mjs";
+import { B4WORK_VERSION } from "../packages/contracts/src/index.ts";
+import { changesIn, isDirectRun, releaseNotes } from "./release-notes.mjs";
 
 const changelog = `# Changelog
 
@@ -56,5 +60,18 @@ describe("release notes", () => {
       "The tag is v1.10.0, but the code is version 1.1.0",
     );
     expect(() => releaseNotes({ ...release, tag: "1.1.0" })).toThrow("The tag is 1.1.0");
+  });
+
+  it("prints release notes when executed directly via node (including Node 22.18)", () => {
+    const scriptPath = resolve(import.meta.dirname, "release-notes.mjs");
+    expect(isDirectRun(scriptPath, pathToFileURL(scriptPath).href)).toBe(true);
+    expect(isDirectRun(undefined)).toBe(false);
+
+    const output = execFileSync(process.execPath, [scriptPath, `v${B4WORK_VERSION}`], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_REPOSITORY: "example/b4work" },
+    });
+    expect(output).toContain(`releases/download/v${B4WORK_VERSION}/b4work.tgz`);
+    expect(output).toContain("## Install or update");
   });
 });

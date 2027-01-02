@@ -7,15 +7,18 @@ const WORD_SEGMENTER =
 
 const NUMBER_FORMAT = new Intl.NumberFormat("en-US");
 
-const WORD_ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  "#39": "'",
-  nbsp: " ",
-};
+const WORD_ENTITIES: Readonly<Record<string, string>> = Object.assign(
+  Object.create(null) as Record<string, string>,
+  {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    "#39": "'",
+    nbsp: " ",
+  },
+);
 
 /** For words that can also stand inside a sentence, such as "today". */
 export function capitalize(words: string): string {
@@ -123,13 +126,13 @@ function unwrapInlineLinksAndStripImages(line: string): string {
 function markdownToCountableText(markdown: string): string {
   if (!markdown) return "";
   const normalized = markdown.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-  const withoutComments = normalized.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  const lines = withoutComments.split("\n");
+  const lines = normalized.split("\n");
   const out: string[] = [];
 
   let fenceChar: "`" | "~" | null = null;
   let fenceLen = 0;
   let fenceBqDepth = 0;
+  let inComment = false;
 
   for (const rawLine of lines) {
     let pos = 0;
@@ -165,17 +168,76 @@ function markdownToCountableText(markdown: string): string {
       }
     }
 
-    const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (openMatch?.[1]) {
-      const marker = openMatch[1];
-      const info = openMatch[2] ?? "";
-      const ch = marker[0] as "`" | "~";
-      if (ch === "~" || !info.includes("`")) {
-        fenceChar = ch;
-        fenceLen = marker.length;
-        fenceBqDepth = bqDepth;
-        continue;
+    if (!inComment) {
+      const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch?.[1]) {
+        const marker = openMatch[1];
+        const info = openMatch[2] ?? "";
+        const ch = marker[0] as "`" | "~";
+        if (ch === "~" || !info.includes("`")) {
+          fenceChar = ch;
+          fenceLen = marker.length;
+          fenceBqDepth = bqDepth;
+          continue;
+        }
       }
+    }
+
+    // Strip HTML comments (<!-- ... -->) only outside fenced code blocks and inline code spans
+    if (inComment || line.includes("<!--")) {
+      let buf = "";
+      let i = 0;
+      while (i < line.length) {
+        if (inComment) {
+          const endIdx = line.indexOf("-->", i);
+          if (endIdx === -1) {
+            i = line.length;
+          } else {
+            i = endIdx + 3;
+            inComment = false;
+          }
+          continue;
+        }
+
+        if (line[i] === "`") {
+          let tickLen = 0;
+          while (i + tickLen < line.length && line[i + tickLen] === "`") {
+            tickLen += 1;
+          }
+          const closeSeq = "`".repeat(tickLen);
+          let searchFrom = i + tickLen;
+          let closeIdx = -1;
+          while (searchFrom < line.length) {
+            const idx = line.indexOf(closeSeq, searchFrom);
+            if (idx === -1) break;
+            const beforeOk = idx === 0 || line[idx - 1] !== "`";
+            const afterOk = idx + tickLen >= line.length || line[idx + tickLen] !== "`";
+            if (beforeOk && afterOk) {
+              closeIdx = idx;
+              break;
+            }
+            searchFrom = idx + 1;
+          }
+          if (closeIdx !== -1) {
+            buf += line.slice(i, closeIdx + tickLen);
+            i = closeIdx + tickLen;
+            continue;
+          }
+          buf += closeSeq;
+          i += tickLen;
+          continue;
+        }
+
+        if (line.startsWith("<!--", i)) {
+          inComment = true;
+          i += 4;
+          continue;
+        }
+
+        buf += line[i] ?? "";
+        i += 1;
+      }
+      line = buf;
     }
 
     const trimmed = line.trim();
@@ -209,7 +271,9 @@ function markdownToCountableText(markdown: string): string {
       .replace(/(?<=\S)\*+|\*+(?=\S)/g, "")
       .replace(/(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu, "")
       .replace(/\\([!-/:-@[-`{}~])/g, "$1")
-      .replace(/&([a-z]+|#39);/g, (all, name: string) => WORD_ENTITIES[name] ?? all);
+      .replace(/&([a-z]+|#39);/g, (all, name: string) =>
+        Object.hasOwn(WORD_ENTITIES, name) ? (WORD_ENTITIES[name] ?? all) : all,
+      );
 
     if (line.trim()) out.push(line);
   }

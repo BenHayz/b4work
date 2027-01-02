@@ -22,6 +22,38 @@ export interface Job {
   /** Where programs such as `git` are. An app that the system starts doesn't know that by itself. */
   path: string;
   log: string;
+  /** Explicit environment overrides for manual/custom-DB starts (omitted for registered installed-app starts). */
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+const STRIPPED_LAUNCH_ENV_VARS = [
+  "B4WORK_PORT",
+  "B4WORK_HOST",
+  "B4WORK_TOKEN",
+  "B4WORK_URL",
+  "B4WORK_DB_PATH",
+] as const;
+
+/**
+ * Builds the environment passed to `thisComputer.launch()`. Strips ambient `B4WORK_*` connection
+ * overrides by default so registered installed-app starts on Windows and non-systemd Linux never
+ * inherit a caller shell's custom port, host, token, URL, or DB path.
+ */
+export function buildLaunchEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv?: Readonly<Record<string, string | undefined>>,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of STRIPPED_LAUNCH_ENV_VARS) {
+    delete env[key];
+  }
+  if (extraEnv) {
+    for (const [key, value] of Object.entries(extraEnv)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
+  return env;
 }
 
 /** How B4Work keeps running without a window. Every system has its own way to do that. */
@@ -58,12 +90,13 @@ export const thisComputer: Computer = {
     });
     return { ok: status === 0, output: error?.message ?? stdout + stderr };
   },
-  launch({ node, command, log }) {
+  launch({ node, command, log, env }) {
     mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
     const output = openSync(log, "a");
     const child = spawn(node, [command, "serve"], {
       cwd: homedir(),
       detached: true,
+      env: buildLaunchEnv(process.env, env),
       stdio: ["ignore", output, output],
       windowsHide: true,
     });
@@ -184,8 +217,14 @@ StandardError=append:${plain(job.log)}
 WantedBy=default.target
 `,
       );
-      systemctl("daemon-reload");
-      systemctl("enable", unit);
+      try {
+        mustRun(computer, "systemctl", ["--user", "daemon-reload"]);
+        mustRun(computer, "systemctl", ["--user", "enable", unit]);
+      } catch (err) {
+        putBack();
+        systemctl("daemon-reload");
+        throw err;
+      }
       return () => {
         if (isNew) return unregister();
         putBack();
@@ -223,6 +262,12 @@ export function startedByHand(computer: Computer, job: Job): Background {
   };
 }
 
+function parseWindowsRunValue(output: string): { type: string; value: string } | null {
+  const match = /^\s*B4Work\s+(REG_(?:EXPAND_)?SZ)\s+(.+?)\r?$/m.exec(output);
+  if (!match?.[1] || !match[2]) return null;
+  return { type: match[1], value: match[2].trimEnd() };
+}
+
 /** Uses the list of programs that start at login. A scheduled task would need an administrator. */
 function windows(computer: Computer, job: Job): Background {
   const entry = ["HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "B4Work"];
@@ -233,11 +278,19 @@ function windows(computer: Computer, job: Job): Background {
     startsAtLogin: true,
     isRegistered,
     register() {
-      const isNew = !isRegistered();
+      const existing = computer.run("reg", ["query", ...entry]);
+      const isNew = !existing.ok;
+      const previous = existing.ok ? parseWindowsRunValue(existing.output) : null;
       const command = `"${job.node}" "${job.command}" start --no-wait`;
       mustRun(computer, "reg", ["add", ...entry, "/t", "REG_SZ", "/d", command, "/f"]);
       return () => {
-        if (isNew) unregister();
+        if (isNew) {
+          unregister();
+          return;
+        }
+        if (previous && previous.value !== command) {
+          computer.run("reg", ["add", ...entry, "/t", previous.type, "/d", previous.value, "/f"]);
+        }
       };
     },
     unregister,

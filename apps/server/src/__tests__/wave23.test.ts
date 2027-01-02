@@ -198,10 +198,13 @@ describe("Wave 23 (v1.6.0) server security", () => {
           .status,
       ).toBe(200);
 
-      // The session is cookie-only, and dies with the process that issued it
+      // The session is cookie-only, and dies with the process that issued it; /api/stream also refuses ?token=
       expect((await app.request("/api/health", { headers: bearer(session) })).status).toBe(401);
       expect(
         (await app.request(`/api/stream?token=${session}`, { headers: { host: HOST } })).status,
+      ).toBe(401);
+      expect(
+        (await app.request(`/api/stream?token=${HUMAN_TOKEN}`, { headers: { host: HOST } })).status,
       ).toBe(401);
       const restarted = makeApp({ webDistDir: dist });
       expect(
