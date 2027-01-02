@@ -3,6 +3,7 @@ import {
   type PageKind,
   type PinEntityType,
   type PinnedEntry,
+  type ReorderPinsInput,
   type SmartView,
   type Space,
   type TogglePinInput,
@@ -350,7 +351,7 @@ export function togglePin(
       if (liveRefs.length >= MAX_PINNED_ENTRIES) {
         throw new B4WorkError(
           "VALIDATION",
-          `Maximum of ${MAX_PINNED_ENTRIES} pinned entries reached. Unpin one first.`,
+          `You can keep up to ${MAX_PINNED_ENTRIES} things in the sidebar. Remove one first.`,
         );
       }
 
@@ -504,7 +505,7 @@ export function applyPinPatchReverse(
   if (liveRefs.length >= MAX_PINNED_ENTRIES) {
     throw new B4WorkError(
       "CONFLICT",
-      `Can't pin "${title}" back: there are already ${MAX_PINNED_ENTRIES} pinned items in the sidebar. Unpin one first.`,
+      `Can't keep "${title}" in the sidebar again: there are already ${MAX_PINNED_ENTRIES} things in the sidebar. Remove one first.`,
     );
   }
 
@@ -520,4 +521,153 @@ export function applyPinPatchReverse(
   const nextRefs = [...refs];
   nextRefs.splice(desiredIndex, 0, { entityType, id, pinnedAt });
   saveRawPinRefs(ctx, nextRefs);
+}
+
+interface PinOrderKey {
+  entityType: PinEntityType;
+  id: string;
+}
+
+function pinKey(ref: { entityType: PinEntityType; id: string }): string {
+  return `${ref.entityType}:${ref.id}`;
+}
+
+function readPinOrderList(raw: unknown): PinOrderKey[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: PinOrderKey[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const entityType = obj.entityType;
+    const id = obj.id;
+    if (
+      (entityType !== "item" && entityType !== "page" && entityType !== "smart_view") ||
+      typeof id !== "string" ||
+      !id.trim()
+    ) {
+      continue;
+    }
+    const key = `${entityType}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ entityType, id });
+  }
+  return out;
+}
+
+/** Places matching `orderedKeys` into the slots currently held by those keys, keeping hidden refs in place. */
+function reorderRefsKeepingOthersInPlace(
+  refs: readonly RawPinRef[],
+  orderedKeys: readonly PinOrderKey[],
+): RawPinRef[] {
+  const refByKey = new Map(refs.map((r) => [pinKey(r), r]));
+  const requested: RawPinRef[] = [];
+  const requestedKeys = new Set<string>();
+  for (const item of orderedKeys) {
+    const key = pinKey(item);
+    if (requestedKeys.has(key)) continue;
+    const existing = refByKey.get(key);
+    if (!existing) continue;
+    requestedKeys.add(key);
+    requested.push(existing);
+  }
+  if (requested.length <= 1) return [...refs];
+
+  let cursor = 0;
+  return refs.map((ref) => {
+    if (!requestedKeys.has(pinKey(ref))) return ref;
+    const replacement = requested[cursor];
+    cursor += 1;
+    return replacement ?? ref;
+  });
+}
+
+export function reorderPins(
+  ctx: CoreContext,
+  input: ReorderPinsInput,
+  options: MutationOptions = {},
+): { pins: PinnedEntry[] } {
+  if (options.actor?.type === "agent") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may modify pinned favorites");
+  }
+
+  return ctx.conn.transaction(() => {
+    const refs = loadRawPinRefs(ctx);
+    if (refs.length <= 1) {
+      return { pins: listHydratedPins(ctx) };
+    }
+
+    const nextRefs = reorderRefsKeepingOthersInPlace(refs, input.pins);
+    const changed = refs.some((ref, idx) => {
+      const next = nextRefs[idx];
+      return !next || pinKey(ref) !== pinKey(next);
+    });
+    if (!changed) {
+      return { pins: listHydratedPins(ctx) };
+    }
+
+    saveRawPinRefs(ctx, nextRefs);
+    ctx.recordEvent({
+      options,
+      action: "pins.reordered",
+      entityType: "pin",
+      entityId: "pins",
+      summary: "Changed the order in the sidebar",
+      patchBefore: { order: refs.map(({ entityType, id }) => ({ entityType, id })) },
+      patchAfter: { order: nextRefs.map(({ entityType, id }) => ({ entityType, id })) },
+    });
+
+    return { pins: listHydratedPins(ctx) };
+  });
+}
+
+function sameOrder(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+export function getPinOrderConflictState(
+  ctx: CoreContext,
+  patchBefore: Record<string, unknown> | null,
+  patchAfter: Record<string, unknown> | null,
+): "revert" | "already_reverted" | "conflict" {
+  const beforeOrder = readPinOrderList(patchBefore?.order);
+  const afterOrder = readPinOrderList(patchAfter?.order);
+  if (!beforeOrder || !afterOrder) return "conflict";
+
+  const refs = loadRawPinRefs(ctx);
+  const currentKeys = new Set(refs.map(pinKey));
+  const beforeSubset = beforeOrder.map(pinKey).filter((k) => currentKeys.has(k));
+  const afterSubset = afterOrder.map(pinKey).filter((k) => currentKeys.has(k));
+  const tracked = new Set(beforeSubset);
+  const currentSubset = refs.map(pinKey).filter((k) => tracked.has(k));
+
+  if (sameOrder(currentSubset, beforeSubset)) return "already_reverted";
+  if (sameOrder(currentSubset, afterSubset)) return "revert";
+  return "conflict";
+}
+
+export function applyPinReorderPatchReverse(
+  ctx: CoreContext,
+  patchBefore: Record<string, unknown> | null,
+  patchAfter: Record<string, unknown> | null,
+): void {
+  const beforeOrder = readPinOrderList(patchBefore?.order);
+  if (!beforeOrder) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this: this sidebar order change was saved without the previous order.",
+    );
+  }
+  const state = getPinOrderConflictState(ctx, patchBefore, patchAfter);
+  if (state === "already_reverted") return;
+  if (state === "conflict") {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo this: you have changed the order in the sidebar since. Undo that first.",
+      { field: "order", entityTitle: "Sidebar" },
+    );
+  }
+  const refs = loadRawPinRefs(ctx);
+  saveRawPinRefs(ctx, reorderRefsKeepingOthersInPlace(refs, beforeOrder));
 }

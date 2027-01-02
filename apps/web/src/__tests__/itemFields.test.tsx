@@ -142,6 +142,21 @@ describe("the fields of an item", () => {
     await screen.findByRole("button", { name: "Add estimate" });
   });
 
+  it("supports multi-day and multi-week estimates above 8 hours (#127)", async () => {
+    const item = await addItem("Renovate bakery", { estimatedMinutes: 600 });
+    await openPanel(item.id);
+    expect(choices("Estimate")[0]).toBe("10h");
+    expect(choices("Estimate")[1]).toContain("2 days (16h)");
+    expect(choices("Estimate")[1]).toContain("3 days (24h)");
+    expect(choices("Estimate")[1]).toContain("1 week (40h)");
+
+    choose("Estimate", "2 days (16h)");
+    await expectSaved(item, { estimatedMinutes: 960 });
+
+    choose("Estimate", "1 week (40h)");
+    await expectSaved(item, { estimatedMinutes: 2400 });
+  });
+
   it("move it to another status and another Space, which can be undone", async () => {
     const [bakery, home] = [await addSpace("Bakery"), await addSpace("Home")];
     const { label } = await api.createLabel({ spaceId: bakery.id, name: "big", color: "#10b981" });

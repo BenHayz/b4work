@@ -488,11 +488,11 @@ describe("the comments about an item", () => {
     await openPanel(item.id);
     click("Show history");
     const moreBtn = await screen.findByRole("button", { name: "Show earlier changes" });
-    expect(screen.queryByText('Created task "Evolving task"')).toBeNull();
+    expect(screen.queryByText('Added "Evolving task"')).toBeNull();
 
     await waitFor(() => expect((moreBtn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(moreBtn);
-    await screen.findByText('Created task "Evolving task"');
+    await screen.findByText('Added "Evolving task"');
     expect(screen.queryByRole("button", { name: "Show earlier changes" })).toBeNull();
   });
 

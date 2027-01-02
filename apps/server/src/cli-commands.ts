@@ -20,8 +20,10 @@ import {
   actorName,
   agentName,
   agentRefName,
+  B4WORK_VERSION,
   type BackupOffsiteConfig,
   type BlockedState,
+  type BuildInfo,
   buildItemHandoffPrompt,
   CreateItemInputSchema,
   type Cycle,
@@ -35,6 +37,7 @@ import {
   type FocusSession,
   focusPausedMinutes,
   formatBulkEndedRepeatNote,
+  formatDisplayVersion,
   formatDuration,
   formatHumanDateKey,
   formatProposalDiffLines,
@@ -111,6 +114,7 @@ import {
   verifyFts5Tables,
   verifySqliteBackup,
 } from "@b4work/core";
+import { readBuildInfo } from "./buildInfo.ts";
 import {
   type CliConnectionArgs,
   type CliConnectionInfo,
@@ -2145,6 +2149,8 @@ export interface DoctorCheck {
 
 export interface DoctorReport {
   ok: boolean;
+  version: string;
+  build?: BuildInfo | null;
   dbPath: string;
   checks: DoctorCheck[];
 }
@@ -2225,6 +2231,7 @@ export function inspectWorkspaceHealth(
     allowCowClone?: boolean;
     maxWalBytes?: number;
     maxShmBytes?: number;
+    buildInfo?: BuildInfo | null;
   } = {},
 ): DoctorReport {
   const absDb = resolve(dbPath);
@@ -2680,24 +2687,29 @@ export function inspectWorkspaceHealth(
   }
 
   const ok = !checks.some((c) => c.status === "fail");
-  return { ok, dbPath: absDb, checks };
+  const build = options.buildInfo !== undefined ? options.buildInfo : readBuildInfo();
+  return { ok, version: B4WORK_VERSION, ...(build ? { build } : {}), dbPath: absDb, checks };
 }
 
 export function runDoctorCommand(args: {
   dbPath: string;
   json?: boolean;
   now?: Date;
+  buildInfo?: BuildInfo | null;
   io?: CliIo;
 }): number {
   const io = createTerminalIo(args.io);
-  const report = inspectWorkspaceHealth(args.dbPath, args.now);
+  const report = inspectWorkspaceHealth(args.dbPath, args.now, {
+    ...(args.buildInfo !== undefined ? { buildInfo: args.buildInfo } : {}),
+  });
 
   if (args.json) {
     io.json(report);
     return report.ok ? 0 : 1;
   }
 
-  io.stdout(`B4Work Doctor — ${report.dbPath}\n\n`);
+  const displayVersion = formatDisplayVersion(report.version, report.build);
+  io.stdout(`B4Work ${displayVersion} — ${report.dbPath}\n\n`);
   for (const check of report.checks) {
     const badge = check.status === "ok" ? "[OK]  " : check.status === "warn" ? "[WARN]" : "[FAIL]";
     io.stdout(`${badge} ${check.label}: ${check.detail}\n`);

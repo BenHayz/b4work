@@ -1,6 +1,6 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { B4WORK_VERSION, DEFAULT_DAEMON_PORT } from "@b4work/contracts";
+import { DEFAULT_DAEMON_PORT } from "@b4work/contracts";
 import {
   B4WorkCore,
   classifyStorageError,
@@ -13,6 +13,7 @@ import {
 import { serve } from "@hono/node-server";
 import { agentConnections, agentServerFor } from "./agentConnections.ts";
 import { createApp } from "./app.ts";
+import { currentDisplayVersion } from "./buildInfo.ts";
 import { assertNotInstalledFromCheckout } from "./checkoutGuard.ts";
 import { formatHttpHost, parseDaemonPort } from "./daemonDiscovery.ts";
 import { createDaemonShutdownController } from "./daemonShutdown.ts";
@@ -244,7 +245,9 @@ const server = serve({ fetch: app.fetch, port, hostname: bindHostname }, (info) 
   if (process.stdout.isTTY) {
     console.log(`B4Work is running at ${url}\nPress Ctrl-C to stop it.`);
   } else {
-    console.log(`${new Date().toISOString()} B4Work ${B4WORK_VERSION} is running at ${url}`);
+    console.log(
+      `${new Date().toISOString()} B4Work ${currentDisplayVersion()} is running at ${url}`,
+    );
   }
   // Not before: a daemon that finds its port in use must leave these to the other one
   try {

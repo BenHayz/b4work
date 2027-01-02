@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(43);
+      expect(liveMigs).toBe(44);
       // Verify core:33 enforced strict Space root (zero null space_id or list_id)
       expect(
         (

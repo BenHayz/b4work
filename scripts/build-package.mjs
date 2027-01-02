@@ -17,7 +17,11 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { B4WORK_VERSION, normalizeGithubRepo } from "../packages/contracts/src/index.ts";
+import {
+  B4WORK_VERSION,
+  formatDisplayVersion,
+  normalizeGithubRepo,
+} from "../packages/contracts/src/index.ts";
 
 const root = join(import.meta.dirname, "..");
 const out = join(root, "dist/b4work");
@@ -117,8 +121,37 @@ function detectReleaseRepository() {
   }
 }
 
+/**
+ * Detects commit SHA and date for non-release builds. Returns null when HEAD is a clean
+ * checkout tagged with `v<version>` (an official release) or when git metadata is unavailable.
+ */
+export function detectBuildInfo(rootDir = root, version = B4WORK_VERSION) {
+  const git = (args) =>
+    execFileSync("git", args, {
+      cwd: rootDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  try {
+    const commit = git(["rev-parse", "--short=7", "HEAD"]);
+    const date = git(["show", "-s", "--format=%cs", "HEAD"]);
+    if (!commit || !date) return null;
+    const tags = git(["tag", "--points-at", "HEAD"])
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const isDirty = git(["status", "--porcelain"]).length > 0;
+    if (tags.includes(`v${version}`) && !isDirty) {
+      return null;
+    }
+    return { commit, date };
+  } catch {
+    return null;
+  }
+}
+
 /** Builds the published package.json manifest for `dist/b4work` (GitHub Release tarball and npm). */
-export function buildReleaseManifest({ version, engines, repository }) {
+export function buildReleaseManifest({ version, engines, repository, build = null }) {
   return {
     name: "b4work",
     version,
@@ -143,6 +176,7 @@ export function buildReleaseManifest({ version, engines, repository }) {
     type: "module",
     bin: { b4work: "b4work.mjs" },
     engines,
+    ...(build ? { b4workBuild: build } : {}),
   };
 }
 
@@ -185,9 +219,15 @@ async function buildPackage() {
 
   const { engines } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const repository = detectReleaseRepository();
-  const manifest = buildReleaseManifest({ version: B4WORK_VERSION, engines, repository });
+  const buildInfo = detectBuildInfo(root, B4WORK_VERSION);
+  const manifest = buildReleaseManifest({
+    version: B4WORK_VERSION,
+    engines,
+    repository,
+    build: buildInfo,
+  });
   writeFileSync(join(out, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  console.log(`B4Work ${B4WORK_VERSION} is in ${out}`);
+  console.log(`B4Work ${formatDisplayVersion(B4WORK_VERSION, buildInfo)} is in ${out}`);
 }
 
 /** Compares paths after following symlinks so invoking via a symlink still runs the CLI entrypoint. */

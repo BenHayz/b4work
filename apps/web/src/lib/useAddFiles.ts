@@ -1,4 +1,4 @@
-import { fileMarkdown } from "@b4work/contracts/files";
+import { fileMarkdown, isPicture } from "@b4work/contracts/files";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -28,10 +28,8 @@ export interface AddedToText {
   };
 }
 
-/**
- * Takes files into a text with Markdown. They can be pasted, dropped, or picked. In a text box they
- * go where the cursor is, and to the end of a text without one.
- */
+const TRAILING_PICTURE_RE = /!\[[^\]]*\]\([^)\n]+\)[ \t]*(\n?)[ \t]*$/;
+const LEADING_PICTURE_RE = /^[ \t]*(\n?)[ \t]*!\[[^\]]*\]\([^)\n]+\)/;
 export function useAddFiles(options: {
   value: string;
   onChange: (value: string) => void;
@@ -69,8 +67,16 @@ export function useAddFiles(options: {
       pushToast({ tone: "error", message: "You left before the file was there. Add it again." });
       return;
     }
-    const markdown = added.map(fileMarkdown).join("\n");
-    if (cursor) insertAt(cursor, markdown);
+    const markdown = added.reduce((acc, file, index) => {
+      const chunk = fileMarkdown(file);
+      if (index === 0) return chunk;
+      const prev = added[index - 1];
+      const sep = prev && isPicture(prev.address) && isPicture(file.address) ? "\n\n" : "\n";
+      return `${acc}${sep}${chunk}`;
+    }, "");
+    const startsWithPicture = isPicture(added[0]?.address ?? "");
+    const endsWithPicture = isPicture(added[added.length - 1]?.address ?? "");
+    if (cursor) insertAt(cursor, markdown, { startsWithPicture, endsWithPicture });
     else insertAtEnd(markdown);
   }
 
@@ -81,28 +87,39 @@ export function useAddFiles(options: {
   }
 
   /** Puts it where the cursor was, although the text on one side of it can be different by now. */
-  function insertAt(cursor: { before: string; after: string }, markdown: string) {
+  function insertAt(
+    cursor: { before: string; after: string },
+    markdown: string,
+    pictureEdges: { startsWithPicture: boolean; endsWithPicture: boolean },
+  ) {
     const { value: text, onChange } = latestRef.current;
     const input = box();
     const limit =
       latestRef.current.maxLength ?? (input && input.maxLength >= 0 ? input.maxLength : undefined);
-    if (limit !== undefined && text.length + markdown.length > limit) {
-      pushToast({ tone: "error", message: "The text is too long for another file." });
-      return;
-    }
     const place = text.startsWith(cursor.before)
       ? cursor.before.length
       : text.endsWith(cursor.after)
         ? text.length - cursor.after.length
         : text.length;
+    const before = text.slice(0, place);
+    const after = text.slice(place);
+    const prevPic = pictureEdges.startsWithPicture ? TRAILING_PICTURE_RE.exec(before) : null;
+    const nextPic = pictureEdges.endsWithPicture ? LEADING_PICTURE_RE.exec(after) : null;
+    const prefix = prevPic ? (prevPic[1] ? "\n" : "\n\n") : "";
+    const suffix = nextPic ? (nextPic[1] ? "\n" : "\n\n") : "";
+    const inserted = `${prefix}${markdown}${suffix}`;
+    if (limit !== undefined && text.length + inserted.length > limit) {
+      pushToast({ tone: "error", message: "The text is too long for another file." });
+      return;
+    }
     if (!input || input !== document.activeElement) {
-      onChange(text.slice(0, place) + markdown + text.slice(place));
+      onChange(before + inserted + after);
       return;
     }
     // The cursor stays between the same letters, or comes after the file
-    const moved = (at: number) => (at < place ? at : at + markdown.length);
+    const moved = (at: number) => (at < place ? at : at + inserted.length);
     const [from, to] = [moved(input.selectionStart), moved(input.selectionEnd)];
-    replaceInBox(input, { from: place, to: place, insert: markdown });
+    replaceInBox(input, { from: place, to: place, insert: inserted });
     input.setSelectionRange(from, to);
   }
 

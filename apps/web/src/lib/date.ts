@@ -29,11 +29,14 @@ export function formatDay(moment: Date): string {
   return formatHumanDateKey(dateKey);
 }
 
-/** "Dec 22", where nobody needs the weekday. */
-export function formatMonthDay(dateKey: string): string {
+/** "Dec 22", or "Dec 22, 2025" when `todayKey` is given and in another year. */
+export function formatMonthDay(dateKey: string, todayKey?: string): string {
+  const year = Number(dateKey.slice(0, 4));
+  const currentYear = todayKey ? Number(todayKey.slice(0, 4)) : 0;
   return new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
+    ...(year && currentYear && year !== currentYear ? { year: "numeric" } : {}),
   });
 }
 
@@ -96,6 +99,17 @@ export function formatTime(moment: Date, options?: { seconds?: boolean }): strin
     minute: "2-digit",
     ...(options?.seconds ? { second: "2-digit" } : {}),
   });
+}
+
+/** Accessible default description for a pasted screenshot, e.g. "Screenshot from Dec 25, 7:52 PM". */
+export function defaultScreenshotDescription(moment: Date = new Date()): string {
+  const day = moment
+    .toLocaleDateString("en-US", { month: "short", day: "numeric" })
+    .replace(/\s+/g, " ");
+  const time = moment
+    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+    .replace(/\s+/g, " ");
+  return `Screenshot from ${day}, ${time}`;
 }
 
 /** "Today, 9:12 AM", or "Tue, Dec 22, 2:05 PM". */

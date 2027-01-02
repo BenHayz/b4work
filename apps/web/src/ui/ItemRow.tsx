@@ -91,7 +91,23 @@ export function ItemRow(props: {
               ? `${props.titlePrefix ? `${props.titlePrefix} ` : ""}${props.displayTitle ?? item.title}, part of ${item.parentTitle}`
               : undefined
           }
-          onClick={props.onOpen}
+          onClick={(e) => {
+            if (selection?.isSelecting) selection.toggleItem(item.id, e.shiftKey);
+            else props.onOpen();
+          }}
+          onKeyDown={(e) => {
+            if (
+              selection?.isSelecting &&
+              e.key === "Enter" &&
+              !e.altKey &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              !e.shiftKey
+            ) {
+              e.preventDefault();
+              props.onOpen();
+            }
+          }}
           {...props.dragListeners}
           className={`touch-manipulation max-w-full min-w-[min(100%,9rem)] flex-auto py-[0.3125rem] text-left text-sm focus-visible:outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
@@ -119,10 +135,20 @@ export function ItemRow(props: {
           </div>
         )}
       </div>
-      {isNear && props.children && (
+      {isNear && (props.children || selection?.isSelecting) && (
         <div
           className={`${ROW_CONTROL} ml-auto flex min-h-7.5 flex-wrap items-center justify-end gap-1.5`}
         >
+          {selection?.isSelecting && (
+            <button
+              type="button"
+              aria-label={`Open "${item.title}"`}
+              onClick={props.onOpen}
+              className="rounded px-1.5 py-0.5 text-2xs font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Open
+            </button>
+          )}
           {props.children}
         </div>
       )}

@@ -135,7 +135,7 @@ describe("HTTP & MCP endpoints for partial batch undo (#260) and non-undoable ‚å
       core.updateItem(fullB.id, { description: "User notes" });
 
       const undone = await agent.use("undo_batch");
-      expect(undone.undone).toEqual(['Created task "Untouched"']);
+      expect(undone.undone).toEqual(['Added "Untouched"']);
       expect(undone.keptCreated).toEqual([
         expect.objectContaining({
           title: "Shelf plan",

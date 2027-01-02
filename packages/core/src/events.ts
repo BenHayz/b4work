@@ -73,6 +73,7 @@ import {
   mapEventRow,
   NON_UNDOABLE_USER_ACTIONS,
   type NonUndoableActionMeta,
+  normalizeEventSummary,
   omitLargeStrings,
   safeJsonParse,
 } from "./mappers.ts";
@@ -88,7 +89,13 @@ import {
   getUserPageTemplateRaw,
   PAGE_TEMPLATE_PATCH_KEYS,
 } from "./pageTemplates.ts";
-import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
+import {
+  applyPinPatchReverse,
+  applyPinReorderPatchReverse,
+  getPinOrderConflictState,
+  isEntityPinned,
+  resolvePinTitle,
+} from "./pins.ts";
 import {
   applySmartViewPatchReverse,
   getSmartViewRaw,
@@ -294,7 +301,7 @@ export function listSlimEventsAfter(
     action: r.action,
     entityType: r.entity_type,
     entityId: r.entity_id,
-    summary: r.summary,
+    summary: normalizeEventSummary(r.summary, r.entity_type, r.action),
     actorType: r.actor_type as Actor["type"],
     createdAt: r.created_at,
   }));
@@ -1117,7 +1124,15 @@ function undoEventRow(
         applySpacesOrderPatchReverse(ctx, patchBefore, patchAfter);
         break;
       case "pin":
-        applyPinPatchReverse(ctx, row.entity_id, patchBefore, patchAfter);
+        if (
+          row.action === "pins.reordered" ||
+          row.entity_id === "pins" ||
+          Array.isArray(patchBefore?.order)
+        ) {
+          applyPinReorderPatchReverse(ctx, patchBefore, patchAfter);
+        } else {
+          applyPinPatchReverse(ctx, row.entity_id, patchBefore, patchAfter);
+        }
         break;
       default:
         throw new B4WorkError("VALIDATION", "This kind of change can't be undone.");
@@ -1924,7 +1939,14 @@ function uniformSpaceSuffix(
 }
 
 /** What a batch did, in the words of the change that the others go with. */
-function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSummaryLookup): string {
+function summarizeBatch(
+  rawRows: ReadonlyArray<BatchSummaryRow>,
+  lookup?: BatchSummaryLookup,
+): string {
+  const rows = rawRows.map((row) => ({
+    ...row,
+    summary: normalizeEventSummary(row.summary, row.entityType ?? "", row.action ?? ""),
+  }));
   const [first] = rows;
   const last = rows.at(-1);
   if (!first || !last) return "batch";
@@ -1987,7 +2009,11 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
 
   // Completing a repeating item creates the next occurrence (and its subtasks) in the same batch
   const completedMatch = /^(?:Finished|Updated) "(.+)"$/.exec(firstEntity.summary);
-  if (completedMatch && secondEntity.summary === `Created task "${completedMatch[1]}"`) {
+  if (
+    completedMatch &&
+    (secondEntity.summary === `Added "${completedMatch[1]}"` ||
+      secondEntity.summary === `Created task "${completedMatch[1]}"`)
+  ) {
     const extraSubtasks = entityRows.filter(
       (r, index) => index >= 2 && r.action !== "today.reordered",
     ).length;
@@ -2182,7 +2208,7 @@ export function undoLatestUserAction(
         const summaryRows = (
           isApproval ? batchRows.filter((r) => r.action === row.action) : batchRows
         ).map((r) => ({
-          summary: r.summary,
+          summary: normalizeEventSummary(r.summary, r.entity_type, r.action),
           action: r.action,
           entityType: r.entity_type,
           actorType: r.actor_type,
@@ -2688,6 +2714,26 @@ export function resolveEntitySpaceIds(
       );
     }
     case "pin": {
+      if (entityId === "pins") {
+        const order =
+          (patches?.patchAfter?.order as unknown) ?? (patches?.patchBefore?.order as unknown);
+        if (Array.isArray(order) && order.length > 0) {
+          const spaceIds = new Set<string | null>();
+          for (const entry of order) {
+            if (!entry || typeof entry !== "object") continue;
+            const obj = entry as Record<string, unknown>;
+            const t = obj.entityType;
+            const id = obj.id;
+            if ((t === "item" || t === "page" || t === "smart_view") && typeof id === "string") {
+              for (const sid of resolveEntitySpaceIds(ctx, t, id, undefined, cache)) {
+                spaceIds.add(sid);
+              }
+            }
+          }
+          if (spaceIds.size > 0) return Array.from(spaceIds);
+        }
+        return [null];
+      }
       const rawTargetType =
         (patches?.patchAfter?.entityType as unknown) ??
         (patches?.patchBefore?.entityType as unknown);
@@ -2918,6 +2964,9 @@ function resolveEventEntityMeta(
     }
   }
   if (row.entity_type === "pin") {
+    if (row.entity_id === "pins") {
+      return { title: "Sidebar" };
+    }
     const patch = safeJsonParse<Record<string, unknown> | null>(
       row.patch_after_json ?? row.patch_before_json ?? "null",
       null,
@@ -4229,6 +4278,28 @@ function planBatchEvent(
   }
 
   // 6. Sidebar pins
+  if (
+    (row.action === "pins.reordered" ||
+      (row.entity_type === "pin" &&
+        (row.entity_id === "pins" || Array.isArray(patchBefore?.order)))) &&
+    patchBefore &&
+    patchAfter
+  ) {
+    const state = getPinOrderConflictState(ctx, patchBefore, patchAfter);
+    if (state === "already_reverted") return { kind: "already_reverted" };
+    if (state === "conflict") {
+      return {
+        kind: "skipped",
+        item: {
+          id: row.entity_id,
+          entityType: "pin",
+          title: "Sidebar",
+          reason: "You have changed the order in the sidebar since, so it stays as it is",
+        },
+      };
+    }
+    return { kind: "revert_full" };
+  }
   if ((row.action === "pin.added" || row.action === "pin.removed") && patchBefore) {
     const rawType = patchBefore.entityType ?? patchAfter?.entityType;
     if (rawType === "item" || rawType === "page" || rawType === "smart_view") {

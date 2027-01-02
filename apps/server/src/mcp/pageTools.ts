@@ -50,7 +50,7 @@ export const listPages = defineTool({
     space: name().nullable().optional().describe("null: only outside of Spaces"),
     itemId: name().optional().describe("Only pages of this item"),
     limit: z.number().int().min(1).max(200).optional().describe("50 unless you say otherwise"),
-    offset: z.number().int().min(0).optional(),
+    offset: z.number().int().min(0).max(1_000_000).optional(),
   },
   async run({ query, space, itemId, limit = 50, offset = 0 }, { api }) {
     const names = await Names.load(api);
@@ -100,6 +100,30 @@ async function findPageToRead(
   throw new Error(`There is no daily log for ${dailyLog}${where} yet.`);
 }
 
+export async function readPage(api: AgentApi, pageId: string) {
+  const page = await findPage(api, pageId);
+  const [names, links, mentionedItems] = await Promise.all([
+    Names.load(api),
+    api.get<PageBacklinksResponse>(path`/api/pages/${page.id}/backlinks`),
+    resolveMentionedItems(api, [page.contentMd]),
+  ]);
+  const linksTo = links.outgoing.flatMap(({ pageId: id, resolvedTitle }) =>
+    id ? { id: shortId(id), title: resolvedTitle ? cleanLine(resolvedTitle) : resolvedTitle } : [],
+  );
+  const linkedFrom = links.backlinks.slice(0, MAX_LINKS).map(({ entityType, id, title }) => ({
+    kind: entityType,
+    id: shortId(id),
+    title: cleanLine(title),
+  }));
+  return {
+    ...describePage(page, names),
+    text: cleanText(expandItemMentionsForAgent(page.contentMd, mentionedItems)),
+    linksTo,
+    linkedFrom,
+    version: page.version,
+  };
+}
+
 export const getPage = defineTool({
   name: "b4work_get_page",
   title: "Read a page",
@@ -141,6 +165,17 @@ export const getPage = defineTool({
       (input.fromLine !== undefined || input.lines !== undefined)
     ) {
       throw new Error("Use either heading, or fromLine and lines, not both.");
+    }
+    if (
+      input.pageId !== undefined &&
+      input.dailyLog === undefined &&
+      input.space === undefined &&
+      !input.outline &&
+      input.heading === undefined &&
+      input.fromLine === undefined &&
+      input.lines === undefined
+    ) {
+      return readPage(api, input.pageId);
     }
     const { page, names: preloadedNames } = await findPageToRead(api, input);
     const [names, links] = await Promise.all([

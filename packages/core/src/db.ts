@@ -2770,6 +2770,138 @@ const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    namespace: "core",
+    id: 34,
+    name: "wider_estimated_minutes",
+    disableForeignKeys: true,
+    sql: `
+      DROP TRIGGER IF EXISTS items_ai;
+      DROP TRIGGER IF EXISTS items_ad;
+      DROP TRIGGER IF EXISTS items_au;
+
+      CREATE TABLE items_new (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        type TEXT NOT NULL DEFAULT 'task'
+          CHECK (type IN ('task', 'intake', 'goal', 'habit')),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status_id TEXT REFERENCES statuses(id) ON DELETE RESTRICT,
+        priority TEXT NOT NULL DEFAULT 'none'
+          CHECK (priority IN ('none', 'low', 'medium', 'high', 'urgent')),
+        waiting_on TEXT
+          CHECK (waiting_on IS NULL OR waiting_on IN ('me', 'agent', 'other', 'date')),
+        waiting_note TEXT,
+        agent_ref TEXT,
+        repeat_rule_json TEXT,
+        list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        cycle_id TEXT REFERENCES cycles(id) ON DELETE SET NULL,
+        label_ids_json TEXT NOT NULL DEFAULT '[]',
+        blocked_by_ids_json TEXT NOT NULL DEFAULT '[]',
+        scheduled_for TEXT,
+        due_at TEXT,
+        estimated_minutes INTEGER
+          CHECK (estimated_minutes IS NULL OR estimated_minutes BETWEEN 1 AND 24000),
+        day_slot TEXT
+          CHECK (day_slot IS NULL OR day_slot IN ('morning', 'afternoon', 'evening')),
+        parent_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        position TEXT NOT NULL DEFAULT 'aV',
+        sibling_position TEXT,
+        fields_json TEXT NOT NULL DEFAULT '{}',
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL DEFAULT 'user'
+          CHECK (source IN ('user', 'agent', 'sense')),
+        external_ref TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        completed_at TEXT,
+        archived_at TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO items_new (
+        rowid, id, space_id, type, title, description, status_id, priority,
+        waiting_on, waiting_note, agent_ref, repeat_rule_json, list_id, cycle_id,
+        label_ids_json, blocked_by_ids_json, scheduled_for, due_at,
+        estimated_minutes, day_slot, parent_id, position, sibling_position,
+        fields_json, meta_json, source, external_ref, version,
+        completed_at, archived_at, deleted_at, created_at, updated_at
+      )
+      SELECT
+        rowid, id, space_id, type, title, description, status_id, priority,
+        waiting_on, waiting_note, agent_ref, repeat_rule_json, list_id, cycle_id,
+        label_ids_json, blocked_by_ids_json, scheduled_for, due_at,
+        estimated_minutes, day_slot, parent_id, position, sibling_position,
+        fields_json, meta_json, source, external_ref, version,
+        completed_at, archived_at, deleted_at, created_at, updated_at
+      FROM items;
+
+      DROP TABLE items;
+      ALTER TABLE items_new RENAME TO items;
+
+      CREATE INDEX idx_items_space_status_pos
+        ON items(space_id, status_id, position) WHERE deleted_at IS NULL;
+      CREATE INDEX idx_items_scheduled
+        ON items(scheduled_for) WHERE deleted_at IS NULL AND archived_at IS NULL;
+      CREATE INDEX idx_items_list_intake
+        ON items(list_id, scheduled_for) WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL;
+      CREATE UNIQUE INDEX idx_items_external_ref
+        ON items(source, external_ref) WHERE external_ref IS NOT NULL AND deleted_at IS NULL;
+      CREATE INDEX idx_items_waiting_on
+        ON items(waiting_on) WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL;
+      CREATE INDEX idx_items_parent ON items(parent_id);
+      CREATE INDEX idx_items_status_id ON items(status_id);
+      CREATE INDEX idx_items_cycle ON items(cycle_id);
+      CREATE INDEX idx_items_space_id ON items(space_id);
+      CREATE INDEX idx_items_list ON items(list_id);
+      CREATE INDEX idx_items_has_blockers
+        ON items(id) WHERE deleted_at IS NULL AND blocked_by_ids_json != '[]';
+      CREATE INDEX idx_items_completed_at
+        ON items(completed_at)
+        WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NOT NULL;
+      CREATE INDEX idx_items_due_at
+        ON items(due_at)
+        WHERE deleted_at IS NULL AND archived_at IS NULL AND due_at IS NOT NULL;
+      CREATE INDEX idx_items_archived_at
+        ON items(archived_at DESC)
+        WHERE deleted_at IS NULL AND archived_at IS NOT NULL;
+      CREATE INDEX idx_items_deleted_at
+        ON items(deleted_at DESC)
+        WHERE deleted_at IS NOT NULL;
+      CREATE INDEX idx_items_open_agent_ref
+        ON items(updated_at DESC)
+        WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL
+          AND agent_ref IS NOT NULL AND TRIM(agent_ref) != '';
+      CREATE INDEX idx_items_parent_sibling_pos
+        ON items(parent_id, sibling_position)
+        WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+      CREATE INDEX idx_items_updated_id
+        ON items(updated_at DESC, id ASC)
+        WHERE deleted_at IS NULL;
+
+      CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+        INSERT INTO items_fts(rowid, title, description)
+        VALUES (new.rowid, new.title, new.description);
+      END;
+
+      CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+        INSERT INTO items_fts(items_fts, rowid, title, description)
+        VALUES ('delete', old.rowid, old.title, old.description);
+      END;
+
+      CREATE TRIGGER items_au AFTER UPDATE OF title, description ON items
+      WHEN old.title IS NOT new.title OR old.description IS NOT new.description BEGIN
+        INSERT INTO items_fts(items_fts, rowid, title, description)
+        VALUES ('delete', old.rowid, old.title, old.description);
+        INSERT INTO items_fts(rowid, title, description)
+        VALUES (new.rowid, new.title, new.description);
+      END;
+
+      INSERT INTO items_fts(items_fts) VALUES('rebuild');
+    `,
+  },
 ];
 
 /**
@@ -2842,6 +2974,7 @@ export class SqliteConnection {
   private readonly rawExec: DatabaseSync["exec"];
   private readonly rawPrepare: DatabaseSync["prepare"];
   private closed = false;
+  private writeGeneration = 0;
   private scrubTimer: ReturnType<typeof setTimeout> | null = null;
   private scrubPendingVacuum = false;
   private scrubPendingCheckpoint = false;
@@ -2870,21 +3003,33 @@ export class SqliteConnection {
   }
 
   private installTransactionGuards(): void {
+    const MUTATING_EXEC_RE =
+      /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM(?!\s+INTO\b)|REINDEX|ATTACH|DETACH)\b/i;
+
     this.db.exec = ((sql: string) => {
       this.assertTransactionHealthy();
-      return this.rawExec(sql);
+      const res = this.rawExec(sql);
+      if (MUTATING_EXEC_RE.test(sql)) {
+        this.writeGeneration += 1;
+      }
+      return res;
     }) as DatabaseSync["exec"];
 
     this.db.prepare = ((sql: string) => {
       this.assertTransactionHealthy();
       const stmt = this.rawPrepare(sql);
+      const isMutatingSql = MUTATING_EXEC_RE.test(sql);
       const origRun = stmt.run.bind(stmt);
       const origGet = stmt.get.bind(stmt);
       const origAll = stmt.all.bind(stmt);
       const origIterate = stmt.iterate.bind(stmt);
       stmt.run = ((...args: Parameters<typeof stmt.run>) => {
         this.assertTransactionHealthy();
-        return origRun(...args);
+        const res = origRun(...args);
+        if (isMutatingSql || Number(res.changes) > 0) {
+          this.writeGeneration += 1;
+        }
+        return res;
       }) as typeof stmt.run;
       stmt.get = ((...args: Parameters<typeof stmt.get>) => {
         this.assertTransactionHealthy();
@@ -2900,6 +3045,23 @@ export class SqliteConnection {
       }) as typeof stmt.iterate;
       return stmt;
     }) as DatabaseSync["prepare"];
+  }
+
+  /**
+   * Monotonic fingerprint combining in-process writes and SQLite's cross-connection `data_version`
+   * so unchanged databases can safely deduplicate rapid back-to-back backups.
+   */
+  getChangeFingerprint(): string {
+    let dataVersion = 0;
+    try {
+      const row = this.rawPrepare("PRAGMA data_version;").get() as
+        | { data_version?: number }
+        | undefined;
+      dataVersion = Number(row?.data_version ?? 0);
+    } catch {
+      // Ignore pragma errors on exotic handles
+    }
+    return `${this.writeGeneration}:${dataVersion}`;
   }
 
   private isInSqliteTransaction(): boolean {

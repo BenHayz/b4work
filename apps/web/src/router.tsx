@@ -1,4 +1,4 @@
-import type { BootstrapPayload, ModuleId } from "@b4work/contracts";
+import type { BootstrapPayload, Item, ModuleId, Page } from "@b4work/contracts";
 import type { DesktopCaptureDraft } from "@b4work/contracts/desktop";
 import { stripTrackingParams, validateItemLinkUrl } from "@b4work/contracts/itemLinks";
 import { cleanLine, cleanText } from "@b4work/contracts/text";
@@ -16,6 +16,7 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
+import { RotateCcw } from "lucide-react";
 import {
   createContext,
   Suspense,
@@ -38,6 +39,7 @@ import { useFirstStepOpened } from "./lib/useFirstSteps.ts";
 import { reconnectLiveSync, useLiveSync } from "./lib/useLiveSync.ts";
 import { useNotifications } from "./lib/useNotifications.ts";
 import { useOpenPage } from "./lib/useOpenPage.ts";
+import { useRestore } from "./lib/useRestore.ts";
 import {
   getWebModule,
   preloadGlobalModulePath,
@@ -48,8 +50,10 @@ import { findSettingsSection, SETTINGS_SECTIONS } from "./settings/sections.ts";
 import { AppShell, preloadItemPanel, preloadSearchWindow } from "./shell/AppShell.tsx";
 import { DamagedDatabaseScreen, readCorruptDatabaseError } from "./shell/DamagedDatabaseScreen.tsx";
 import { spaceSettingsPath, spaceSettingsSections } from "./space-settings/sections.ts";
+import { Bidi } from "./ui/BidiText.tsx";
 import { SECONDARY_BUTTON } from "./ui/buttonStyles.ts";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
+import { LoadError } from "./ui/LoadError.tsx";
 
 const LazyHistoryView = lazyRetry(() =>
   import("./history/HistoryView.tsx").then((m) => ({ default: m.HistoryView })),
@@ -139,6 +143,12 @@ export async function preloadInitialRoute(
       const view = params.get("view") ?? undefined;
       tasks.push(LazySpaceView.preload(), preloadSpaceView(view));
       if (view === "pages") tasks.push(LazyPageEditor.preload());
+    } else if (/^\/pages\/[^/]+\/?$/.test(pathname)) {
+      const mod = preloadGlobalModulePath("/pages");
+      if (mod) tasks.push(mod);
+      tasks.push(LazyPageEditor.preload());
+    } else if (/^\/items\/[^/]+\/?$/.test(pathname)) {
+      tasks.push(preloadItemPanel());
     } else {
       const mod = preloadGlobalModulePath(pathname);
       if (mod) tasks.push(mod);
@@ -177,6 +187,7 @@ interface RootSearch {
   find?: string;
   heading?: string;
   view?: string;
+  space?: string;
   q?: string;
   cycle?: string;
   habit?: string;
@@ -593,6 +604,30 @@ function ModuleRouteHost(props: { moduleId: ModuleId }) {
   );
 }
 
+function HomeLink(props: { bootstrap: BootstrapPayload }) {
+  const todayEnabled = isModuleOn(props.bootstrap, "today");
+  const firstSpace = activeSpaces(props.bootstrap.spaces)[0];
+  if (todayEnabled) {
+    return (
+      <Link to="/today" className={SECONDARY_BUTTON}>
+        Go to Today
+      </Link>
+    );
+  }
+  if (firstSpace) {
+    return (
+      <Link to="/s/$slug" params={{ slug: firstSpace.space.slug }} className={SECONDARY_BUTTON}>
+        Go to {firstSpace.space.name}
+      </Link>
+    );
+  }
+  return (
+    <Link to="/settings/$section" params={{ section: "modules" }} className={SECONDARY_BUTTON}>
+      Open Settings
+    </Link>
+  );
+}
+
 function SpaceNotFound() {
   return (
     <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
@@ -605,6 +640,323 @@ function SpaceNotFound() {
       </Link>
     </div>
   );
+}
+
+function RouteNotFound() {
+  const { bootstrap } = useShell();
+  return (
+    <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+      <h1 className="text-lg font-semibold text-ink-primary">This page isn't here</h1>
+      <p className="text-sm text-ink-secondary">That address doesn't match anything in B4Work.</p>
+      <div className="flex flex-wrap gap-2">
+        <HomeLink bootstrap={bootstrap} />
+      </div>
+    </div>
+  );
+}
+
+const DIRECT_ID_PREFIX_RE = /^[0-9a-f-]{6,35}$/i;
+const TRASH_ID_PREFIX_RE = /^[0-9a-f-]{6,36}$/i;
+
+type ResolvedDirectTarget<T> =
+  | { kind: "found"; value: T }
+  | { kind: "ambiguous"; matches: T[] }
+  | { kind: "not_found" }
+  | { kind: "module_disabled"; message: string };
+
+function DirectTargetMissing(props: {
+  entityType: "page" | "item";
+  rawId: string;
+  bootstrap: BootstrapPayload;
+}) {
+  const { entityType, rawId, bootstrap } = props;
+  const { restore, isBusy } = useRestore();
+  const canLookupTrash = TRASH_ID_PREFIX_RE.test(rawId.trim());
+  const trash = useQuery({
+    queryKey: queryKeys.trash(entityType, rawId),
+    queryFn: () => api.listTrash({ entityType, idPrefix: rawId.trim().toLowerCase() }),
+    enabled: canLookupTrash,
+  });
+  const entry = trash.data?.entries[0];
+  const noun = entityType === "page" ? "page" : "item";
+
+  return (
+    <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+      <h1 className="text-lg font-semibold text-ink-primary">This {noun} isn't here</h1>
+      {entry ? (
+        <>
+          <p className="text-sm text-ink-secondary">
+            “<Bidi>{entry.title}</Bidi>” is in the trash.
+            {entry.parentSpaceDeleted ? " To get it back, restore its Space first." : ""}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {!entry.parentSpaceDeleted && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => restore(entry)}
+                className={SECONDARY_BUTTON}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Restore
+              </button>
+            )}
+            <Link to="/activity" search={{ section: "trash" }} className={SECONDARY_BUTTON}>
+              Open the trash
+            </Link>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-ink-secondary">
+            It may have been deleted. You can restore it from the trash in the history.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Link to="/activity" search={{ section: "trash" }} className={SECONDARY_BUTTON}>
+              Open the trash
+            </Link>
+            <HomeLink bootstrap={bootstrap} />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function DirectPageRoutePage() {
+  const { pageId } = useParams({ from: "/pages/$pageId" });
+  const search = useSearch({ from: "__root__" });
+  const { bootstrap } = useShell();
+  const trimmed = pageId.trim();
+  const pagesModule = bootstrap.modules.find((m) => m.manifest.id === "pages");
+
+  const resolved = useQuery<ResolvedDirectTarget<Page>>({
+    queryKey: ["direct-page", trimmed],
+    enabled: !bootstrap.isFirstRun && pagesModule?.globalMode !== "disabled",
+    queryFn: async () => {
+      try {
+        const { page } = await api.getPage(trimmed);
+        return { kind: "found", value: page };
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "MODULE_DISABLED") {
+          return { kind: "module_disabled", message: err.message };
+        }
+        if (err instanceof ApiError && err.status === 404) {
+          if (DIRECT_ID_PREFIX_RE.test(trimmed)) {
+            const { pages } = await api.listPages({
+              idPrefix: trimmed.toLowerCase(),
+              limit: 5,
+            });
+            if (pages.length === 1 && pages[0]) return { kind: "found", value: pages[0] };
+            if (pages.length > 1) return { kind: "ambiguous", matches: pages };
+          }
+          return { kind: "not_found" };
+        }
+        throw err;
+      }
+    },
+  });
+
+  if (bootstrap.isFirstRun) return null;
+
+  if (pagesModule?.globalMode === "disabled" || resolved.data?.kind === "module_disabled") {
+    return (
+      <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+        <h1 className="text-lg font-semibold text-ink-primary">Pages is turned off</h1>
+        <p className="text-sm text-ink-secondary">
+          {resolved.data?.kind === "module_disabled"
+            ? resolved.data.message
+            : "Turn Pages on in Settings to open this page."}
+        </p>
+        <Link to="/settings/$section" params={{ section: "modules" }} className={SECONDARY_BUTTON}>
+          Open Modules settings
+        </Link>
+      </div>
+    );
+  }
+
+  if (resolved.isError) {
+    return (
+      <LoadError
+        message={
+          resolved.error instanceof ApiError ? resolved.error.message : "Could not load this page."
+        }
+        onRetry={() => void resolved.refetch()}
+      />
+    );
+  }
+
+  if (!resolved.data) {
+    return <p className="text-sm text-ink-secondary">Loading page…</p>;
+  }
+
+  if (resolved.data.kind === "not_found") {
+    return <DirectTargetMissing entityType="page" rawId={trimmed} bootstrap={bootstrap} />;
+  }
+
+  if (resolved.data.kind === "ambiguous") {
+    const pagesOnEverywhere = Boolean(
+      pagesModule && pagesModule.globalMode === "enabled" && pagesModule.effectiveEnabled,
+    );
+    return (
+      <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+        <h1 className="text-lg font-semibold text-ink-primary">Several pages match this address</h1>
+        <ul className="space-y-2">
+          {resolved.data.matches.map((page) => {
+            const space = bootstrap.spaces.find((s) => s.space.id === page.spaceId);
+            const target =
+              !pagesOnEverywhere && space
+                ? {
+                    to: "/s/$slug" as const,
+                    params: { slug: space.space.slug },
+                    search: { view: "pages", page: page.id },
+                  }
+                : { to: "/pages" as const, search: { page: page.id } };
+            return (
+              <li key={page.id}>
+                <Link {...target} className={SECONDARY_BUTTON}>
+                  <Bidi>{page.title}</Bidi>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
+
+  const page = resolved.data.value;
+  const pageSearch = {
+    page: page.id,
+    ...(search.find ? { find: search.find } : {}),
+    ...(search.heading ? { heading: search.heading } : {}),
+  };
+  const pagesOnEverywhere = Boolean(
+    pagesModule && pagesModule.globalMode === "enabled" && pagesModule.effectiveEnabled,
+  );
+  if (pagesOnEverywhere) {
+    return <Navigate to="/pages" search={pageSearch} replace />;
+  }
+  const space = bootstrap.spaces.find((s) => s.space.id === page.spaceId);
+  if (space?.modules.some((m) => m.manifest.id === "pages" && m.effectiveEnabled)) {
+    return (
+      <Navigate
+        to="/s/$slug"
+        params={{ slug: space.space.slug }}
+        search={{ view: "pages", ...pageSearch }}
+        replace
+      />
+    );
+  }
+  return (
+    <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+      <h1 className="text-lg font-semibold text-ink-primary">Pages is turned off</h1>
+      <p className="text-sm text-ink-secondary">Pages is off where this page lives.</p>
+      <Link to="/settings/$section" params={{ section: "modules" }} className={SECONDARY_BUTTON}>
+        Open Modules settings
+      </Link>
+    </div>
+  );
+}
+
+function DirectItemRoutePage() {
+  const { itemId } = useParams({ from: "/items/$itemId" });
+  const search = useSearch({ from: "__root__" });
+  const { bootstrap } = useShell();
+  const trimmed = itemId.trim();
+
+  const resolved = useQuery<ResolvedDirectTarget<Item>>({
+    queryKey: ["direct-item", trimmed],
+    enabled: !bootstrap.isFirstRun,
+    queryFn: async () => {
+      try {
+        const { item } = await api.getItem(trimmed);
+        return { kind: "found", value: item };
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          if (DIRECT_ID_PREFIX_RE.test(trimmed)) {
+            const { items } = await api.listItems({
+              idPrefix: trimmed.toLowerCase(),
+              includeCompleted: true,
+              includeArchived: true,
+              limit: 5,
+            });
+            if (items.length === 1 && items[0]) return { kind: "found", value: items[0] };
+            if (items.length > 1) return { kind: "ambiguous", matches: items };
+          }
+          return { kind: "not_found" };
+        }
+        throw err;
+      }
+    },
+  });
+
+  if (bootstrap.isFirstRun) return null;
+
+  if (resolved.isError) {
+    return (
+      <LoadError
+        message={
+          resolved.error instanceof ApiError ? resolved.error.message : "Could not load this item."
+        }
+        onRetry={() => void resolved.refetch()}
+      />
+    );
+  }
+
+  if (!resolved.data) {
+    return <p className="text-sm text-ink-secondary">Loading item…</p>;
+  }
+
+  if (resolved.data.kind === "not_found") {
+    return <DirectTargetMissing entityType="item" rawId={trimmed} bootstrap={bootstrap} />;
+  }
+
+  const itemDestination = (item: Item) => {
+    const itemSearch = {
+      item: item.id,
+      ...(search.itemFind ? { itemFind: search.itemFind } : {}),
+    };
+    const space = activeSpaces(bootstrap.spaces).find((s) => s.space.id === item.spaceId);
+    if (space) {
+      return { to: "/s/$slug" as const, params: { slug: space.space.slug }, search: itemSearch };
+    }
+    if (isModuleOn(bootstrap, "today")) {
+      return { to: "/today" as const, search: itemSearch };
+    }
+    const firstSpace = activeSpaces(bootstrap.spaces)[0];
+    if (firstSpace) {
+      return {
+        to: "/s/$slug" as const,
+        params: { slug: firstSpace.space.slug },
+        search: itemSearch,
+      };
+    }
+    return { to: "/activity" as const, search: itemSearch };
+  };
+
+  if (resolved.data.kind === "ambiguous") {
+    return (
+      <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+        <h1 className="text-lg font-semibold text-ink-primary">Several items match this address</h1>
+        <ul className="space-y-2">
+          {resolved.data.matches.map((item) => (
+            <li key={item.id}>
+              <Link {...itemDestination(item)} className={SECONDARY_BUTTON}>
+                <Bidi>{item.title}</Bidi>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  if (resolved.data.kind !== "found") {
+    return <DirectTargetMissing entityType="item" rawId={trimmed} bootstrap={bootstrap} />;
+  }
+
+  return <Navigate {...itemDestination(resolved.data.value)} replace />;
 }
 
 /** Goes somewhere else once a Space is gone. */
@@ -1022,6 +1374,7 @@ const rootRoute = createRootRoute({
     heading:
       typeof search.heading === "string" && search.heading.length > 0 ? search.heading : undefined,
     view: typeof search.view === "string" && search.view.length > 0 ? search.view : undefined,
+    space: typeof search.space === "string" && search.space.length > 0 ? search.space : undefined,
     q: typeof search.q === "string" && search.q.length > 0 ? search.q : undefined,
     cycle: typeof search.cycle === "string" && search.cycle.length > 0 ? search.cycle : undefined,
     habit: typeof search.habit === "string" && search.habit.length > 0 ? search.habit : undefined,
@@ -1139,6 +1492,18 @@ const spaceSettingsSectionRoute = createRoute({
   component: SpaceSettingsRoutePage,
 });
 
+const directPageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/pages/$pageId",
+  component: DirectPageRoutePage,
+});
+
+const directItemRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/items/$itemId",
+  component: DirectItemRoutePage,
+});
+
 // Dynamically derive global module routes from WEB_MODULES
 const moduleRoutes = Object.values(WEB_MODULES).flatMap((mod) => {
   if (!mod.nav || !mod.routeComponent) return [];
@@ -1167,6 +1532,8 @@ const routeTree = rootRoute.addChildren([
   legacySpaceProjectRoute,
   spaceSettingsRoute,
   spaceSettingsSectionRoute,
+  directPageRoute,
+  directItemRoute,
   ...moduleRoutes,
 ]);
 
@@ -1209,7 +1576,7 @@ export function createAppRouter() {
     scrollToTopSelectors: ['[data-scroll-restoration-id="main"]'],
     parseSearch: parseAppSearch,
     stringifySearch: stringifyAppSearch,
-    defaultNotFoundComponent: () => <Navigate to="/" replace />,
+    defaultNotFoundComponent: RouteNotFound,
   });
 }
 

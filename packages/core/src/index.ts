@@ -33,6 +33,7 @@ export type {
   WorkspaceJsonExport,
 } from "./backup.ts";
 export {
+  BACKUP_DEDUP_WINDOW_MS,
   browseBackupsInFolder,
   browseBackupsInFolderAsync,
   buildWorkspaceJsonExport,

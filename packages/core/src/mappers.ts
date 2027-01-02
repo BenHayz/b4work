@@ -361,6 +361,7 @@ export const REVERSIBLE_ACTIONS = new Set([
   "spaces.reordered",
   "pin.added",
   "pin.removed",
+  "pins.reordered",
   "event.undone",
 ]);
 
@@ -372,6 +373,7 @@ const REQUIRES_BEFORE_PATCH_FOR_UNDO = new Set([
   "projects.reordered",
   "pin.added",
   "pin.removed",
+  "pins.reordered",
 ]);
 
 export function isReversibleEvent(
@@ -818,6 +820,22 @@ export function mapItemCommentRow(row: ItemCommentRow): ItemComment {
   };
 }
 
+/** Normalizes older stored History wording so legacy rows read the same as new ones. */
+export function normalizeEventSummary(summary: string, entityType: string, action: string): string {
+  if (entityType === "item" && action === "item.created") {
+    return summary.replace(/^Created (?:task|intake|goal|habit) "/, 'Added "');
+  }
+  if (entityType === "space" && action === "space.created") {
+    return summary.replace(/^Created the Space "/, 'Added Space "');
+  }
+  if (action === "event.undone") {
+    return summary
+      .replace(/^(Undid|Redid): Created (?:task|intake|goal|habit) "/, '$1: Added "')
+      .replace(/^(Undid|Redid): Created the Space "/, '$1: Added Space "');
+  }
+  return summary;
+}
+
 export function mapEventRow(row: EventRow, undoneSeqs: ReadonlySet<number>): EventLogEntry {
   const isUndone = undoneSeqs.has(row.seq);
   const redacted = row.redacted_at !== null && row.redacted_at !== undefined;
@@ -831,7 +849,7 @@ export function mapEventRow(row: EventRow, undoneSeqs: ReadonlySet<number>): Eve
     action: row.action,
     entityType: row.entity_type,
     entityId: row.entity_id,
-    summary: row.summary,
+    summary: normalizeEventSummary(row.summary, row.entity_type, row.action),
     patchBefore: row.patch_before_json ? safeJsonParse(row.patch_before_json, null) : null,
     patchAfter: row.patch_after_json ? safeJsonParse(row.patch_after_json, null) : null,
     undoesSeq: row.undoes_seq,

@@ -22,8 +22,15 @@ import type { PartProps } from "./partProps.ts";
 import { RepeatField } from "./RepeatField.tsx";
 import type { Parts } from "./useParts.ts";
 
-/** In minutes. */
-const ESTIMATES = [5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360, 480];
+/** In minutes (multi-day presets use 8h work days, 5-day work week). */
+const ESTIMATES = [5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360, 480, 960, 1440, 2400];
+
+function formatEstimateOption(minutes: number): string {
+  if (minutes === 960) return "2 days (16h)";
+  if (minutes === 1440) return "3 days (24h)";
+  if (minutes === 2400) return "1 week (40h)";
+  return formatDuration(minutes);
+}
 
 const AT_TIME = "at_time";
 
@@ -341,7 +348,7 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
               <option value="">None</option>
               {estimates.map((minutes) => (
                 <option key={minutes} value={minutes}>
-                  {formatDuration(minutes)}
+                  {formatEstimateOption(minutes)}
                 </option>
               ))}
             </QuietSelect>

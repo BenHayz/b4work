@@ -105,6 +105,7 @@ import type {
   ReorderHabitsInput,
   ReorderItemsInput,
   ReorderListsInput,
+  ReorderPinsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
@@ -1415,6 +1416,10 @@ export class B4WorkCore {
     options: MutationOptions = {},
   ): { pinned: boolean; pins: PinnedEntry[] } {
     return pinsDomain.togglePin(this.ctx, input, options);
+  }
+
+  reorderPins(input: ReorderPinsInput, options: MutationOptions = {}): { pins: PinnedEntry[] } {
+    return pinsDomain.reorderPins(this.ctx, input, options);
   }
 
   // -------------------------------------------------------------------------

@@ -12,6 +12,7 @@ import {
   type ItemPriority,
   ItemPrioritySchema,
   inferItemLinkKind,
+  MAX_ESTIMATED_MINUTES,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINKS,
   normalizeDueAtToDayIso,
@@ -2655,8 +2656,8 @@ export function importVaultMirror(
               : typeof rawEst === "string" && /^\d+$/.test(rawEst.trim())
                 ? Number(rawEst.trim())
                 : Number.NaN;
-          if (!Number.isInteger(parsedEst) || parsedEst < 1 || parsedEst > 480) {
-            metaError = `Invalid estimate_min "${String(rawEst)}" (expected integer 1-480)`;
+          if (!Number.isInteger(parsedEst) || parsedEst < 1 || parsedEst > MAX_ESTIMATED_MINUTES) {
+            metaError = `Invalid estimate_min "${String(rawEst)}" (expected integer 1-${MAX_ESTIMATED_MINUTES})`;
           } else if (parsedEst !== existing.estimatedMinutes) {
             itemPatch.estimatedMinutes = parsedEst;
             metaChanged = true;

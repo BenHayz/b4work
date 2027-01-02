@@ -156,7 +156,10 @@ function DailyBackupCard(props: {
         <button
           type="button"
           disabled={backUp.isPending}
-          onClick={() => backUp.mutate()}
+          onClick={(event) => {
+            if (event.detail > 1 || backUp.isPending) return;
+            backUp.mutate();
+          }}
           className={PRIMARY_BUTTON}
         >
           {backUp.isPending ? "Backing up…" : "Back up now"}
