@@ -14,7 +14,7 @@ import type {
 } from "@b4work/contracts";
 import { readSpaceSavedViews } from "@b4work/contracts/itemFilters";
 import { STATUS_KINDS } from "@b4work/contracts/statuses";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import {
   ACTIVITY_WINDOWS,
@@ -154,6 +154,8 @@ export function useSpaceFilters(
     cyclesLoaded?: boolean;
     lists?: readonly BootstrapSpaceList[];
     storageKeyOverride?: string;
+    initialFilterText?: string;
+    onFilterTextChange?: (text: string) => unknown;
   } = {},
 ) {
   const cycles = options.cycles ?? [];
@@ -161,7 +163,48 @@ export function useSpaceFilters(
   const lists = options.lists ?? spaceLists ?? [];
   const resolvedStorageKey = options.storageKeyOverride ?? storageKey(space.id);
   const { save, isPending: isSaving } = useSaveSpace(space);
-  const [shown, setShown] = useState<ShownState>(() => readShown(resolvedStorageKey));
+  const [shown, setShown] = useState<ShownState>(() => {
+    const base = readShown(resolvedStorageKey);
+    if (options.initialFilterText !== undefined) {
+      return {
+        ...base,
+        filters: { ...base.filters, filterText: options.initialFilterText },
+      };
+    }
+    return base;
+  });
+
+  const onFilterTextChangeRef = useRef(options.onFilterTextChange);
+  onFilterTextChangeRef.current = options.onFilterTextChange;
+  const pendingSearchSyncRef = useRef(0);
+  const lastEmittedSearchRef = useRef<string | undefined>(options.initialFilterText);
+  const [prevUrlSearch, setPrevUrlSearch] = useState(options.initialFilterText);
+
+  if (options.initialFilterText !== prevUrlSearch) {
+    setPrevUrlSearch(options.initialFilterText);
+    if (
+      pendingSearchSyncRef.current === 0 &&
+      options.initialFilterText !== lastEmittedSearchRef.current
+    ) {
+      lastEmittedSearchRef.current = options.initialFilterText;
+      const nextText = options.initialFilterText ?? "";
+      if (shown.filters.filterText !== nextText) {
+        setShown((prev) => ({ ...prev, filters: { ...prev.filters, filterText: nextText } }));
+      }
+    }
+  }
+
+  function syncSearchToUrl(nextText: string): void {
+    const onChange = onFilterTextChangeRef.current;
+    if (!onChange) return;
+    const normalized = nextText.length > 0 ? nextText : undefined;
+    if (normalized === lastEmittedSearchRef.current) return;
+    lastEmittedSearchRef.current = normalized;
+    pendingSearchSyncRef.current += 1;
+    void Promise.resolve(onChange(nextText)).finally(() => {
+      pendingSearchSyncRef.current = Math.max(0, pendingSearchSyncRef.current - 1);
+    });
+  }
 
   useEffect(() => {
     writeStored(resolvedStorageKey, shown === EVERYTHING ? null : shown);
@@ -185,6 +228,7 @@ export function useSpaceFilters(
     return save({ settings: { savedViews: views } }, message).then(
       () => {
         setShown(show);
+        syncSearchToUrl(show.filters.filterText);
         return true;
       },
       // Every failed change already shows a message
@@ -215,8 +259,10 @@ export function useSpaceFilters(
     cyclesLoaded,
     lists,
     labels,
-    setFilters: (change: Partial<SpaceFilters>) =>
-      setShown((prev) => ({ ...prev, filters: { ...prev.filters, ...change } })),
+    setFilters: (change: Partial<SpaceFilters>) => {
+      setShown((prev) => ({ ...prev, filters: { ...prev.filters, ...change } }));
+      if (change.filterText !== undefined) syncSearchToUrl(change.filterText);
+    },
     removeMissingFilters: () =>
       setShown((prev) => ({
         ...prev,
@@ -225,15 +271,23 @@ export function useSpaceFilters(
     isFiltering: !sameFilters(filters, NO_FILTERS),
     sort,
     setSort: (next: SpaceSort) => setShown((prev) => ({ ...prev, sort: next })),
-    showEverything: () => setShown(EVERYTHING),
-    showOnly: (only: Partial<SpaceFilters>) =>
-      setShown({ ...EVERYTHING, filters: { ...NO_FILTERS, ...only } }),
+    showEverything: () => {
+      setShown(EVERYTHING);
+      syncSearchToUrl("");
+    },
+    showOnly: (only: Partial<SpaceFilters>) => {
+      setShown({ ...EVERYTHING, filters: { ...NO_FILTERS, ...only } });
+      syncSearchToUrl(only.filterText ?? "");
+    },
 
     savedViews,
     activeView,
     /** There is something to save: a view that isn't saved yet, or changes to the active one. */
     isChanged,
-    showView: (view: SpaceSavedView) => setShown(toShown(view)),
+    showView: (view: SpaceSavedView) => {
+      setShown(toShown(view));
+      syncSearchToUrl(view.filterText);
+    },
     isSaving,
     addView: async (rawName: string): Promise<SaveViewNameResult> => {
       const trimmed = rawName.trim().slice(0, 60);

@@ -62,6 +62,8 @@ export function SpaceListView(props: {
   pins?: PinnedEntry[];
   hasActiveFocus?: boolean;
   dailyCapacityMinutes?: number | null;
+  initialSearchText?: string;
+  onChangeSearchText?: (text: string) => unknown;
   onListDeleted: () => void;
   onListRenamed?: (nextSlug: string) => void;
   onOpenItem: (itemId: string) => void;
@@ -132,6 +134,8 @@ export function SpaceListView(props: {
     cycles,
     cyclesLoaded,
     storageKeyOverride: `b4work-list-filters:${list.id}`,
+    initialFilterText: props.initialSearchText,
+    onFilterTextChange: props.onChangeSearchText,
   });
 
   const scopedFilters = useMemo(

@@ -4,6 +4,7 @@ import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-q
 import { type ReactNode, Suspense, useMemo, useState } from "react";
 import { areAgentsOn } from "../lib/agents.ts";
 import { api } from "../lib/api.ts";
+import { isItemOpen } from "../lib/items.ts";
 import { lazyRetry } from "../lib/lazyRetry.tsx";
 import { type T3, T3_OFF, T3Context } from "../lib/t3.ts";
 import { type ToastItem, useToast } from "../lib/toast.tsx";
@@ -92,7 +93,7 @@ export function T3Provider({
     return {
       isOn: true,
       canStart: (item) =>
-        !item.completedAt && !item.archivedAt && areAgentsOn(bootstrap, item.spaceId),
+        isItemOpen(item, bootstrap.spaces) && areAgentsOn(bootstrap, item.spaceId),
       isStarting: ({ id }) => starts.some(({ item }) => item.id === id),
       start: (item, { asksWhere = false, saveText } = {}) => {
         // As of right now, because the second click of a double click comes fast

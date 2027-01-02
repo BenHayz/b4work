@@ -314,3 +314,82 @@ test("typing a Space or status name into action pickers waits for Enter and move
   assert.notEqual((await api("GET", `/api/items/${c.id}`)).item.statusId, inProgressId);
   assert.equal((await api("GET", `/api/items/${c.id}`)).item.archivedAt, null);
 });
+
+test("Back restores scroll position and search text in a long list (#130)", async (t) => {
+  const many = Array.from({ length: 120 }, (_, i) => ({
+    title: `Crate ${String(i + 1).padStart(3, "0")}`,
+  }));
+  const { open, page } = await startWithItems(t, many);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open("list");
+  await page.getByRole("button", { name: "Crate 001", exact: true }).waitFor();
+
+  const main = page.locator('main[data-scroll-restoration-id="main"]');
+  const scrollTop = () => main.evaluate((el) => Math.round(el.scrollTop));
+  const isRowInMainView = (title) =>
+    page.getByRole("button", { name: title, exact: true }).evaluate((el) => {
+      const container = el.closest("main");
+      if (!container) return false;
+      const row = el.getBoundingClientRect();
+      const box = container.getBoundingClientRect();
+      return row.bottom > box.top && row.top < box.bottom;
+    });
+
+  // Scroll down until Crate 060 is near the top of <main>
+  const targetRow = page.getByRole("button", { name: "Crate 060", exact: true });
+  await targetRow.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await waitUntil(scrollTop, (top) => top > 500);
+  const savedTop = await scrollTop();
+  assert.equal(await isRowInMainView("Crate 060"), true);
+
+  // Opening and closing an item beside the list leaves it where it was
+  await targetRow.click();
+  await page.getByRole("complementary", { name: "Item", exact: true }).waitFor();
+  assert.ok(Math.abs((await scrollTop()) - savedTop) <= 4);
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("complementary", { name: "Item", exact: true })
+    .waitFor({ state: "detached" });
+  assert.ok(Math.abs((await scrollTop()) - savedTop) <= 4);
+
+  // Go to Today (starts at top), press Back -> same row is visible at the saved scroll offset
+  await page.getByRole("navigation").getByRole("link", { name: "Today" }).click();
+  await page.getByRole("heading", { name: /^Today/ }).waitFor();
+  await waitUntil(scrollTop, (top) => top === 0);
+
+  await page.goBack();
+  await page.getByRole("button", { name: "Crate 060", exact: true }).waitFor();
+  await waitUntil(scrollTop, (top) => Math.abs(top - savedTop) <= 10);
+  assert.equal(await isRowInMainView("Crate 060"), true);
+
+  // Switch to Board (starts at top 0, not 70px), press Back -> same row is visible again
+  await page.getByRole("button", { name: "Board", exact: true }).evaluate((el) => el.click());
+  await page.getByRole("region", { name: "Todo column" }).waitFor();
+  await waitUntil(scrollTop, (top) => top === 0);
+
+  await page.goBack();
+  await page.getByRole("button", { name: "Crate 060", exact: true }).waitFor();
+  await waitUntil(scrollTop, (top) => Math.abs(top - savedTop) <= 10);
+  assert.equal(await isRowInMainView("Crate 060"), true);
+
+  // Reloading preserves scroll position too
+  await page.reload({ waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Crate 060", exact: true }).waitFor();
+  await waitUntil(scrollTop, (top) => Math.abs(top - savedTop) <= 10);
+  assert.equal(await isRowInMainView("Crate 060"), true);
+
+  // Search items text survives Back navigation
+  const search = page.getByLabel("Search items");
+  await search.fill("Crate 06");
+  await waitUntil(
+    () => page.url(),
+    (url) => new URL(url).searchParams.get("q") === "Crate 06",
+  );
+  await page.getByText("10 open", { exact: true }).waitFor();
+
+  await page.getByRole("navigation").getByRole("link", { name: "Today" }).click();
+  await page.getByRole("heading", { name: /^Today/ }).waitFor();
+  await page.goBack();
+  await page.getByText("10 open", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Search items").inputValue(), "Crate 06");
+});

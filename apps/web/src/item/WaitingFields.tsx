@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ExternalLink, GitBranch, Reply } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
+import { isItemOpen } from "../lib/items.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useT3 } from "../lib/t3.ts";
 import { waitingOnChoices } from "../lib/waitingOn.ts";
@@ -145,7 +146,7 @@ export function WaitingFields(
                 )}
               </QuietSelect>
             </div>
-            {waitingOn === "me" && !item.completedAt && !item.archivedAt && !isGithubOnly && (
+            {waitingOn === "me" && isItemOpen(item, place.entry) && !isGithubOnly && (
               <button type="button" onClick={props.onReply} className={TOOL_BUTTON}>
                 <Reply className="h-3.5 w-3.5" />
                 Reply

@@ -23,8 +23,9 @@ import { isDateKey, nextRequestDates } from "@b4work/contracts/requests";
 import { Plus, X } from "lucide-react";
 import { useId, useState } from "react";
 import { formatHumanDateKey } from "../lib/date.ts";
+import { isCanceledItem, isItemOpen } from "../lib/items.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../lib/numbers.ts";
-import { getRequestFields, isCanceledItem } from "../lib/requests.ts";
+import { getRequestFields } from "../lib/requests.ts";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { DateField } from "../ui/DateField.tsx";
 import { FIELD, QUIET_FIELD } from "../ui/fieldStyles.ts";
@@ -179,7 +180,7 @@ export function RepeatField(props: PartProps & { opensItself: boolean }) {
   const [addingBreak, setAddingBreak] = useState(false);
   const requests = getRequestFields(item, place.entry);
   const isCanceled = isCanceledItem(item, place.entry);
-  const isClosed = Boolean(completedAt) || Boolean(archivedAt) || isCanceled;
+  const isClosed = !isItemOpen(item, place.entry);
   const choices =
     rule && !USUAL.some((usual) => keyOf(usual) === keyOf(rule)) ? [...USUAL, rule] : USUAL;
 
