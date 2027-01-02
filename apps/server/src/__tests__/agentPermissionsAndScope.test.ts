@@ -307,6 +307,130 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       });
       expect(page).toMatchObject({ status: "waiting" });
     });
+
+    it("gates ask_human item creation/priority/links and finish_work links behind proposals in ask-first Spaces (#284 [3f5dcb47])", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "ask" },
+      });
+      const existing = core.createItem({ spaceId: workshop.id, title: "Order parts" });
+      const agent = await spawnAgent("codex");
+
+      // Plain ask_human on an existing item (no priority, no links) remains ask-free
+      const plainAsk = await agent.use("ask_human", {
+        itemId: existing.id,
+        question: "Steel or brass?",
+      });
+      expect(plainAsk.waitingOn).toBe("user");
+
+      // Plain finish_work for review (no links) remains ask-free
+      const plainFinish = await agent.use("finish_work", {
+        itemId: existing.id,
+        summary: "Drafted the spec",
+      });
+      expect(plainFinish.waitingOn).toBe("user");
+      expect(core.listProposals({ status: "pending" })).toHaveLength(0);
+
+      // 1. ask_human omitting itemId (creating a new item) waits for approval
+      const newItemAsk = await agent.use("ask_human", {
+        space: "Workshop",
+        title: "Confirm vendor quote",
+        question: "Should we approve $400?",
+      });
+      expect(newItemAsk).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.listItems({ spaceId: workshop.id })).toHaveLength(1);
+
+      // 2. ask_human setting priority waits for approval
+      const priorityAsk = await agent.use("ask_human", {
+        itemId: existing.id,
+        priority: "urgent",
+        question: "Expedite shipping?",
+      });
+      expect(priorityAsk).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.getItem(existing.id)?.priority).toBe("none");
+
+      // 3. ask_human attaching links waits for approval
+      const linkAsk = await agent.use("ask_human", {
+        itemId: existing.id,
+        question: "Check this vendor page?",
+        links: [{ url: "https://example.com/vendor", title: "Vendor" }],
+      });
+      expect(linkAsk).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.getItem(existing.id)?.meta.links).toBeUndefined();
+
+      // 4. finish_work attaching links (even with needsReview: true) waits for approval
+      const linkFinish = await agent.use("finish_work", {
+        itemId: existing.id,
+        summary: "Opened PR for review",
+        needsReview: true,
+        links: [{ url: "https://github.com/acme/shop/pull/42", title: "PR #42" }],
+      });
+      expect(linkFinish).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.getItem(existing.id)?.meta.links).toBeUndefined();
+
+      const pending = core.listProposals({ status: "pending" });
+      expect(pending).toHaveLength(4);
+      expect(pending.map((p) => p.title)).toContain('Ask: "Confirm vendor quote"');
+      expect(pending.map((p) => p.title)).toContain('Ask about "Order parts"');
+    });
+
+    it("lets humans disable, move, and delete Standing Orders over HTTP after Agents is off (#284 [16570fd7])", async () => {
+      const spaceOff = core.createSpace({ name: "Paused", template: "project" }).space;
+      const spaceOn = core.createSpace({ name: "Open", template: "project" }).space;
+      const orderA = core.createStandingOrder({
+        name: "Allow creates",
+        commandId: "items.create",
+        spaceId: spaceOff.id,
+        maxPerHour: 10,
+        enabled: true,
+      });
+      const orderB = core.createStandingOrder({
+        name: "Allow updates",
+        commandId: "items.update",
+        spaceId: spaceOff.id,
+        maxPerHour: 10,
+        enabled: true,
+      });
+
+      core.setModuleConfig("agents", { spaceId: spaceOff.id, enabled: false });
+
+      const headers = {
+        authorization: `Bearer ${HUMAN_TOKEN}`,
+        "content-type": "application/json",
+      };
+
+      const disableRes = await app.request(`/api/standing-orders/${orderA.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(disableRes.status).toBe(200);
+      expect(core.getStandingOrder(orderA.id)?.enabled).toBe(false);
+
+      const reenableRes = await app.request(`/api/standing-orders/${orderA.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(reenableRes.status).toBe(403);
+
+      const moveRes = await app.request(`/api/standing-orders/${orderB.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ spaceId: spaceOn.id }),
+      });
+      expect(moveRes.status).toBe(200);
+      expect(core.getStandingOrder(orderB.id)?.spaceId).toBe(spaceOn.id);
+
+      const deleteRes = await app.request(`/api/standing-orders/${orderA.id}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${HUMAN_TOKEN}` },
+      });
+      expect(deleteRes.status).toBe(200);
+      expect(core.getStandingOrder(orderA.id)).toBeNull();
+    });
   });
 
   describe("direct multi-day habit ticking, batch bulk limits, and uniform batch summaries (#117)", () => {

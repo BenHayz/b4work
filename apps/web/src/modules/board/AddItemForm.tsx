@@ -7,7 +7,7 @@ import type {
 } from "@b4work/contracts";
 import { useRef, useState } from "react";
 import { useTodayDateKey } from "../../lib/date.ts";
-import { capturedFields } from "../../lib/quickCapture.ts";
+import { capturedFields, capturedTemplateOverrides } from "../../lib/quickCapture.ts";
 import { parseQuickCapture } from "../../lib/quickParse.ts";
 import { useRunItemTemplate } from "../../lib/useRunItemTemplate.ts";
 import { ActionPicker } from "../../ui/ActionPicker.tsx";
@@ -51,6 +51,14 @@ export function AddItemForm(props: {
     allowAgent: props.agentsEnabled,
     defaultSpaceId: space.id,
   });
+  const parsedForTemplate =
+    templates.length > 0
+      ? parseQuickCapture(typed, todayKey, [], props.labels, {
+          allowAgent: props.agentsEnabled,
+          defaultSpaceId: space.id,
+          allowEmptyTitle: true,
+        })
+      : parsed;
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -121,7 +129,8 @@ export function AddItemForm(props: {
                 spaceId: space.id,
                 templateId,
                 ...(resolvedListId ? { listId: resolvedListId } : {}),
-                ...(typed ? { title: typed } : {}),
+                ...(cycle ? { cycleId: cycle.id } : {}),
+                ...(typed ? capturedTemplateOverrides(parsedForTemplate) : {}),
               },
               {
                 onSuccess: () => setText(""),

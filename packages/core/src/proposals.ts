@@ -466,8 +466,8 @@ function derivesTaintFromPayload(ctx: CoreContext, payload: Record<string, unkno
 
   const ids = Array.from(candidateIds);
   const placeholders = ids.map(() => "?").join(", ");
-  // Auto-taint whenever a proposal targets a `source = 'sense'` item, ANY descendant at any depth,
-  // or a page linked to a sense item or any of its descendants!
+  // Auto-taint whenever a proposal targets a `source = 'sense'` item, ANY ancestor or active
+  // descendant at any depth, or a page linked to one!
   const senseHit = ctx.conn.db
     .prepare(
       `WITH RECURSIVE seed(id) AS (
@@ -484,8 +484,21 @@ function derivesTaintFromPayload(ctx: CoreContext, payload: Record<string, unkno
          FROM items p
          JOIN ancestors a ON a.parent_id = p.id
          WHERE a.depth < 32
+       ),
+       descendants(id, source, depth) AS (
+         SELECT i.id, i.source, 0
+         FROM items i
+         JOIN seed s ON s.id = i.id
+         UNION ALL
+         SELECT child.id, child.source, d.depth + 1
+         FROM items child
+         JOIN descendants d ON child.parent_id = d.id
+         WHERE child.deleted_at IS NULL AND d.depth < 32
        )
-       SELECT 1 FROM ancestors WHERE source = 'sense' LIMIT 1`,
+       SELECT 1 FROM ancestors WHERE source = 'sense'
+       UNION ALL
+       SELECT 1 FROM descendants WHERE source = 'sense'
+       LIMIT 1`,
     )
     .get(...ids, ...ids);
   return Boolean(senseHit);
@@ -1050,6 +1063,9 @@ function applyPlanApprovalEdits(
     editedScheduledFor: string | null | undefined,
   ): Partial<Pick<T, "scheduledFor" | "startTime">> => {
     if (editedScheduledFor === undefined) return {};
+    if (editedScheduledFor === null) {
+      return { scheduledFor: null, startTime: null };
+    }
     const origTime =
       entry.startTime !== undefined
         ? entry.startTime
@@ -2147,7 +2163,10 @@ function computeSingleProposalDiff(
         after: `${template.subtasks.length} (${clipText(template.subtasks.join(", "))})`,
       });
     }
-    appendUnhandledPayloadFields(fields, payload, new Set(["title", "templateId"]), nameOf);
+    if (payload.meta !== undefined && payload.meta !== null) {
+      pushMetaLinksDiff(fields, null, payload.meta, nameOf);
+    }
+    appendUnhandledPayloadFields(fields, payload, new Set(["title", "templateId", "meta"]), nameOf);
     return {
       entityType: "item",
       entityId: null,
@@ -2292,6 +2311,20 @@ function computeSingleProposalDiff(
   if (cmd === "agents.start_work") {
     const id = getStringProp(payload, "itemId");
     const existing = id ? getItem(id) : null;
+    if (
+      existing &&
+      typeof payload.expectedVersion === "number" &&
+      payload.expectedVersion !== existing.version
+    ) {
+      return {
+        entityType: "item",
+        entityId: id,
+        entityTitle: existing.title,
+        action: "update",
+        fields: [],
+        stale: true,
+      };
+    }
     const nextStatusId =
       existing && payload.moveToInProgress !== false
         ? findInProgressTransitionStatusId(ctx, existing.spaceId, existing.statusId)
@@ -2335,7 +2368,7 @@ function computeSingleProposalDiff(
     const id = getStringProp(payload, "id", "itemId");
     const existing = id ? getItem(id) : null;
     if (
-      cmd === "items.update" &&
+      (cmd === "items.update" || cmd === "fields.set_values") &&
       existing &&
       typeof payload.expectedVersion === "number" &&
       payload.expectedVersion !== existing.version
@@ -2660,6 +2693,20 @@ function computeSingleProposalDiff(
   if (cmd === "items.skip_occurrence") {
     const id = getStringProp(payload, "id");
     const existing = id ? getItem(id) : null;
+    if (
+      existing &&
+      typeof payload.expectedVersion === "number" &&
+      payload.expectedVersion !== existing.version
+    ) {
+      return {
+        entityType: "item",
+        entityId: id,
+        entityTitle: existing.title,
+        action: "update",
+        fields: [],
+        stale: true,
+      };
+    }
     if (existing?.repeatRule) {
       const { dateKey: nextDateKey } = nextOccurrenceForItem(
         { ...existing, repeatRule: existing.repeatRule },
@@ -3353,6 +3400,20 @@ function computeSingleProposalDiff(
     }
 
     // spaces.update
+    if (
+      existing &&
+      typeof payload.expectedVersion === "number" &&
+      payload.expectedVersion !== existing.version
+    ) {
+      return {
+        entityType: "space",
+        entityId: id,
+        entityTitle: existing.name,
+        action: "update",
+        fields: [],
+        stale: true,
+      };
+    }
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
     for (const [k, v] of Object.entries(payload)) {
       if (v === undefined || k === "id" || k === "expectedVersion" || k === "patch") continue;

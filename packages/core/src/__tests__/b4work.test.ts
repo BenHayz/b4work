@@ -2452,15 +2452,32 @@ describe("B4WorkCore (hardened)", () => {
       expect(crossPageOut.autoApproved).toBe(false);
       expect(crossPageOut.proposal.status).toBe("pending");
 
-      // 8. Runtime failure inside auto-approved execution rolls back savepoint & marks proposal failed!
+      // 8. Stale expectedVersion stays pending (never auto-approved by Standing Orders),
+      //    and a runtime failure inside auto-approved execution rolls back savepoint & marks proposal failed!
       const itemInA = timed.createItem({ spaceId: spaceA.space.id, title: "Versioned A" });
+      const staleOut = timed.submitProposal(
+        {
+          kind: "command",
+          commandId: "items.update",
+          title: "Stale expectedVersion stays pending",
+          spaceId: spaceA.space.id,
+          payload: { id: itemInA.id, title: "Won't write", expectedVersion: 99 },
+          requestedBy: "planner-bot",
+        },
+        execProposal,
+        { prevalidate: false },
+      );
+      expect(staleOut.autoApproved).toBe(false);
+      expect(staleOut.proposal.status).toBe("pending");
+      expect(timed.getItem(itemInA.id)?.title).toBe("Versioned A");
+
       const failOut = timed.submitProposal(
         {
           kind: "command",
           commandId: "items.update",
-          title: "Stale expectedVersion fails safely",
+          title: "Runtime failure inside auto-approve fails safely",
           spaceId: spaceA.space.id,
-          payload: { id: itemInA.id, title: "Won't write", expectedVersion: 99 },
+          payload: { id: itemInA.id, title: "Won't write", statusId: "missing-status-id" },
           requestedBy: "planner-bot",
         },
         execProposal,
@@ -3592,15 +3609,26 @@ describe("B4WorkCore (hardened)", () => {
         title: "Delete legacy script",
         payload: { id: delItem.id },
       });
-      const pWillFail = core.createProposal({
+      const pStale = core.createProposal({
         spaceId: work.space.id,
         kind: "command",
         commandId: "items.update",
         title: "Stale version update",
         payload: {
           id: targetItem.id,
-          title: "Will fail stale",
+          title: "Will be skipped stale",
           expectedVersion: 999,
+        },
+      });
+      const pWillFail = core.createProposal({
+        spaceId: work.space.id,
+        kind: "command",
+        commandId: "items.update",
+        title: "Invalid status update",
+        payload: {
+          id: targetItem.id,
+          title: "Will fail runtime",
+          statusId: "missing-status-id",
         },
       });
 
@@ -3617,6 +3645,7 @@ describe("B4WorkCore (hardened)", () => {
       expect(updDiff?.fields.find((f) => f.field === "statusId")?.after).toBe(inProg.name);
       expect(updDiff?.fields.find((f) => f.field === "labelIds")?.after).toBe("UrgentTag");
       expect(diffs[pDestructive.id]?.action).toBe("delete");
+      expect(diffs[pStale.id]?.stale).toBe(true);
 
       // 2. Agent actor is FORBIDDEN from approveSafeProposals
       expect(() =>
@@ -3627,17 +3656,24 @@ describe("B4WorkCore (hardened)", () => {
         ),
       ).toThrow(B4WorkError);
 
-      // 3. Human runs approveSafeProposals with mixed IDs -> 2 executed under ONE batchId, 2 skipped, 1 failed (isolated via SAVEPOINT!)
+      // 3. Human runs approveSafeProposals with mixed IDs -> 2 executed under ONE batchId, 3 skipped (tainted, destructive, stale), 1 failed (isolated via SAVEPOINT!)
       const batchRes = core.approveSafeProposals(
         {
-          proposalIds: [pSafeUpdate.id, pSafeCreate.id, pTainted.id, pDestructive.id, pWillFail.id],
+          proposalIds: [
+            pSafeUpdate.id,
+            pSafeCreate.id,
+            pTainted.id,
+            pDestructive.id,
+            pStale.id,
+            pWillFail.id,
+          ],
           spaceId: work.space.id,
         },
         (p, opts) => commands.execute(p.commandId, p.payload, opts),
       );
       expect(batchRes.batchId).toBeTruthy();
       expect(batchRes.executed.map((p) => p.id)).toEqual([pSafeUpdate.id, pSafeCreate.id]);
-      expect(batchRes.skipped.map((s) => s.id)).toEqual([pTainted.id, pDestructive.id]);
+      expect(batchRes.skipped.map((s) => s.id)).toEqual([pTainted.id, pDestructive.id, pStale.id]);
       expect(batchRes.failed.map((f) => f.id)).toEqual([pWillFail.id]);
 
       // Earlier safe executions survived pWillFail's SAVEPOINT rollback!
@@ -3645,9 +3681,10 @@ describe("B4WorkCore (hardened)", () => {
       expect(
         core.listItems({ spaceId: work.space.id }).some((i) => i.title === "Follow-up audit"),
       ).toBe(true);
-      // Tainted & destructive remained pending; delItem untouched!
+      // Tainted, destructive & stale remained pending; delItem untouched!
       expect(core.getProposal(pTainted.id)?.status).toBe("pending");
       expect(core.getProposal(pDestructive.id)?.status).toBe("pending");
+      expect(core.getProposal(pStale.id)?.status).toBe("pending");
       expect(core.getProposal(pWillFail.id)?.status).toBe("failed");
       expect(core.getItem(delItem.id)).toBeTruthy();
 

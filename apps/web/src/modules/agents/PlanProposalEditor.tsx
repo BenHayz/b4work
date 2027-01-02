@@ -1,7 +1,11 @@
 import type { PlanItemEdit, ProposalPlan } from "@b4work/contracts";
+import { useId } from "react";
 import { formatHumanDateKey } from "../../lib/date.ts";
 import { Bidi } from "../../ui/BidiText.tsx";
 import { DateField } from "../../ui/DateField.tsx";
+import { LengthNotice } from "../../ui/LengthNotice.tsx";
+
+export const MAX_PLAN_TITLE_LENGTH = 240;
 
 export interface PlanDraftEntry {
   included: boolean;
@@ -37,10 +41,13 @@ export function summarizePlanDraft(
   includedCount: number;
   proposedCount: number;
   hasEmptyTitle: boolean;
+  hasTooLongTitle: boolean;
+  hasInvalidTitle: boolean;
   edits: PlanItemEdit[];
 } {
   let includedCount = 0;
   let hasEmptyTitle = false;
+  let hasTooLongTitle = false;
   const edits: PlanItemEdit[] = [];
 
   for (const step of plan.items) {
@@ -53,6 +60,7 @@ export function summarizePlanDraft(
     if (stepDraft.included) {
       includedCount += 1;
       if (!trimmedTitle) hasEmptyTitle = true;
+      if (trimmedTitle.length > MAX_PLAN_TITLE_LENGTH) hasTooLongTitle = true;
     }
 
     const stepEdit: PlanItemEdit = { key: step.key };
@@ -83,6 +91,7 @@ export function summarizePlanDraft(
       if (subDraft.included) {
         includedCount += 1;
         if (!trimmedSub) hasEmptyTitle = true;
+        if (trimmedSub.length > MAX_PLAN_TITLE_LENGTH) hasTooLongTitle = true;
       }
       const subEdit: PlanItemEdit = { key: sub.key };
       let subChanged = false;
@@ -107,6 +116,8 @@ export function summarizePlanDraft(
     includedCount,
     proposedCount: plan.totalItems,
     hasEmptyTitle,
+    hasTooLongTitle,
+    hasInvalidTitle: hasEmptyTitle || hasTooLongTitle,
     edits,
   };
 }
@@ -119,6 +130,7 @@ export function PlanProposalEditor(props: {
   onChange: (key: string, patch: Partial<PlanDraftEntry>) => void;
 }) {
   const { plan, draft, disabled, onChange } = props;
+  const editorId = useId();
 
   // Map every active (included) plan key to its live title so "after ..." updates immediately on rename/untick
   const activeTitleByKey = new Map<string, string>();
@@ -161,6 +173,11 @@ export function PlanProposalEditor(props: {
           scheduledFor: step.scheduledFor,
         };
         const stepIncluded = stepDraft.included;
+        const stepTrimmed = stepDraft.title.trim();
+        const stepEmpty = stepIncluded && stepTrimmed.length === 0;
+        const stepTooLong = stepIncluded && stepTrimmed.length > MAX_PLAN_TITLE_LENGTH;
+        const stepTitleInvalid = stepEmpty || stepTooLong;
+        const stepErrorId = stepTitleInvalid ? `${editorId}-step-${idx}-err` : undefined;
         const stepBlockers = blockerTitlesFor(step.blockedByKeys, step.existingBlockedByTitles);
 
         return (
@@ -185,10 +202,14 @@ export function PlanProposalEditor(props: {
                 value={stepDraft.title}
                 disabled={disabled || !stepIncluded}
                 aria-label={`Title for step ${idx + 1}`}
+                aria-invalid={stepTitleInvalid || undefined}
+                aria-describedby={stepErrorId}
                 onChange={(e) => onChange(step.key, { title: e.target.value })}
-                className={`min-w-36 flex-1 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm text-ink-primary focus-visible:outline-hidden hover:border-border-subtle focus-visible:border-accent focus-visible:bg-surface-elevated ${
-                  stepIncluded ? "" : "line-through"
-                }`}
+                className={`min-w-36 flex-1 rounded border px-1.5 py-0.5 text-sm text-ink-primary focus-visible:outline-hidden ${
+                  stepTitleInvalid
+                    ? "border-danger bg-danger/5 focus-visible:border-danger"
+                    : "border-transparent bg-transparent hover:border-border-subtle focus-visible:border-accent focus-visible:bg-surface-elevated"
+                } ${stepIncluded ? "" : "line-through"}`}
               />
               <div className="w-32 shrink-0">
                 {stepIncluded ? (
@@ -211,6 +232,21 @@ export function PlanProposalEditor(props: {
                 )}
               </div>
             </div>
+
+            {stepEmpty && (
+              <p id={stepErrorId} role="alert" className="pl-11 text-xs text-danger">
+                Enter a title, or untick this step.
+              </p>
+            )}
+            {!stepEmpty && stepIncluded && (
+              <LengthNotice
+                id={stepTooLong ? stepErrorId : undefined}
+                length={stepTrimmed.length}
+                max={MAX_PLAN_TITLE_LENGTH}
+                label="A title"
+                className="pl-11"
+              />
+            )}
 
             {(step.dueOn ||
               step.priority ||
@@ -250,13 +286,20 @@ export function PlanProposalEditor(props: {
 
             {step.subtasks.length > 0 && (
               <ul className="space-y-1 pt-0.5 pl-10">
-                {step.subtasks.map((sub) => {
+                {step.subtasks.map((sub, subIdx) => {
                   const subDraft = draft[sub.key] ?? {
                     included: true,
                     title: sub.title,
                     scheduledFor: sub.scheduledFor,
                   };
                   const subActive = stepIncluded && subDraft.included;
+                  const subTrimmed = subDraft.title.trim();
+                  const subEmpty = subActive && subTrimmed.length === 0;
+                  const subTooLong = subActive && subTrimmed.length > MAX_PLAN_TITLE_LENGTH;
+                  const subTitleInvalid = subEmpty || subTooLong;
+                  const subErrorId = subTitleInvalid
+                    ? `${editorId}-sub-${idx}-${subIdx}-err`
+                    : undefined;
                   const subBlockers = blockerTitlesFor(
                     sub.blockedByKeys,
                     sub.existingBlockedByTitles,
@@ -279,10 +322,14 @@ export function PlanProposalEditor(props: {
                           value={subDraft.title}
                           disabled={disabled || !subActive}
                           aria-label={`Title for subtask ${sub.title}`}
+                          aria-invalid={subTitleInvalid || undefined}
+                          aria-describedby={subErrorId}
                           onChange={(e) => onChange(sub.key, { title: e.target.value })}
-                          className={`min-w-32 flex-1 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-ink-primary focus-visible:outline-hidden hover:border-border-subtle focus-visible:border-accent focus-visible:bg-surface-elevated ${
-                            subActive ? "" : "line-through"
-                          }`}
+                          className={`min-w-32 flex-1 rounded border px-1.5 py-0.5 text-xs text-ink-primary focus-visible:outline-hidden ${
+                            subTitleInvalid
+                              ? "border-danger bg-danger/5 focus-visible:border-danger"
+                              : "border-transparent bg-transparent hover:border-border-subtle focus-visible:border-accent focus-visible:bg-surface-elevated"
+                          } ${subActive ? "" : "line-through"}`}
                         />
                         {(subDraft.scheduledFor || sub.scheduledFor || subActive) && (
                           <div className="w-32 shrink-0">
@@ -313,6 +360,20 @@ export function PlanProposalEditor(props: {
                           </div>
                         )}
                       </div>
+                      {subEmpty && (
+                        <p id={subErrorId} role="alert" className="pl-6 text-xs text-danger">
+                          Enter a title, or untick this subtask.
+                        </p>
+                      )}
+                      {!subEmpty && subActive && (
+                        <LengthNotice
+                          id={subTooLong ? subErrorId : undefined}
+                          length={subTrimmed.length}
+                          max={MAX_PLAN_TITLE_LENGTH}
+                          label="A title"
+                          className="pl-6"
+                        />
+                      )}
                       {(sub.dueOn || sub.priority || subBlockers.length > 0) && (
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-6 text-2xs text-ink-muted">
                           {sub.dueOn && <span>Due {formatHumanDateKey(sub.dueOn)}</span>}

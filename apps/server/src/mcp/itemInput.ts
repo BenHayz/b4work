@@ -622,12 +622,27 @@ export async function toCreateCommand(
       : requestedSpace;
 
   if (template !== undefined) {
-    const fromTemplate = ["template", "title", "space", "list", "status", "cycle", "scheduledFor"];
-    assertOnly(
-      input,
-      [...fromTemplate, "dueOn", "waitingOn", "waitingNote"],
-      "Change these with b4work_update_item, once there is an item",
-    );
+    const fromTemplate = [
+      "template",
+      "title",
+      "space",
+      "list",
+      "status",
+      "cycle",
+      "priority",
+      "labels",
+      "scheduledFor",
+      "startTime",
+      "daySlot",
+      "dueOn",
+      "estimatedMinutes",
+      "repeatRule",
+      "waitingOn",
+      "waitingNote",
+      "agentRef",
+      "links",
+    ];
+    assertOnly(input, fromTemplate, "Change these with b4work_update_item, once there is an item");
     if (!space) throw new Error("Say which Space has this template.");
     const templates = parseSpaceItemTemplates(space.space.settings);
     const found = templates.find((entry) => isNamed(entry.name, template));
@@ -639,11 +654,25 @@ export async function toCreateCommand(
         ` in ${space.space.name}`,
       );
     }
-    const { template: _, links: _links, subtasks: _subs, items: _items, ...values } = input;
-    const payload = await toPayload(values, space, names, api);
+    const { template: _, links, subtasks: _subs, items: _items, ...values } = input;
+    const extracted =
+      values.title !== undefined
+        ? extractTitleAndMetaLinks(values.title, links)
+        : { title: undefined, meta: toMetaLinks(links) };
+    const payload = await toPayload(
+      { ...values, ...(extracted.title !== undefined ? { title: extracted.title } : {}) },
+      space,
+      names,
+      api,
+    );
     return {
       commandId: "items.instantiate_template",
-      payload: { ...payload, spaceId: space.space.id, templateId: found.id },
+      payload: {
+        ...payload,
+        ...(extracted.meta ? { meta: extracted.meta } : {}),
+        spaceId: space.space.id,
+        templateId: found.id,
+      },
     };
   }
 

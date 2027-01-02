@@ -88,6 +88,7 @@ export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
   description: string;
   mutation: boolean;
   undoable: boolean;
+  skipOwnerModuleCheck?: boolean;
   inputSchema: z.ZodType<TInput>;
   resolveSpaceId?: (input: TInput, core: B4WorkCore) => string | null;
   validate?: (input: TInput, core: B4WorkCore) => void;
@@ -1088,6 +1089,21 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
       statusId: z.string().nullable().optional(),
     }),
     resolveSpaceId: (input) => input.spaceId,
+    validate: (input, core) => {
+      const existing = core.getItem(input.id);
+      if (!existing) {
+        throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
+      }
+      if (!core.isItemInIntake(existing)) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `"${existing.title}" is not in Intake and can't be triaged with intake.triage.`,
+        );
+      }
+      if (!core.getSpace(input.spaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+      }
+    },
     execute: (core, { id, spaceId, statusId }, options) =>
       core.updateItem(id, { spaceId, statusId: statusId ?? undefined }, options),
   }),
@@ -1527,6 +1543,7 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     description: "Update or toggle a Standing Order rule",
     mutation: true,
     undoable: false,
+    skipOwnerModuleCheck: true,
     inputSchema: UpdateStandingOrderInputSchema.extend({ id: z.string().min(1) }),
     resolveSpaceId: (input, core) =>
       input.spaceId !== undefined
@@ -1541,6 +1558,7 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     description: "Remove a Standing Order rule",
     mutation: true,
     undoable: false,
+    skipOwnerModuleCheck: true,
     inputSchema: IdInputSchema,
     resolveSpaceId: (input, core) => core.getStandingOrder(input.id)?.spaceId ?? null,
     execute: (core, { id }, options) => {
@@ -1904,6 +1922,8 @@ export class CommandRegistry {
 
     if (commandId === "items.create") {
       checkCreateItemObj(rawPayload, "items.create");
+    } else if (commandId === "items.instantiate_template") {
+      checkCreateItemObj(rawPayload, "items.instantiate_template");
     } else if (commandId === "items.create_plan") {
       const items = (rawPayload as { items?: unknown }).items;
       if (Array.isArray(items)) {
@@ -2308,7 +2328,7 @@ export class CommandRegistry {
 
     def.validate?.(parsed, this.core);
 
-    if (def.owner !== "core") {
+    if (def.owner !== "core" && !def.skipOwnerModuleCheck) {
       const targetSpaceId = def.resolveSpaceId ? def.resolveSpaceId(parsed, this.core) : null;
       this.core.assertModuleEnabled(def.owner, targetSpaceId);
     }
