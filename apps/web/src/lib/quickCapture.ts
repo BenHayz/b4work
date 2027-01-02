@@ -1,4 +1,8 @@
-import type { BootstrapPayload, CreateItemInput } from "@b4work/contracts";
+import type {
+  BootstrapPayload,
+  CreateItemInput,
+  InstantiateItemTemplateInput,
+} from "@b4work/contracts";
 import {
   type ItemLink,
   inferItemLinkKind,
@@ -100,4 +104,45 @@ export function capturedFields(
     labelIds: parsed.labelIds.length > 0 ? parsed.labelIds : undefined,
     ...(links.length > 0 ? { meta: { links } } : {}),
   };
+}
+
+/**
+ * Quick-capture overrides to layer on top of a Space item template.
+ * Omits empty titles (so metadata-only lines keep the template's title) and leaves
+ * unset fields or `"none"` priority out so template defaults stay intact.
+ */
+export function capturedTemplateOverrides(
+  parsed: ParsedQuickCapture,
+): Omit<InstantiateItemTemplateInput, "spaceId" | "templateId"> {
+  const captured = capturedFields(parsed);
+  const out: Omit<InstantiateItemTemplateInput, "spaceId" | "templateId"> = {};
+  const trimmedTitle = captured.title.trim();
+  if (trimmedTitle) out.title = trimmedTitle;
+  if (captured.priority && captured.priority !== "none") out.priority = captured.priority;
+  if (captured.scheduledFor !== undefined && captured.scheduledFor !== null) {
+    out.scheduledFor = captured.scheduledFor;
+  }
+  if (captured.startTime !== undefined && captured.startTime !== null) {
+    out.startTime = captured.startTime;
+  }
+  if (captured.dueAt !== undefined && captured.dueAt !== null) out.dueAt = captured.dueAt;
+  if (captured.estimatedMinutes !== undefined && captured.estimatedMinutes !== null) {
+    out.estimatedMinutes = captured.estimatedMinutes;
+  }
+  if (captured.daySlot !== undefined && captured.daySlot !== null) out.daySlot = captured.daySlot;
+  if (captured.repeatRule !== undefined && captured.repeatRule !== null) {
+    out.repeatRule = captured.repeatRule;
+  }
+  if (captured.waitingOn !== undefined && captured.waitingOn !== null) {
+    out.waitingOn = captured.waitingOn;
+  }
+  if (captured.waitingNote !== undefined && captured.waitingNote !== null) {
+    out.waitingNote = captured.waitingNote;
+  }
+  if (captured.agentRef !== undefined && captured.agentRef !== null) {
+    out.agentRef = captured.agentRef;
+  }
+  if (captured.labelIds && captured.labelIds.length > 0) out.labelIds = captured.labelIds;
+  if (captured.meta && Object.keys(captured.meta).length > 0) out.meta = captured.meta;
+  return out;
 }
