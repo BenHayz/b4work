@@ -1,6 +1,6 @@
 // WHATWG HTML named character references (derived from postal-mime, MIT-0 licensed).
 // nbsp maps to an ASCII space and shy/zwnj map to empty strings for clean plain-text email reading.
-export const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = {
+const RAW_HTML_NAMED_ENTITIES: Record<string, string> = {
   AElig: "Æ",
   AMP: "&",
   Aacute: "Á",
@@ -2127,3 +2127,7 @@ export const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = {
   zwj: "‍",
   zwnj: "",
 };
+
+export const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, RAW_HTML_NAMED_ENTITIES),
+);

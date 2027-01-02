@@ -5000,17 +5000,6 @@ function evaluateWaitState(
       message: `No longer waiting: [${short}] "${item.title}" is with an agent and not waiting for an answer.`,
     };
   }
-  if (latestUserAnswer) {
-    return {
-      done: true,
-      code: 0,
-      answer: latestUserAnswer,
-      title: item.title,
-      waitingOn: item.waitingOn,
-      completed: false,
-      takenOver: true,
-    };
-  }
   if (item.waitingOn === "date") {
     return {
       done: true,
@@ -5027,6 +5016,17 @@ function evaluateWaitState(
       reason: "waiting_on_other",
       title: item.title,
       message: `No longer waiting: [${short}] "${item.title}" is now waiting on someone else.`,
+    };
+  }
+  if (latestUserAnswer) {
+    return {
+      done: true,
+      code: 0,
+      answer: latestUserAnswer,
+      title: item.title,
+      waitingOn: item.waitingOn,
+      completed: false,
+      takenOver: true,
     };
   }
   return {

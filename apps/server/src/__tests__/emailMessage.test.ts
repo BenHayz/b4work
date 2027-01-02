@@ -953,4 +953,12 @@ describe("splitForwardedEmail (#143)", () => {
       forwarded: "",
     });
   });
+
+  it("does not leak Object.prototype properties when decoding unknown HTML entities", () => {
+    const html =
+      "<p>Check &toString; &constructor; &CONSTRUCTOR; &TOSTRING; &valueOf; &amp; ok</p>";
+    expect(htmlToText(html)).toBe(
+      "Check &toString; &constructor; &CONSTRUCTOR; &TOSTRING; &valueOf; & ok",
+    );
+  });
 });

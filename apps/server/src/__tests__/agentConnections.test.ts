@@ -191,10 +191,26 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
       await expect(connector().connect(id)).rejects.toThrow(
         `B4Work left the settings of ${name} as they were, because it couldn't change ${join(home, file)}: ${reason}`,
       );
+      await expect(connector().disconnect(id)).rejects.toThrow(
+        `B4Work left the settings of ${name} as they were, because it couldn't change ${join(home, file)}: ${reason}`,
+      );
       expect(read(file)).toBe(text);
     }
     await expect(connector().connect("abacus")).rejects.toThrow(/doesn't know "abacus"/);
   });
+
+  it.skipIf(isWindows)(
+    "writes new settings with 0600 permissions and ignores predictable temp symlinks",
+    async () => {
+      mkdirSync(join(home, ".cursor"), { recursive: true });
+      const decoy = write("decoy.txt", "untouched");
+      symlinkSync(decoy, join(home, ".cursor/mcp.json.b4work-new"));
+
+      await connector().connect("cursor");
+      expect(statSync(join(home, ".cursor/mcp.json")).mode & 0o777).toBe(0o600);
+      expect(readFileSync(decoy, "utf8")).toBe("untouched");
+    },
+  );
 
   it.skipIf(isWindows)("keeps a link to the settings, and who can read them", async () => {
     const real = write("dotfiles/cursor.json", "{}");
@@ -395,6 +411,31 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
       await expect(own.connect("claude-code")).rejects.toThrow(
         `In a terminal, run: claude mcp add b4work --scope user -- "/opt/node 22/node" ${COMMAND} mcp`,
       );
+
+      // Outdated entry with missing claude CLI instructs remove && add (not remove alone)
+      write(
+        ".claude.json",
+        JSON.stringify({
+          mcpServers: { b4work: { command: process.execPath, args: ["/old/cli.ts", "mcp"] } },
+        }),
+      );
+      await expect(own.connect("claude-code")).rejects.toThrow(
+        `In a terminal, run: claude mcp remove b4work --scope user && claude mcp add b4work --scope user -- "/opt/node 22/node" ${COMMAND} mcp`,
+      );
+      await expect(own.disconnect("claude-code")).rejects.toThrow(
+        "In a terminal, run: claude mcp remove b4work --scope user",
+      );
+
+      // Malformed .claude.json surfaces a clean CONFLICT parse error on both connect and disconnect
+      const broken = '{ "mcpServers": {';
+      write(".claude.json", broken);
+      await expect(own.connect("claude-code")).rejects.toThrow(
+        `B4Work left the settings of Claude Code as they were, because it couldn't change ${join(home, ".claude.json")}: it isn't valid JSON.`,
+      );
+      await expect(own.disconnect("claude-code")).rejects.toThrow(
+        `B4Work left the settings of Claude Code as they were, because it couldn't change ${join(home, ".claude.json")}: it isn't valid JSON.`,
+      );
+      expect(read(".claude.json")).toBe(broken);
     });
 
     it("says why it didn't do that", async () => {

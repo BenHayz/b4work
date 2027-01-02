@@ -192,26 +192,53 @@ describe("installing", () => {
   it("waits when the data can't be read yet, as on Windows right after the old version ended", async () => {
     await installVersion("v1");
     createData();
-    chmodSync(layout.dbPath, 0);
-    const timer = setTimeout(() => {
-      try {
-        chmodSync(layout.dbPath, 0o600);
-      } catch {
-        // Ignore if test cleanup already removed the temp file (e.g. on Windows where chmod 0 doesn't block reads)
-      }
-    }, 700);
-    try {
-      await installVersion("v2");
-    } finally {
-      clearTimeout(timer);
-      try {
-        chmodSync(layout.dbPath, 0o600);
-      } catch {
-        // Ignore if file was already removed
-      }
-    }
+
+    // Cross-platform deterministic retry test (chmod 0 does not block reads on Windows)
+    let attempts = 0;
+    await installVersion("v2", {
+      saveData: (dbPath) => {
+        attempts += 1;
+        if (attempts < 3) {
+          const err = new Error("EBUSY: resource busy or locked") as NodeJS.ErrnoException;
+          err.code = "EBUSY";
+          throw err;
+        }
+        return saveData(dbPath);
+      },
+    });
+    expect(attempts).toBe(3);
     expect(await runningVersion()).toBe("v2");
     expect(backups().map(note)).toEqual(["Buy milk"]);
+
+    // On POSIX, also verify a real OS-level unreadable file retry with guaranteed timer cleanup
+    if (process.platform !== "win32") {
+      let posixAttempts = 0;
+      chmodSync(layout.dbPath, 0);
+      const timer = setTimeout(() => {
+        try {
+          chmodSync(layout.dbPath, 0o600);
+        } catch {
+          // Ignore if file was already removed
+        }
+      }, 400);
+      try {
+        await installVersion("v3", {
+          saveData: (dbPath) => {
+            posixAttempts += 1;
+            return saveData(dbPath);
+          },
+        });
+      } finally {
+        clearTimeout(timer);
+        try {
+          chmodSync(layout.dbPath, 0o600);
+        } catch {
+          // Ignore if file was already removed
+        }
+      }
+      expect(posixAttempts).toBeGreaterThanOrEqual(2);
+      expect(await runningVersion()).toBe("v3");
+    }
   });
 
   it.each(["v2 crashing", "v2 upgrading and crashing", "v2 silent"])(
@@ -236,9 +263,13 @@ describe("installing", () => {
   it("goes back to the old version when the user presses Ctrl-C", async () => {
     await installVersion("v1");
     const cancel = new AbortController();
-    setTimeout(() => cancel.abort(new Error("Cancelled.")), 300);
-    const update = installVersion("v2 silent", { signal: cancel.signal, secondsToStart: 30 });
-    await expect(update).rejects.toThrow("Cancelled.\nThe version you had is running again.");
+    const abortTimer = setTimeout(() => cancel.abort(new Error("Cancelled.")), 300);
+    try {
+      const update = installVersion("v2 silent", { signal: cancel.signal, secondsToStart: 30 });
+      await expect(update).rejects.toThrow("Cancelled.\nThe version you had is running again.");
+    } finally {
+      clearTimeout(abortTimer);
+    }
     expect(await runningVersion()).toBe("v1");
   });
 
@@ -304,7 +335,7 @@ describe("installing", () => {
     await installVersion("v1");
     port = await freePort();
     process.env.TEST_PORT = String(port);
-    await installVersion("v1", { releaseDir: layout.appDir });
+    await installVersion("v1", { releaseDir: join(layout.appDir, ".") });
     expect(await runningVersion()).toBe("v1");
     expect(readFileSync(join(layout.dataDir, "port"), "utf8")).toBe(`${port}\n`);
   });

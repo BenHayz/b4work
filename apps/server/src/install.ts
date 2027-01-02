@@ -30,7 +30,7 @@ import { type Background, replaceFile } from "./background.ts";
 import { findOwnDaemon, stopDaemon, whyPortIsTaken } from "./daemonDiscovery.ts";
 import { EMAIL_PASSWORD_FILE } from "./emailWatcher.ts";
 import { acquireInstallLock, INSTALL_LOCK_BUSY_MESSAGE } from "./installLock.ts";
-import type { Layout } from "./paths.ts";
+import { isSamePath, type Layout } from "./paths.ts";
 import { readPrivateFile } from "./security.ts";
 
 const portFile = (dataDir: string) => join(dataDir, "port");
@@ -99,6 +99,8 @@ export async function install(options: {
   port?: number;
   signal?: AbortSignal;
   secondsToStart?: number;
+  /** Optional backup helper override for deterministic retry tests. */
+  saveData?: (dbPath: string) => string;
 }): Promise<{ url: string; isNew: boolean }> {
   const { layout, background, releaseDir, signal } = options;
   const { dataDir, appDir, dbPath } = layout;
@@ -128,7 +130,7 @@ export async function install(options: {
     let newAppStarted = false;
     try {
       // The installed app can also do this to itself, for example to use another port
-      const hasNewFiles = releaseDir !== appDir;
+      const hasNewFiles = !isSamePath(releaseDir, appDir);
       if (hasNewFiles) {
         await cp(releaseDir, newDir, { recursive: true });
         chmodSync(join(newDir, "b4work.mjs"), 0o755); // So that it can be a command in the terminal
@@ -140,7 +142,8 @@ export async function install(options: {
       await stopApp(background, dbPath);
       signal?.throwIfAborted();
 
-      const backup = existsSync(dbPath) ? await keepTrying(() => saveData(dbPath)) : null;
+      const doSaveData = options.saveData ?? saveData;
+      const backup = existsSync(dbPath) ? await keepTrying(() => doSaveData(dbPath)) : null;
       if (backup) {
         undo.push(() =>
           keepTrying(() => putDataBack(dbPath, backup, { forceRestore: newAppStarted })),
