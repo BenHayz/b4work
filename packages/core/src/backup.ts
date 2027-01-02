@@ -1152,10 +1152,23 @@ interface RecentRegularBackup {
   dir: string;
   fingerprint: string;
   createdAtMs: number;
+  ino: bigint;
+  mtimeNs: bigint;
   backup: BackupInfo;
 }
 
 const lastRegularBackupByCore = new WeakMap<B4WorkCore, RecentRegularBackup>();
+
+function isLiveDatabaseQuickCheckOk(core: B4WorkCore): boolean {
+  try {
+    const row = core.conn.db.prepare("PRAGMA quick_check(1);").get() as
+      | { quick_check?: string }
+      | undefined;
+    return row?.quick_check === "ok";
+  } catch {
+    return false;
+  }
+}
 
 export function createSqliteBackup(
   core: B4WorkCore,
@@ -1168,7 +1181,7 @@ export function createSqliteBackup(
 
   const now = new Date(core.nowIso());
   const nowMs = now.getTime();
-  const dedupWindowMs = options.dedupWindowMs ?? BACKUP_DEDUP_WINDOW_MS;
+  const dedupWindowMs = options.dedupWindowMs ?? 0;
   const fingerprint = core.conn.getChangeFingerprint();
   if (dedupWindowMs > 0) {
     const recent = lastRegularBackupByCore.get(core);
@@ -1181,8 +1194,15 @@ export function createSqliteBackup(
     ) {
       const existingPath = join(dir, recent.backup.filename);
       try {
-        const st = statSync(existingPath);
-        if (st.isFile() && st.size === recent.backup.sizeBytes && st.size > 0) {
+        const st = statSync(existingPath, { bigint: true });
+        if (
+          st.isFile() &&
+          st.ino === recent.ino &&
+          st.mtimeNs === recent.mtimeNs &&
+          st.size === BigInt(recent.backup.sizeBytes) &&
+          st.size > 0n &&
+          isLiveDatabaseQuickCheckOk(core)
+        ) {
           return recent.backup;
         }
       } catch {
@@ -1279,6 +1299,7 @@ export function createSqliteBackup(
   }
 
   const stat = statSync(fullPath);
+  const bigStat = statSync(fullPath, { bigint: true });
   const created: BackupInfo = {
     filename,
     sizeBytes: stat.size,
@@ -1288,6 +1309,8 @@ export function createSqliteBackup(
     dir,
     fingerprint,
     createdAtMs: nowMs,
+    ino: bigStat.ino,
+    mtimeNs: bigStat.mtimeNs,
     backup: created,
   });
   return created;

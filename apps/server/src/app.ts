@@ -72,6 +72,7 @@ import {
   addFile,
   type B4WorkCore,
   B4WorkError,
+  BACKUP_DEDUP_WINDOW_MS,
   type BackupsDoneEvent,
   browseBackupsInFolderAsync,
   buildWorkspaceJsonExport,
@@ -4441,7 +4442,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   }
 
   app.post("/api/backups", async (c) => {
-    const backup = createSqliteBackup(core);
+    const backup = createSqliteBackup(core, { dedupWindowMs: BACKUP_DEDUP_WINDOW_MS });
     const offsite = core.getBackupOffsiteConfig();
     let offsiteSync: BackupOffsiteSyncResult | null = null;
     let offsiteError: string | null = null;

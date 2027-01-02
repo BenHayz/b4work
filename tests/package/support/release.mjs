@@ -6,7 +6,12 @@ import { join } from "node:path";
 
 /** What `pnpm package` made. */
 export const release = join(import.meta.dirname, "../../../dist/b4work");
-export const { version } = JSON.parse(readFileSync(join(release, "package.json"), "utf8"));
+const releasePkg = JSON.parse(readFileSync(join(release, "package.json"), "utf8"));
+export const { version } = releasePkg;
+export const displayVersion =
+  releasePkg.b4workBuild?.commit && releasePkg.b4workBuild?.date
+    ? `${version} (${releasePkg.b4workBuild.commit}, ${releasePkg.b4workBuild.date})`
+    : version;
 
 /** Installs the release with npm in a folder of its own, the way people do. */
 export function installWithNpm() {
