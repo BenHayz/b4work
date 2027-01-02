@@ -258,6 +258,7 @@ export {
   computeNextOccurrenceDate,
   describeMonthPosition,
   effectiveMonthlyAnchorDay,
+  firstOccurrenceOnOrAfter,
   formatBulkEndedRepeatNote,
   formatOrdinalDay,
   formatRepeatBreakRange,

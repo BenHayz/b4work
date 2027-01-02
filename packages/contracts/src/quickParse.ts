@@ -26,7 +26,12 @@ import {
   trimTrailingUrlPunctuation,
   validateItemLinkUrl,
 } from "./itemLinks.ts";
-import { MAX_REPEAT_BREAKS, MAX_REPEAT_COUNT, REPEAT_WEEKDAYS } from "./recurrence.ts";
+import {
+  firstOccurrenceOnOrAfter,
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  REPEAT_WEEKDAYS,
+} from "./recurrence.ts";
 import { normalizeStartTime } from "./schedule.ts";
 import { foldText } from "./searchWords.ts";
 
@@ -459,7 +464,7 @@ interface ParsedNaturalDate {
  * - `today` / `tomorrow` / `tmrw` / weekday (`fri`, `monday`)
  * - `<month> <day> [year]` (`jan 10`, `March 8`, `jan 10, 2027`, `jan 10th 2027`)
  * - `<day> <month> [year]` (`10 jan`, `8 March 2027`)
- * - `<month> [year]` (`june`, `june 2027` -> 1st of that month, when `allowMonthOnly` is true)
+ * - `<month> [year]` (`june`, `june 2027` -> 1st of that month; `<current month> <year>` -> last day of that month, when `allowMonthOnly` is true)
  */
 function parseNaturalDateAt(
   tokens: ReadonlyArray<{ raw: string; quoted: boolean }>,
@@ -543,7 +548,12 @@ function parseNaturalDateAt(
     if (options.allowMonthOnly) {
       const explicitYear = t1 && !t1.quoted ? parseYearToken(t1.raw) : null;
       const length = explicitYear !== null ? 2 : 1;
-      const dk = resolveMonthDayOnOrAfter(month0, 1, floorKey, explicitYear ?? undefined);
+      const [floorYear = 2026, floorMonth = 1] = floorKey.split("-").map(Number);
+      const day =
+        explicitYear !== null && explicitYear === floorYear && month0 === floorMonth
+          ? new Date(Date.UTC(explicitYear, month0, 0)).getUTCDate()
+          : 1;
+      const dk = resolveMonthDayOnOrAfter(month0, day, floorKey, explicitYear ?? undefined);
       if (dk) {
         return { dateKey: dk, length, year: Number(dk.slice(0, 4)), month: month0 };
       }
@@ -885,9 +895,15 @@ function matchEveryPhraseAt(
 }
 
 type RepeatModifierMatch =
-  | { kind: "until"; length: number; until?: string; warning?: QuickParseWarning }
-  | { kind: "count"; length: number; count?: number; warning?: QuickParseWarning }
-  | { kind: "break"; length: number; brk?: RepeatBreak; warning?: QuickParseWarning };
+  | { kind: "until"; length: number; until?: string; token?: string; warning?: QuickParseWarning }
+  | { kind: "count"; length: number; count?: number; token?: string; warning?: QuickParseWarning }
+  | {
+      kind: "break";
+      length: number;
+      brk?: RepeatBreak;
+      token?: string;
+      warning?: QuickParseWarning;
+    };
 
 function matchRepeatModifierAt(
   tokens: ReadonlyArray<{ raw: string; quoted: boolean }>,
@@ -902,18 +918,19 @@ function matchRepeatModifierAt(
   if (lower0 === "until") {
     const parsed = parseNaturalDateAt(tokens, i + 1, todayKey, { allowMonthOnly: true });
     if (!parsed) return null;
+    const phrase = tokens
+      .slice(i, i + 1 + parsed.length)
+      .map((t) => t.raw)
+      .join(" ");
     if (parsed.invalidReason) {
-      const phrase = tokens
-        .slice(i, i + 1 + parsed.length)
-        .map((t) => t.raw)
-        .join(" ");
       return {
         kind: "until",
         length: 1 + parsed.length,
+        token: phrase,
         warning: { token: phrase, reason: parsed.invalidReason },
       };
     }
-    return { kind: "until", length: 1 + parsed.length, until: parsed.dateKey };
+    return { kind: "until", length: 1 + parsed.length, until: parsed.dateKey, token: phrase };
   }
 
   // `for <N> times`
@@ -921,14 +938,15 @@ function matchRepeatModifierAt(
     const t1 = tokens[i + 1];
     const t2 = tokens[i + 2];
     if (t1 && t2 && !t1.quoted && !t2.quoted && /^\d+$/.test(t1.raw) && /^times?$/i.test(t2.raw)) {
+      const phrase = `${t0.raw} ${t1.raw} ${t2.raw}`;
       const n = Number(t1.raw);
       if (!t1.raw.startsWith("0") && Number.isInteger(n) && n >= 1 && n <= MAX_REPEAT_COUNT) {
-        return { kind: "count", length: 3, count: n };
+        return { kind: "count", length: 3, count: n, token: phrase };
       }
-      const phrase = `${t0.raw} ${t1.raw} ${t2.raw}`;
       return {
         kind: "count",
         length: 3,
+        token: phrase,
         warning: { token: phrase, reason: `"${phrase}" is out of range (1–${MAX_REPEAT_COUNT})` },
       };
     }
@@ -1078,6 +1096,29 @@ function slugifyLabelNeedle(raw: string): string {
   return foldText(raw.trim())
     .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+function matchQuickSpace(
+  rawNeedle: string,
+  spaces: readonly QuickParseSpaceLike[],
+): QuickParseSpaceLike | undefined {
+  const exactNeedle = exactNameKey(rawNeedle);
+  if (!exactNeedle) return undefined;
+
+  // 1. Exact case-insensitive slug or name match
+  const exact = spaces.find(
+    (s) => exactNameKey(s.slug) === exactNeedle || exactNameKey(s.name) === exactNeedle,
+  );
+  if (exact) return exact;
+
+  // 2. Unique normalized slug match against Space name (handles renamed multi-word or accented Spaces)
+  const needleSlug = slugifyLabelNeedle(rawNeedle);
+  if (!needleSlug) return undefined;
+
+  const slugMatches = spaces.filter((s) => slugifyLabelNeedle(s.name) === needleSlug);
+  if (slugMatches.length === 1) return slugMatches[0];
+
+  return undefined;
 }
 
 function matchQuickLabel(
@@ -1555,12 +1596,7 @@ function isSingleTokenKeywordOrWarning(
   if (lower === "@morning" || lower === "@afternoon" || lower === "@evening") return true;
 
   if (rawTok.startsWith("#") && rawTok.length > 1) {
-    const needle = exactNameKey(rawTok.slice(1));
-    if (
-      normalizedSpaces.some(
-        (s) => exactNameKey(s.slug) === needle || exactNameKey(s.name) === needle,
-      )
-    ) {
+    if (matchQuickSpace(rawTok.slice(1), normalizedSpaces)) {
       return true;
     }
     if (
@@ -1755,24 +1791,50 @@ function diagnoseDueToken(
   };
 }
 
+type TrailingRepeatTailPart =
+  | { kind: "modifier"; mod: RepeatModifierMatch; modIndex: number; length: number }
+  | { kind: "clock"; startTime: string; length: number };
+
 /**
  * Checks whether tokens `[start .. tokens.length - 1]` consist solely of repeat modifiers
- * (`until <date>`, `for <N> times`, `<N> times`, `not from <d1> to <d2>`).
+ * (`until <date>`, `for <N> times`, `not from <d1> to <d2>`) optionally interleaved with at most
+ * one clock time span (e.g. `daily 9:00 until jan 10` or `weekly at 3 pm for 5 times`).
  */
-function parseTrailingRepeatModifiers(
-  tokens: ReadonlyArray<{ raw: string; quoted: boolean }>,
+function parseTrailingRepeatTail(
+  tokens: ReadonlyArray<{ raw: string; quoted: boolean; isLinkLabel?: boolean; origIdx?: number }>,
   start: number,
   todayKey: string,
-): { modifiers: RepeatModifierMatch[] } | null {
+  options: { allowClock?: boolean; requireContiguous?: boolean } = {},
+): { parts: TrailingRepeatTailPart[]; modifiers: RepeatModifierMatch[] } | null {
+  const parts: TrailingRepeatTailPart[] = [];
   const modifiers: RepeatModifierMatch[] = [];
+  let hasClock = false;
   let cursor = start;
   while (cursor < tokens.length) {
     const matched = matchRepeatModifierAt(tokens, cursor, todayKey);
-    if (!matched) return null;
-    modifiers.push(matched);
-    cursor += matched.length;
+    if (matched) {
+      parts.push({
+        kind: "modifier",
+        mod: matched,
+        modIndex: modifiers.length,
+        length: matched.length,
+      });
+      modifiers.push(matched);
+      cursor += matched.length;
+      continue;
+    }
+    if (options.allowClock && !hasClock) {
+      const clk = matchClockTimeSpanAt(tokens, cursor, options.requireContiguous ?? false);
+      if (clk) {
+        hasClock = true;
+        parts.push({ kind: "clock", startTime: clk.startTime, length: clk.length });
+        cursor += clk.length;
+        continue;
+      }
+    }
+    return null;
   }
-  return { modifiers };
+  return { parts, modifiers };
 }
 
 function applyRepeatModifiers(
@@ -1792,10 +1854,26 @@ function applyRepeatModifiers(
       failedIndices.add(idx);
       continue;
     }
-    if (mod.kind === "until" && mod.until && !nextRule.until) {
-      nextRule = { ...nextRule, until: mod.until };
-    } else if (mod.kind === "count" && mod.count !== undefined && nextRule.count === undefined) {
-      nextRule = { ...nextRule, count: mod.count };
+    if (mod.kind === "until" && mod.until) {
+      if (!nextRule.until) {
+        nextRule = { ...nextRule, until: mod.until };
+      } else {
+        addWarning({
+          token: mod.token ?? `until ${mod.until}`,
+          reason: "A repeat can only have one end date",
+        });
+        failedIndices.add(idx);
+      }
+    } else if (mod.kind === "count" && mod.count !== undefined) {
+      if (nextRule.count === undefined) {
+        nextRule = { ...nextRule, count: mod.count };
+      } else {
+        addWarning({
+          token: mod.token ?? `for ${mod.count} times`,
+          reason: "A repeat can only have one repeat count",
+        });
+        failedIndices.add(idx);
+      }
     } else if (mod.kind === "break" && mod.brk) {
       if (breaks.length < MAX_REPEAT_BREAKS) {
         breaks.push(mod.brk);
@@ -1965,6 +2043,25 @@ export function parseQuickCapture(
       (t) => !t.quoted && SINGLE_REPEAT_WORD_MAP[t.raw.toLowerCase()] !== undefined,
     );
 
+  // Protect date keywords (`today`, `tomorrow`, `tmrw`) that sit inside a valid repeat `until ...`
+  // or `not from <d1> to <d2>` modifier span so Pass 2 never steals them as `scheduledFor`.
+  const protectedRepeatModifierIndices = new Set<number>();
+  if (hasCandidateRepeat) {
+    for (let i = 0; i < afterMultiWord.length; i += 1) {
+      const tok = afterMultiWord[i];
+      if (!tok || tok.quoted) continue;
+      const lower = tok.raw.toLowerCase();
+      if (lower !== "until" && lower !== "not") continue;
+      const matched = matchRepeatModifierAt(afterMultiWord, i, todayKey);
+      if (matched) {
+        for (let k = i; k < i + matched.length; k += 1) {
+          protectedRepeatModifierIndices.add(k);
+        }
+        i += matched.length - 1;
+      }
+    }
+  }
+
   // 2. First pass: extract URLs/links, dates, due, effort, priorities, waiting on, day slot, and #space
   const afterSpacePass: RawToken[] = [];
   const links: ParsedQuickLink[] = [];
@@ -1996,9 +2093,8 @@ export function parseQuickCapture(
     }
 
     const lower = tok.raw.toLowerCase();
-    const prev = afterMultiWord[i - 1];
     const nextTok = afterMultiWord[i + 1];
-    const precededByUntil = Boolean(prev && !prev.quoted && prev.raw.toLowerCase() === "until");
+    const inProtectedRepeatModifier = protectedRepeatModifierIndices.has(i);
 
     if (nextTok && !nextTok.quoted) {
       const twoWordEst = diagnoseTwoWordEstimate(
@@ -2049,17 +2145,13 @@ export function parseQuickCapture(
       continue;
     }
 
-    if (
-      !(precededByUntil && hasCandidateRepeat) &&
-      !scheduledFor &&
-      (lower === "today" || lower === "@today")
-    ) {
+    if (!inProtectedRepeatModifier && !scheduledFor && (lower === "today" || lower === "@today")) {
       scheduledFor = todayKey;
       markConsumed(tok, "schedule");
       continue;
     }
     if (
-      !(precededByUntil && hasCandidateRepeat) &&
+      !inProtectedRepeatModifier &&
       !scheduledFor &&
       (lower === "tomorrow" || lower === "tmrw" || lower === "@tomorrow")
     ) {
@@ -2150,10 +2242,7 @@ export function parseQuickCapture(
     }
 
     if (!spaceId && tok.raw.startsWith("#") && tok.raw.length > 1) {
-      const needle = exactNameKey(tok.raw.slice(1));
-      const matched = normalizedSpaces.find(
-        (s) => exactNameKey(s.slug) === needle || exactNameKey(s.name) === needle,
-      );
+      const matched = matchQuickSpace(tok.raw.slice(1), normalizedSpaces);
       if (matched) {
         spaceId = matched.id;
         spaceName = matched.name;
@@ -2221,7 +2310,7 @@ export function parseQuickCapture(
       continue;
     }
 
-    // Check if quoting protected a trailing `daily|weekly|monthly|yearly` (with optional repeat modifiers)
+    // Check if quoting protected a trailing `daily|weekly|monthly|yearly` (with optional repeat modifiers / clock time)
     if (!repeatRule && idx >= 1) {
       const unquotedParts = splitWhitespaceTokens(tok.text);
       const firstWord = unquotedParts[0]?.toLowerCase();
@@ -2230,7 +2319,12 @@ export function parseQuickCapture(
           ...unquotedParts.slice(1).map((part) => ({ raw: part, quoted: false })),
           ...keptTokens.slice(idx + 1),
         ];
-        if (parseTrailingRepeatModifiers(virtualAfter, 0, todayKey) !== null) {
+        if (
+          parseTrailingRepeatTail(virtualAfter, 0, todayKey, {
+            allowClock: !startTime,
+            requireContiguous: false,
+          }) !== null
+        ) {
           tok.protectsKeyword = true;
           continue;
         }
@@ -2373,7 +2467,8 @@ export function parseQuickCapture(
   }
 
   // 5. Trailing single-word repeat (`daily`, `weekly`, `monthly`, `yearly`) and repeat modifiers
-  // (`until <date>`, `for <N> times`, `not from <d1> to <d2>`).
+  // (`until <date>`, `for <N> times`, `not from <d1> to <d2>`), allowing an interleaved clock time.
+  let defaultedScheduleFromClockTime = false;
   const extractTrailingSingleWordRepeat = () => {
     if (repeatRule) return;
     // Re-check quoted trailing repeat words now that earlier metadata has been extracted
@@ -2387,20 +2482,28 @@ export function parseQuickCapture(
           ...unquotedParts.slice(1).map((part) => ({ raw: part, quoted: false })),
           ...titleTokens.slice(idx + 1),
         ];
-        if (parseTrailingRepeatModifiers(virtualAfter, 0, todayKey) !== null) {
+        if (
+          parseTrailingRepeatTail(virtualAfter, 0, todayKey, {
+            allowClock: !startTime,
+            requireContiguous: false,
+          }) !== null
+        ) {
           tok.protectsKeyword = true;
         }
       }
     }
 
     // Only recognize `daily|weekly|monthly|yearly` when preceded by title text and followed ONLY
-    // by repeat modifiers (metadata tokens like `#home`, `@morning`, `due:...` were already extracted).
+    // by repeat modifiers and/or a clock time (other metadata tokens were already extracted).
     for (let idx = titleTokens.length - 1; idx >= 1; idx -= 1) {
       const tok = titleTokens[idx];
       if (!tok || tok.quoted || tok.isLinkLabel) continue;
       const freq = SINGLE_REPEAT_WORD_MAP[tok.raw.toLowerCase()];
       if (!freq) continue;
-      const tail = parseTrailingRepeatModifiers(titleTokens, idx + 1, todayKey);
+      const tail = parseTrailingRepeatTail(titleTokens, idx + 1, todayKey, {
+        allowClock: !startTime,
+        requireContiguous: true,
+      });
       if (tail !== null && hasNonEmptyTitleBeforeIndex(titleTokens, idx)) {
         const baseRule: RepeatRule = { frequency: freq, interval: 1, from: "scheduled" };
         const { rule: updatedRule, failedIndices } = applyRepeatModifiers(
@@ -2412,16 +2515,21 @@ export function parseQuickCapture(
         markConsumed(tok, "schedule");
         const keptTail: RawToken[] = [];
         let cursor = idx + 1;
-        for (let mIdx = 0; mIdx < tail.modifiers.length; mIdx += 1) {
-          const mod = tail.modifiers[mIdx];
-          if (!mod) continue;
-          const slice = titleTokens.slice(cursor, cursor + mod.length);
-          if (failedIndices.has(mIdx)) {
+        for (const part of tail.parts) {
+          const slice = titleTokens.slice(cursor, cursor + part.length);
+          if (part.kind === "clock") {
+            startTime = part.startTime;
+            if (!scheduledFor) {
+              scheduledFor = options.defaultDateKey ?? todayKey;
+              defaultedScheduleFromClockTime = true;
+            }
+            for (const token of slice) markConsumed(token, "schedule");
+          } else if (failedIndices.has(part.modIndex)) {
             keptTail.push(...slice);
           } else {
-            for (const part of slice) markConsumed(part, "schedule");
+            for (const token of slice) markConsumed(token, "schedule");
           }
-          cursor += mod.length;
+          cursor += part.length;
         }
         titleTokens = [...titleTokens.slice(0, idx), ...keptTail];
         break;
@@ -2471,48 +2579,54 @@ export function parseQuickCapture(
   // 6. Clock time ("14:30", "9:00", "at 3pm", "3 pm", "2:30pm", "at 9") strictly at the trailing
   // metadata edge or directly next to a day/repeat/time-of-day token so middle-of-title numbers stay intact.
   const matchedClockIndices = new Set<number>();
-  for (let i = titleTokens.length - 1; i >= 0; i -= 1) {
-    const match = matchClockTimeSpanAt(titleTokens, i, true);
-    if (!match) continue;
-    const firstTok = titleTokens[i];
-    const lastTok = titleTokens[i + match.length - 1];
-    if (!firstTok || !lastTok) continue;
-    if (!isClockTimePositionEligible(firstTok.origIdx, lastTok.origIdx, consumedKind)) continue;
-    // Prefer the longest match ending at `lastTok` (e.g. "at 3 pm" over "3 pm" or "at 3pm" over "3pm")
-    let bestStart = i;
-    let bestMatch = match;
-    for (let earlier = Math.max(0, i - 2); earlier < i; earlier += 1) {
-      const candidate = matchClockTimeSpanAt(titleTokens, earlier, true);
-      if (
-        candidate &&
-        earlier + candidate.length === i + match.length &&
-        titleTokens[earlier] &&
-        isClockTimePositionEligible(
-          (titleTokens[earlier] as RawToken).origIdx,
-          lastTok.origIdx,
-          consumedKind,
-        )
-      ) {
-        bestStart = earlier;
-        bestMatch = candidate;
-        break;
+  if (!startTime) {
+    for (let i = titleTokens.length - 1; i >= 0; i -= 1) {
+      const match = matchClockTimeSpanAt(titleTokens, i, true);
+      if (!match) continue;
+      const firstTok = titleTokens[i];
+      const lastTok = titleTokens[i + match.length - 1];
+      if (!firstTok || !lastTok) continue;
+      if (!isClockTimePositionEligible(firstTok.origIdx, lastTok.origIdx, consumedKind)) continue;
+      // Prefer the longest match ending at `lastTok` (e.g. "at 3 pm" over "3 pm" or "at 3pm" over "3pm")
+      let bestStart = i;
+      let bestMatch = match;
+      for (let earlier = Math.max(0, i - 2); earlier < i; earlier += 1) {
+        const candidate = matchClockTimeSpanAt(titleTokens, earlier, true);
+        if (
+          candidate &&
+          earlier + candidate.length === i + match.length &&
+          titleTokens[earlier] &&
+          isClockTimePositionEligible(
+            (titleTokens[earlier] as RawToken).origIdx,
+            lastTok.origIdx,
+            consumedKind,
+          )
+        ) {
+          bestStart = earlier;
+          bestMatch = candidate;
+          break;
+        }
       }
+      startTime = bestMatch.startTime;
+      if (!scheduledFor) {
+        scheduledFor = options.defaultDateKey ?? todayKey;
+        defaultedScheduleFromClockTime = true;
+      }
+      for (let k = bestStart; k < bestStart + bestMatch.length; k += 1) {
+        matchedClockIndices.add(k);
+        const t = titleTokens[k];
+        if (t) markConsumed(t, "schedule");
+      }
+      break;
     }
-    startTime = bestMatch.startTime;
-    if (!scheduledFor) {
-      scheduledFor = options.defaultDateKey ?? todayKey;
-    }
-    for (let k = bestStart; k < bestStart + bestMatch.length; k += 1) {
-      matchedClockIndices.add(k);
-      const t = titleTokens[k];
-      if (t) markConsumed(t, "schedule");
-    }
-    break;
   }
   if (matchedClockIndices.size > 0) {
     titleTokens = titleTokens.filter((_, idx) => !matchedClockIndices.has(idx));
     // Re-check trailing single-word repeat when a trailing clock time followed it (e.g. "Standup daily 9:00")
     extractTrailingSingleWordRepeat();
+  }
+  if (defaultedScheduleFromClockTime && repeatRule) {
+    scheduledFor = firstOccurrenceOnOrAfter(repeatRule, options.defaultDateKey ?? todayKey);
   }
 
   // Mark remaining quoted tokens that prevented an eligible clock-time phrase from parsing

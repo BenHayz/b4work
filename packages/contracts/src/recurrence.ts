@@ -710,6 +710,58 @@ export function computeNextOccurrenceDate(
 }
 
 /**
+ * Computes the first YYYY-MM-DD occurrence on or after `startDateKey` that matches `rule`'s
+ * calendar cadence (weekdays, specific weekly weekdays, monthly ordinal weekday, or monthly last
+ * day) and skips any `rule.breaks` covering it. Non-calendar-anchored rules stay on `startDateKey`
+ * unless `startDateKey` itself falls inside a break.
+ */
+export function firstOccurrenceOnOrAfter(rule: RepeatRuleLike, startDateKey: string): string {
+  let candidate = startDateKey;
+  if (rule.frequency === "weekdays") {
+    while (weekdayIndexMon0(candidate) >= 5) {
+      candidate = shiftDateKeyUtc(candidate, 1);
+    }
+  } else if (rule.frequency === "weekly" && rule.weekdays && rule.weekdays.length > 0) {
+    const indices = normalizeWeekdayIndices(rule.weekdays);
+    if (indices.length > 0) {
+      const startDow = weekdayIndexMon0(startDateKey);
+      const weekMon = mondayOfUtc(startDateKey);
+      const matchInWeek = indices.find((idx) => idx >= startDow);
+      candidate =
+        matchInWeek !== undefined
+          ? shiftDateKeyUtc(weekMon, matchInWeek)
+          : shiftDateKeyUtc(weekMon, 7 + (indices[0] ?? 0));
+    }
+  } else if (rule.frequency === "monthly" && rule.monthLastDay) {
+    const [y, m] = parseDateKeyParts(startDateKey);
+    candidate = formatParts(y, m, daysInMonth(y, m));
+  } else if (rule.frequency === "monthly" && rule.monthWeekday) {
+    const [y, m] = parseDateKeyParts(startDateKey);
+    const inStartMonth = nthWeekdayOfMonth(y, m, rule.monthWeekday.week, rule.monthWeekday.weekday);
+    if (inStartMonth >= startDateKey) {
+      candidate = inStartMonth;
+    } else {
+      const nextY = m === 12 ? y + 1 : y;
+      const nextM = m === 12 ? 1 : m + 1;
+      candidate = nthWeekdayOfMonth(
+        nextY,
+        nextM,
+        rule.monthWeekday.week,
+        rule.monthWeekday.weekday,
+      );
+    }
+  }
+
+  const mergedBreaks = mergeBreakIntervals(rule.breaks);
+  if (mergedBreaks.length === 0) return candidate;
+  const hit = findContainingBreak(candidate, mergedBreaks);
+  if (!hit) return candidate;
+  return computeNextOccurrenceDate(rule, candidate, {
+    minDateKey: shiftDateKeyUtc(hit.to, 1),
+  });
+}
+
+/**
  * Computes the next occurrence date, remembered anchor day, and remaining count when a repeating item
  * is completed or skipped. Shared across spawning, skipping, proposal previews, and the UI.
  *

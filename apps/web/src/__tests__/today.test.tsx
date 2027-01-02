@@ -4,6 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { ApiError, api } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
+import { byDueDate, bySchedule, splitIntoSections } from "../lib/itemSections.ts";
 import * as groupDrag from "../lib/useGroupDrag.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import TodayView from "../modules/today/TodayView.tsx";
@@ -53,6 +54,7 @@ describe("Today", () => {
   function showToday(
     lists: Partial<TodaySummary> = {},
     overrides: Partial<BootstrapPayload> = {},
+    initialDateKey?: string,
   ): void {
     load.mockImplementation(async (dateKey) => ({
       summary: {
@@ -68,7 +70,7 @@ describe("Today", () => {
     }));
     const bootstrap = makeBootstrap(overrides);
     function Page() {
-      const [dateKey, setDateKey] = useState<string>();
+      const [dateKey, setDateKey] = useState<string | undefined>(initialDateKey);
       return (
         <TodayView
           bootstrap={bootstrap}
@@ -1168,6 +1170,70 @@ describe("Today", () => {
       });
       expect(pickerStatus.getAttribute("data-over-capacity")).toBe("true");
       expect(pickerStatus.textContent).toContain("~17h 30m, of 6h");
+    });
+
+    it("counts unscheduled waitingOn='me' items due on future days in TodayHeader and PlanPicker (#284)", async () => {
+      const tomorrowWaiting = makeItem("Approve vendor quote", {
+        waitingOn: "me",
+        scheduledFor: null,
+        dueAt: `${TOMORROW}T23:59:59.000Z`,
+        estimatedMinutes: 120,
+      });
+
+      showToday(
+        {
+          dateKey: TOMORROW,
+          needsMeItems: [tomorrowWaiting],
+          dueItems: [tomorrowWaiting],
+          scheduledItems: [planned("Draft memo", { scheduledFor: TOMORROW, estimatedMinutes: 60 })],
+        },
+        { dailyCapacityMinutes: 150 },
+        TOMORROW,
+      );
+
+      const overEl = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>("[data-over-capacity='true']");
+        if (!el) throw new Error("expected over-capacity warning on tomorrow");
+        return el;
+      });
+      expect(overEl.textContent).toBe("~3h, of 2h 30m");
+
+      fireEvent.click(button("Plan the day"));
+      const pickerStatus = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>("[data-plan-effort]");
+        if (!el) throw new Error("expected plan effort status bar on tomorrow");
+        return el;
+      });
+      expect(pickerStatus.getAttribute("data-over-capacity")).toBe("true");
+      expect(pickerStatus.textContent).toContain("~3h, of 2h 30m");
+    });
+
+    it("uses canonical today+6 for byDueDate 'Due in the next 7 days' and effective endDate for bySchedule (#284)", () => {
+      const day7 = makeItem("Day seven", { dueAt: "2026-12-28T23:59:59.000Z" });
+      const day8 = makeItem("Day eight", { dueAt: "2026-12-29T23:59:59.000Z" });
+      const dueSections = splitIntoSections([day7, day8], byDueDate(TODAY));
+      expect(dueSections.find((s) => s.key === "due:week")?.items.map((i) => i.id)).toEqual([
+        day7.id,
+      ]);
+      expect(dueSections.find((s) => s.key === "due:later")?.items.map((i) => i.id)).toEqual([
+        day8.id,
+      ]);
+
+      const ongoing = makeItem("Conference", {
+        scheduledFor: "2026-12-20",
+        meta: { endDate: "2026-12-25" },
+      });
+      const finishedSpan = makeItem("Old trip", {
+        scheduledFor: "2026-12-18",
+        meta: { endDate: "2026-12-21" },
+      });
+      const schedSections = splitIntoSections([ongoing, finishedSpan], bySchedule(TODAY));
+      expect(schedSections.find((s) => s.key === "schedule:today")?.items.map((i) => i.id)).toEqual(
+        [ongoing.id],
+      );
+      expect(
+        schedSections.find((s) => s.key === "schedule:earlier")?.items.map((i) => i.id),
+      ).toEqual([finishedSpan.id]);
     });
   });
 

@@ -16,6 +16,7 @@ import {
   shiftDateKey,
 } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
+import { isClosed } from "./agentActivity.ts";
 import { getUnreadAnswerItemIds } from "./agentReads.ts";
 import type {
   AgentSpaceScope,
@@ -26,7 +27,7 @@ import type {
 import { DUE_SOON_DAYS, listDueItems, waitingOnAfterLater } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
 import { getFocusSummaryForDate } from "./focus.ts";
-import { ITEM_COLUMNS_SQL, ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
+import { IS_OPEN_SQL, ITEM_COLUMNS_SQL, ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import {
   getActiveBlockerCounts,
   getActiveBlockingCounts,
@@ -211,7 +212,7 @@ export function getTodaySummary(
     .prepare(
       `SELECT
          COUNT(*) AS total,
-         COALESCE(SUM(CASE WHEN i.completed_at IS NULL AND (st."group" IS NULL OR st."group" != 'canceled') THEN 1 ELSE 0 END), 0) AS openTotal,
+         COALESCE(SUM(CASE WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS openTotal,
          COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS doneTotal
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
@@ -332,15 +333,20 @@ export function getTodaySummary(
     0,
   );
 
-  // Due soon and overdue, excluding anything that belongs to Needs me, Rollover, or Scheduled
-  // (using the exact criteria rather than sliced IDs so truncated lists never cause double-listing).
+  // Due soon and overdue, excluding anything already shown in Needs me on the actual current day
+  // (only for IDs present in the sliced Needs me list, so >50 Needs me overflow and future-day
+  // capacity/due math never drop unscheduled waitingOn="me" items), plus Rollover and Scheduled.
+  const actualTodayKey = ctx.todayDateKey();
+  const visibleNeedsMeIds =
+    targetDate === actualTodayKey ? new Set(needsMeItems.map((it) => it.id)) : null;
   const allDueItems = listDueItems(
     ctx,
     targetDate,
     shiftDateKey(targetDate, DUE_SOON_DAYS),
     options.agentSpaceScope,
   ).filter(
-    (it) => it.waitingOn !== "me" && (it.scheduledFor === null || it.scheduledFor > targetDate),
+    (it) =>
+      !visibleNeedsMeIds?.has(it.id) && (it.scheduledFor === null || it.scheduledFor > targetDate),
   );
   const dueTotal = allDueItems.length;
   const overdueCount = allDueItems.filter(
@@ -706,7 +712,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
 
   const summary = getTodaySummary(ctx, targetDate);
   const carryingForwardWithParent = summary.scheduledItems
-    .filter((i) => !i.completedAt)
+    .filter((i) => !isClosed(ctx, i))
     .map((i) => ({ id: i.id, title: i.title, parentTitle: i.parentTitle ?? null }));
   const carryingForward = carryingForwardWithParent.map(({ id, title }) => ({ id, title }));
 

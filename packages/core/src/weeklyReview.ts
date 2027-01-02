@@ -1,6 +1,7 @@
 import {
   BUILTIN_SMART_VIEW_BY_ID,
   type DoneItem,
+  dueDatesOf,
   getLocalDateKey,
   isDateKey,
   type LaterReviewItem,
@@ -107,7 +108,8 @@ export function getWeeklyReview(
       ...later.items.map(({ item }) => item),
     ].map(({ id }) => id),
   );
-  const dueSoon = listDueItems(ctx, todayKey, shiftDateKey(todayKey, 7)).filter(
+  const dueSoonCutoff = dueDatesOf("next_7d", todayKey).dueBefore ?? shiftDateKey(todayKey, 6);
+  const dueSoon = listDueItems(ctx, todayKey, dueSoonCutoff).filter(
     (item) => item.waitingOn !== "me" && !listed.has(item.id) && visible(item.spaceId),
   );
   const foundWeeklyPage = findWeeklyPage(ctx, week);

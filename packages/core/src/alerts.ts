@@ -14,6 +14,7 @@ import type { CoreContext } from "./context.ts";
 import { listDueItems } from "./deadlines.ts";
 import { EMAIL_ACTOR } from "./email.ts";
 import { AGENT_WATCH_ACTOR, T3_ACTOR } from "./itemEvents.ts";
+import { ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 import { getProposal, resolveProposalSpaceIds } from "./proposals.ts";
 import {
@@ -157,7 +158,7 @@ export function evaluateMorningReminder(
          AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          AND i.scheduled_for IS NOT NULL
-         AND i.scheduled_for < ?
+         AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
          AND i.waiting_on IS NOT 'me'
        ORDER BY i.scheduled_for ASC, i.position ASC`,
     )
