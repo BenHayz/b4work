@@ -521,7 +521,7 @@ export function createSpace(
       action: "space.created",
       entityType: "space",
       entityId: id,
-      summary: `Created the Space "${space.name}"`,
+      summary: `Added Space "${space.name}"`,
       patchBefore: null,
       patchAfter: space as unknown as Record<string, unknown>,
     });

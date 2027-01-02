@@ -200,9 +200,19 @@ describe("Intake", () => {
     }));
     const input = await screen.findByLabelText("Add something to Intake");
 
-    fireEvent.change(input, { target: { value: "Renew passport due:feb-3 ~9h" } });
+    fireEvent.change(input, { target: { value: "Renew passport due:feb-3 ~500h" } });
     expect(screen.getByText(/due:feb-3 wasn't understood as a date/i)).toBeTruthy();
-    expect(screen.getByText(/~9h is over the 8-hour limit/i)).toBeTruthy();
+    expect(screen.getByText(/~500h is over the 400-hour limit/i)).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "Paint house ~2 days" } });
+    expect(screen.getByText("~16h")).toBeTruthy();
+    fireEvent.click(button("Add"));
+    await waitFor(() =>
+      expect(createItem.mock.lastCall?.[0]).toMatchObject({
+        title: "Paint house",
+        estimatedMinutes: 960,
+      }),
+    );
 
     fireEvent.change(input, { target: { value: 'Watch "The Day After Tomorrow"' } });
     expect(screen.queryByText(/^Scheduled:/)).toBeNull();

@@ -96,7 +96,7 @@ const filters = {
     ),
   includeDescriptions: z.boolean().optional(),
   limit: z.number().int().min(1).max(200).optional().describe("50 unless you say otherwise"),
-  offset: z.number().int().min(0).optional(),
+  offset: z.number().int().min(0).max(1_000_000).optional(),
 };
 
 function statusGroupOf(given: string): StatusGroup | undefined {
@@ -336,7 +336,7 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
       kind: z.enum(kinds).optional(),
       onlyOpen: z.boolean().optional().describe("Without done, canceled and archived items"),
       limit: z.number().int().min(1).max(100).optional().describe("20 unless you say otherwise"),
-      offset: z.number().int().min(0).optional(),
+      offset: z.number().int().min(0).max(1_000_000).optional(),
     },
     async run({ query, space, kind, onlyOpen, limit = 20, offset = 0 }, { api }) {
       const names = await Names.load(api);

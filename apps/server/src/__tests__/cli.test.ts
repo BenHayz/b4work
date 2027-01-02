@@ -522,15 +522,15 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
       const capWarn = makeCaptureIo();
       expect(
         await runAddCommand({
-          rawText: "Renew passport due:feb-3 ~9h",
+          rawText: "Renew passport due:feb-3 ~500h",
           dbPath,
           explicitDbFlag: true,
           io: capWarn.io,
         }),
       ).toBe(0);
-      expect(capWarn.getOut()).toContain('"Renew passport due:feb-3 ~9h"');
+      expect(capWarn.getOut()).toContain('"Renew passport due:feb-3 ~500h"');
       expect(capWarn.getErr()).toContain("due:feb-3");
-      expect(capWarn.getErr()).toContain("~9h");
+      expect(capWarn.getErr()).toContain("~500h");
 
       const capWarnJson = makeCaptureIo();
       expect(

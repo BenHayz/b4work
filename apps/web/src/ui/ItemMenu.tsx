@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { isItemOpen } from "../lib/items.ts";
 import { useT3 } from "../lib/t3.ts";
 import type { ItemActions } from "../lib/useItemActions.ts";
 import { Menu, type MenuEntry, type MenuGroup } from "./Menu.tsx";
@@ -38,7 +39,7 @@ export function ItemMenu(props: {
   const t3 = useT3();
   const [pickingDate, setPickingDate] = useState(false);
   const discardingDateRef = useRef(false);
-  const isOpen = !item.completedAt && !item.archivedAt;
+  const isOpen = isItemOpen(item, props.statuses);
   const plan: MenuEntry[] = [];
   if (props.canSchedule !== false) {
     const days = [

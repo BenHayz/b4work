@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { B4WORK_VERSION, stripTerminalControlChars } from "@b4work/contracts";
+import { formatDisplayVersion, parseBuildInfo, stripTerminalControlChars } from "@b4work/contracts";
 import {
   classifyStorageError,
   isDatabaseFileHeaderInvalid,
@@ -9,6 +9,7 @@ import {
   readBackupStatus,
 } from "@b4work/core";
 import { type Background, backgroundOf, startedByHand, thisComputer } from "./background.ts";
+import { currentDisplayVersion } from "./buildInfo.ts";
 import { type DaemonProbe, findOwnDaemon, probeDaemon } from "./daemonDiscovery.ts";
 import {
   checkPort,
@@ -131,7 +132,7 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
         port,
         signal: cancel.signal,
       });
-      print(`B4Work ${B4WORK_VERSION} is running at ${url}`);
+      print(`B4Work ${currentDisplayVersion()} is running at ${url}`);
       if (!isNew) return;
       print(
         installed.startsAtLogin
@@ -182,6 +183,7 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
       const isCorrupt =
         (probe.status === "error" && probe.code === "DATABASE_CORRUPT") || offlineCorrupt;
 
+      const probeBuild = probe.status === "ok" ? parseBuildInfo(probe.health.build) : null;
       if (json) {
         const answer =
           probe.status === "ok"
@@ -189,6 +191,7 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
                 online: true,
                 baseUrl,
                 version: probe.health.version,
+                ...(probeBuild ? { build: probeBuild } : {}),
                 dbPath,
                 enabledModules: probe.health.enabledModules,
                 backupsCount: backups.length,
@@ -218,7 +221,8 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
       }
 
       if (probe.status === "ok") {
-        print(`B4Work ${probe.health.version} is running at ${baseUrl}`);
+        const displayVersion = formatDisplayVersion(String(probe.health.version), probeBuild);
+        print(`B4Work ${displayVersion} is running at ${baseUrl}`);
         if (installed?.isRegistered() && installed.startsAtLogin) {
           print("It starts whenever you log in.");
         }

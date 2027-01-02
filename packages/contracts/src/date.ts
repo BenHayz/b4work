@@ -266,6 +266,13 @@ export function recentDateKeys(endDateKey: string, days: number): string[] {
   return out;
 }
 
+/** One work day in minutes (8 hours). */
+export const WORK_DAY_MINUTES = 480;
+/** One work week in minutes (5 work days = 40 hours). */
+export const WORK_WEEK_MINUTES = 2400;
+/** Maximum allowed item effort estimate in minutes (10 work weeks = 400 hours). */
+export const MAX_ESTIMATED_MINUTES = 24_000;
+
 /** "45m", "1h" or "1h 15m". */
 export function formatDuration(minutes: number): string {
   const total = Math.max(0, Math.round(minutes));

@@ -225,9 +225,21 @@
   background-color: var(--color-picture-backdrop, #d4d4d8);
 }
 .b4-document [data-picture] {
+  display: inline-block;
   max-width: 100%;
+  margin-block: 0.35em;
   border-radius: 0.5em;
+  vertical-align: top;
   cursor: zoom-in;
+}
+.b4-document [data-picture]:first-child {
+  margin-top: 0;
+}
+.b4-document [data-picture]:last-child {
+  margin-bottom: 0;
+}
+.b4-document [data-picture] > img {
+  display: block;
 }
 .b4-document [data-picture]:focus-visible {
   outline: 2px solid var(--color-accent);

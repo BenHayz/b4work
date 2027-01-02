@@ -15,7 +15,7 @@ test("an agent that is connected in the settings can work in B4Work", async (t) 
 
   await page.goto(`${baseUrl}/agents`);
   await page.getByRole("button", { name: "Connect Cursor" }).click();
-  await page.getByText(/^Restart Cursor, /).waitFor();
+  await page.getByText(/^After restarting Cursor, /).waitFor();
 
   // Starts B4Work the way the agent does
   const agent = new Client({ name: "cursor", version: "1.0.0" });
@@ -31,7 +31,9 @@ test("an agent that is connected in the settings can work in B4Work", async (t) 
   await page.getByRole("link", { name: "Connect an agent" }).click();
   await page.getByRole("heading", { name: "AI agents" }).waitFor();
   await page.getByRole("button", { name: "Disconnect Cursor" }).click();
-  await page.getByText("Once you restart Cursor, it can't use B4Work anymore.").waitFor();
+  await page
+    .getByText("After restarting Cursor, B4Work won't be available there anymore.")
+    .waitFor();
   assert.deepEqual(servers(), {});
 });
 
@@ -85,7 +87,7 @@ test("a person answers what agents want to do, and undoes what they did", async 
   await tidyUp.getByRole("button", { name: "Reject: Tidy up" }).click();
   await page.getByText("Nothing needs you right now.").waitFor();
 
-  await page.getByRole("button", { name: 'Undo: Created task "Paint the gate"' }).click();
+  await page.getByRole("button", { name: 'Undo: Added "Paint the gate"' }).click();
   await page.getByText("Undid 1 change").waitFor();
   await shows(titles, ["Paint the fence", "Pay the invoice"]);
 });

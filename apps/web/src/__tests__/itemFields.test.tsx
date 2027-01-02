@@ -142,6 +142,21 @@ describe("the fields of an item", () => {
     await screen.findByRole("button", { name: "Add estimate" });
   });
 
+  it("supports multi-day and multi-week estimates above 8 hours (#127)", async () => {
+    const item = await addItem("Renovate bakery", { estimatedMinutes: 600 });
+    await openPanel(item.id);
+    expect(choices("Estimate")[0]).toBe("10h");
+    expect(choices("Estimate")[1]).toContain("2 days (16h)");
+    expect(choices("Estimate")[1]).toContain("3 days (24h)");
+    expect(choices("Estimate")[1]).toContain("1 week (40h)");
+
+    choose("Estimate", "2 days (16h)");
+    await expectSaved(item, { estimatedMinutes: 960 });
+
+    choose("Estimate", "1 week (40h)");
+    await expectSaved(item, { estimatedMinutes: 2400 });
+  });
+
   it("move it to another status and another Space, which can be undone", async () => {
     const [bakery, home] = [await addSpace("Bakery"), await addSpace("Home")];
     const { label } = await api.createLabel({ spaceId: bakery.id, name: "big", color: "#10b981" });
@@ -537,15 +552,13 @@ describe("an item that repeats", () => {
     await screen.findByText(/^Next: Mon, Jan 4, 2027/);
     expect(button(/^Skip this time/)).toBeTruthy();
 
-    // Choosing Canceled shows "It won't come back." with Undo, hides Next + Skip this time (also in Snooze), and notes it won't come back
+    // Choosing Canceled shows "It won't come back." with Undo, hides Next + Skip this time + Snooze (#42), and notes it won't come back
     choose("Status", "Canceled");
     await screen.findByText('Moved "Water the plants" to Canceled. It won\'t come back.');
     await screen.findByText("Won't come back while canceled.");
     expect(screen.queryByText(/^Next:/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Skip this time/ })).toBeNull();
-    click(/^Snooze/);
-    expect(screen.queryByRole("menuitem", { name: "Skip this time" })).toBeNull();
-    click(/^Snooze/);
+    expect(screen.queryByRole("button", { name: /^Snooze/ })).toBeNull();
 
     // Undo restores the open status and brings back Next + Skip this time
     click("Undo");

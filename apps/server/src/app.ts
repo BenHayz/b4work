@@ -15,6 +15,7 @@ import {
   BackupSourceSchema,
   BootstrapQuerySchema,
   BrowseBackupsInputSchema,
+  type BuildInfo,
   BulkItemsRequestSchema,
   CalendarIcsQuerySchema,
   CreateProposalInputSchema,
@@ -42,6 +43,7 @@ import {
   type ProposalDiffSummary,
   ProposalStatusSchema,
   PurgeTrashInputSchema,
+  ReorderPinsInputSchema,
   type ReplyToItemResult,
   RestoreBackupInputSchema,
   RunSmartViewQuerySchema,
@@ -71,6 +73,7 @@ import {
   addFile,
   type B4WorkCore,
   B4WorkError,
+  BACKUP_DEDUP_WINDOW_MS,
   type BackupsDoneEvent,
   browseBackupsInFolderAsync,
   buildWorkspaceJsonExport,
@@ -142,6 +145,7 @@ import {
   sanitizeItemsForAgent,
   sanitizeSpaceOverviewForAgent,
 } from "./agentScope.ts";
+import { readBuildInfo } from "./buildInfo.ts";
 import type { EmailWatcher } from "./emailWatcher.ts";
 import { isId } from "./mcp/ids.ts";
 import { isNamed } from "./mcp/names.ts";
@@ -206,6 +210,8 @@ export interface CreateAppOptions {
   t3Work?: T3Work;
   /** Checks for newer B4Work releases and reads CHANGELOG.md */
   updateChecker?: UpdateChecker;
+  /** Optional dev-build commit/date metadata override (defaults to reading packaged manifest). */
+  buildInfo?: BuildInfo | null;
   /** Runtime host/browser time zone synchronizer (defaults to process-wide singleton) */
   timezoneSync?: TimezoneSync;
   /** Optional path to built web dist directory for standalone serving */
@@ -1186,10 +1192,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     }
     const modules = core.listEffectiveModules();
     const agentAccess = core.getAgentAccess();
+    const buildInfo = options.buildInfo !== undefined ? options.buildInfo : readBuildInfo();
     return c.json({
       ok: true,
       service: "b4work-daemon",
       version: B4WORK_VERSION,
+      ...(buildInfo ? { build: buildInfo } : {}),
       enabledModules: modules.filter((m) => m.effectiveEnabled).map((m) => m.manifest.id),
       nonDisabledModules: modules
         .filter((m) => m.globalMode !== "disabled")
@@ -4279,6 +4287,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json(result);
   });
 
+  app.post("/api/pins/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = ReorderPinsInputSchema.parse(body);
+    const result = core.reorderPins(parsed, resolveMutationOptions(c.req.raw));
+    return c.json(result);
+  });
+
   app.post("/api/focus/start", async (c) => {
     const body = await readJsonBody(c.req.raw);
     const session = commands.execute("focus.start", body, resolveMutationOptions(c.req.raw));
@@ -4435,7 +4450,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   }
 
   app.post("/api/backups", async (c) => {
-    const backup = createSqliteBackup(core);
+    const backup = createSqliteBackup(core, { dedupWindowMs: BACKUP_DEDUP_WINDOW_MS });
     const offsite = core.getBackupOffsiteConfig();
     let offsiteSync: BackupOffsiteSyncResult | null = null;
     let offsiteError: string | null = null;
@@ -5091,8 +5106,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             ...getStoredFilesTotals(core.filesDir),
           }
         : null;
+    const buildInfo = options.buildInfo !== undefined ? options.buildInfo : readBuildInfo();
     return c.json({
       version: B4WORK_VERSION,
+      ...(buildInfo ? { build: buildInfo } : {}),
       dataDir,
       storage,
       changelog: updates.getChangelog(),

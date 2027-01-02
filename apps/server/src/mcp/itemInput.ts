@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  EstimatedMinutesSchema,
   extractLinksFromTitle,
   type Item,
   type ItemLink,
@@ -48,7 +49,7 @@ export function toWaitingOn(given: AgentWaitingOn): WaitingOn {
 export const priority = () => z.enum(PRIORITIES);
 export const waitingOn = () => z.enum(WAITING);
 const daySlot = () => z.enum(["morning", "afternoon", "evening"]);
-const minutes = () => z.number().int().min(1).max(480);
+const minutes = () => EstimatedMinutesSchema;
 const repeatWeekday = () => z.enum(REPEAT_WEEKDAYS);
 const repeatRule = () =>
   z

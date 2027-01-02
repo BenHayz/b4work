@@ -76,7 +76,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(43);
+      expect(liveMigs).toBe(44);
       // Verify core:33 enforced strict Space root (zero null space_id or list_id)
       expect(
         (
@@ -304,7 +304,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(43);
+      expect(liveMigs).toBe(44);
       // Verify core:33 enforced strict Space root (zero null space_id or list_id)
       expect(
         (

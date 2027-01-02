@@ -309,7 +309,6 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   const initialHeadingRef = useRef(props.heading);
   useEffect(() => {
     if (initialFindRef.current || initialHeadingRef.current) return;
-    rootRef.current?.closest("main")?.scrollTo({ top: 0 });
     if (start !== "title") return;
     titleRef.current?.focus();
     titleRef.current?.select();

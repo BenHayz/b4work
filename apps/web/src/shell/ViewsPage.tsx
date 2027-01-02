@@ -131,7 +131,9 @@ function formatWaitingDetails(item: Item, todayKey: string): ReactNode | null {
 export function ViewsPage(props: {
   bootstrap: BootstrapPayload;
   initialViewId?: string;
+  initialSearchText?: string;
   onSelectViewId?: (viewId: string, options?: { replace: boolean }) => void;
+  onChangeSearchText?: (text: string) => unknown;
   onOpenItem: (itemId: string) => void;
 }) {
   const { bootstrap } = props;
@@ -165,14 +167,19 @@ export function ViewsPage(props: {
     [builtinViews, savedViews],
   );
   const [chosenId, setChosenId] = useState(props.initialViewId ?? FIRST_VIEW_ID);
+  const [prevInitialViewId, setPrevInitialViewId] = useState(props.initialViewId);
+  if (props.initialViewId !== prevInitialViewId) {
+    setPrevInitialViewId(props.initialViewId);
+    if (!props.initialViewId) {
+      setChosenId(FIRST_VIEW_ID);
+    } else if (isKnownView(props.initialViewId)) {
+      setChosenId(props.initialViewId);
+    }
+  }
   const viewId = isKnownView(chosenId) ? chosenId : FIRST_VIEW_ID;
 
-  // The address decides which view shows. Without one, such as after going back, it is the first.
-  const lastInitialViewId = useRef(props.initialViewId);
+  // Handle saved views arriving after initial render or unknown view IDs in the URL
   useEffect(() => {
-    const isBackToFirst = !props.initialViewId && lastInitialViewId.current !== undefined;
-    lastInitialViewId.current = props.initialViewId;
-    if (isBackToFirst) setChosenId(FIRST_VIEW_ID);
     if (!props.initialViewId) return;
     if (isKnownView(props.initialViewId)) {
       setChosenId(props.initialViewId);
@@ -183,8 +190,11 @@ export function ViewsPage(props: {
   }, [props.initialViewId, isKnownView, savedViewsQuery.isFetching, props.onSelectViewId]);
 
   function showView(id: string): void {
-    setChosenId(id);
-    props.onSelectViewId?.(id);
+    if (props.onSelectViewId) {
+      props.onSelectViewId(id);
+    } else {
+      setChosenId(id);
+    }
   }
 
   const savedView = savedViews.find((view) => view.id === viewId);
@@ -369,7 +379,44 @@ export function ViewsPage(props: {
     });
   }
 
-  const [searchText, setSearchText] = useState("");
+  const [searchText, setSearchTextState] = useState(props.initialSearchText ?? "");
+  const onChangeSearchTextRef = useRef(props.onChangeSearchText);
+  onChangeSearchTextRef.current = props.onChangeSearchText;
+  const pendingSearchSyncRef = useRef(0);
+  const lastEmittedSearchRef = useRef<string | undefined>(props.initialSearchText);
+  const [prevUrlSearch, setPrevUrlSearch] = useState(props.initialSearchText);
+  const [prevViewIdForSearch, setPrevViewIdForSearch] = useState(viewId);
+
+  if (viewId !== prevViewIdForSearch) {
+    setPrevViewIdForSearch(viewId);
+    setPrevUrlSearch(props.initialSearchText);
+    lastEmittedSearchRef.current = props.initialSearchText;
+    const nextText = props.initialSearchText ?? "";
+    if (searchText !== nextText) setSearchTextState(nextText);
+  } else if (props.initialSearchText !== prevUrlSearch) {
+    setPrevUrlSearch(props.initialSearchText);
+    if (
+      pendingSearchSyncRef.current === 0 &&
+      props.initialSearchText !== lastEmittedSearchRef.current
+    ) {
+      lastEmittedSearchRef.current = props.initialSearchText;
+      const nextText = props.initialSearchText ?? "";
+      if (searchText !== nextText) setSearchTextState(nextText);
+    }
+  }
+
+  function setSearchText(nextText: string): void {
+    setSearchTextState(nextText);
+    const onChange = onChangeSearchTextRef.current;
+    if (!onChange) return;
+    const normalized = nextText.length > 0 ? nextText : undefined;
+    if (normalized === lastEmittedSearchRef.current) return;
+    lastEmittedSearchRef.current = normalized;
+    pendingSearchSyncRef.current += 1;
+    void Promise.resolve(onChange(nextText)).finally(() => {
+      pendingSearchSyncRef.current = Math.max(0, pendingSearchSyncRef.current - 1);
+    });
+  }
 
   const sortParams = useMemo(
     () =>
@@ -457,7 +504,6 @@ export function ViewsPage(props: {
   // biome-ignore lint/correctness/useExhaustiveDependencies: another view starts over
   useEffect(() => {
     clearSelection();
-    setSearchText("");
   }, [viewId, clearSelection]);
 
   const { onToggleDone, onSetPriority, ...planningKeys } = itemActionKeys(actions);

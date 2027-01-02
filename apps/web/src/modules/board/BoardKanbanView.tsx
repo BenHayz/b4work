@@ -65,6 +65,7 @@ interface ItemOrderSnapshot {
   statusId: string | null;
   position: string;
   completedAt: string | null;
+  updatedAt: string;
 }
 
 function spaceItemPagesFilter(spaceId: string) {
@@ -160,11 +161,22 @@ export default function BoardKanbanView(props: SpaceViewProps) {
   const columns = useMemo(() => {
     const byStatus = new Map<string, Item[]>(allStatuses.map((st) => [st.id, []]));
     for (const item of props.items) byStatus.get(item.statusId ?? "")?.push(item);
-    for (const column of byStatus.values()) {
-      column.sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+    for (const [statusId, column] of byStatus) {
+      const group = statusById.get(statusId)?.group;
+      if (group === "done" || group === "canceled") {
+        column.sort((a, b) => {
+          const timeA = a.completedAt ?? a.updatedAt;
+          const timeB = b.completedAt ?? b.updatedAt;
+          if (timeA !== timeB) return timeA > timeB ? -1 : 1;
+          if (a.position !== b.position) return a.position < b.position ? -1 : 1;
+          return a.id.localeCompare(b.id);
+        });
+      } else {
+        column.sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+      }
     }
     return byStatus;
-  }, [props.items, allStatuses]);
+  }, [props.items, allStatuses, statusById]);
 
   const isCollapsed = useCallback(
     (statusId: string) => collapsedSet.has(statusId) && !wantedStatusSet.has(statusId),
@@ -236,21 +248,35 @@ export default function BoardKanbanView(props: SpaceViewProps) {
                 statusId: item.statusId,
                 position: item.position,
                 completedAt: item.completedAt,
+                updatedAt: item.updatedAt,
               });
             }
             const wasDone = statusById.get(item.statusId ?? "")?.group === "done";
-            const isDone = statusById.get(move.statusId)?.group === "done";
+            const targetGroup = statusById.get(move.statusId)?.group;
+            const isDone = targetGroup === "done";
             const completedAt = isDone
               ? (item.completedAt ?? now)
               : wasDone
                 ? null
                 : item.completedAt;
+            const updatedAt =
+              move.statusId !== item.statusId &&
+              (targetGroup === "done" || targetGroup === "canceled")
+                ? now
+                : item.updatedAt;
             confirmedSnapshots.set(item.id, {
               statusId: move.statusId,
               position: move.position,
               completedAt,
+              updatedAt,
             });
-            return { ...item, statusId: move.statusId, position: move.position, completedAt };
+            return {
+              ...item,
+              statusId: move.statusId,
+              position: move.position,
+              completedAt,
+              updatedAt,
+            };
           }),
         };
       });
@@ -342,10 +368,22 @@ export default function BoardKanbanView(props: SpaceViewProps) {
     onDrop: (itemId, statusId, index) => {
       const dragged = props.items.find((item) => item.id === itemId);
       if (!dragged) return;
+      const isOtherColumn = dragged.statusId !== statusId;
+      const targetGroup = statusById.get(statusId)?.group;
+      // Done and Canceled columns are ordered newest-first rather than by manual position.
+      if (targetGroup === "done" || targetGroup === "canceled") {
+        if (!isOtherColumn) return;
+        reorder.mutate({
+          spaceId: space.id,
+          moves: [{ id: dragged.id, statusId, position: dragged.position }],
+          batchId: createClientBatchId(),
+          moved: { title: dragged.title, statusName: statusById.get(statusId)?.name ?? "" },
+        });
+        return;
+      }
       const others = (columns.get(statusId) ?? []).filter((item) => item !== dragged);
       const moves = placeBetween(dragged, statusId, others, index);
       if (moves.length === 0) return;
-      const isOtherColumn = dragged.statusId !== statusId;
       reorder.mutate({
         spaceId: space.id,
         moves,
@@ -939,10 +977,26 @@ const CardPlace = memo(function CardPlace(props: {
             data-row-action="open"
             data-item-trigger={item.id}
             aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
-            onClick={() => view.onOpenItem(item.id)}
+            onClick={(e) => {
+              if (isSelecting) card.toggleItem(item.id, e.shiftKey);
+              else view.onOpenItem(item.id);
+            }}
+            onKeyDown={(e) => {
+              if (
+                isSelecting &&
+                e.key === "Enter" &&
+                !e.altKey &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey
+              ) {
+                e.preventDefault();
+                view.onOpenItem(item.id);
+              }
+            }}
             className={`min-w-0 flex-1 ${CARD_TITLE} focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
               isClosed ? "text-ink-muted line-through" : "text-ink-primary"
-            } ${isNear && isSelecting ? "pr-6" : ""}`}
+            } ${isNear && isSelecting ? "pr-16" : ""}`}
           >
             {item.title}
           </button>
@@ -973,6 +1027,19 @@ const CardPlace = memo(function CardPlace(props: {
                 isSelecting ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
               }`}
             >
+              {isSelecting && (
+                <button
+                  type="button"
+                  aria-label={`Open "${item.title}"`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    view.onOpenItem(item.id);
+                  }}
+                  className="rounded px-1.5 py-0.5 text-2xs font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  Open
+                </button>
+              )}
               <SelectBox
                 title={item.title}
                 checked={isSelected}

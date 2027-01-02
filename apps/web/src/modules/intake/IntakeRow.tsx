@@ -2,6 +2,7 @@ import type { BootstrapPayload, Item } from "@b4work/contracts";
 import { CalendarCheck } from "lucide-react";
 import type { ComponentProps } from "react";
 import { formatSinceDate, getLocalDateKey } from "../../lib/date.ts";
+import { isCanceledItem, isItemOpen } from "../../lib/items.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { activeSpaces } from "../../lib/spaces.ts";
 import type { ItemActions } from "../../lib/useItemActions.ts";
@@ -32,6 +33,7 @@ export function IntakeRow(props: {
   const { todayKey } = actions;
   const isTodayOn = isModuleOn(bootstrap, "today");
   const entry = spaceById.get(item.spaceId ?? "");
+  const isCanceled = isCanceledItem(item, entry);
   const isAlreadyInLater = item.waitingOn === "date" && item.scheduledFor === null;
   const putOffSince =
     props.inLater &&
@@ -44,6 +46,7 @@ export function IntakeRow(props: {
     <ItemRow
       item={item}
       rowIndex={props.rowIndex}
+      canceled={isCanceled}
       focused={props.focused}
       selection={props.selection}
       onToggleDone={() => actions.toggleDone(item)}
@@ -52,7 +55,7 @@ export function IntakeRow(props: {
         <>
           <ItemBadges
             item={item}
-            closed={Boolean(item.completedAt)}
+            closed={!isItemOpen(item, entry)}
             inLater={props.inLater}
             todayKey={todayKey}
             space={props.inLater ? entry?.space : undefined}

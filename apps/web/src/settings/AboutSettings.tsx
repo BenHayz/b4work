@@ -1,4 +1,5 @@
 import type { ChangelogEntry, UpdateStatus } from "@b4work/contracts";
+import { formatDisplayVersion } from "@b4work/contracts/updates";
 import { countOf, formatByteSize } from "@b4work/contracts/words";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -97,7 +98,7 @@ export function AboutSettings() {
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-xs">
           <dt className="text-ink-secondary">Version</dt>
           <dd className="flex flex-wrap items-center gap-2 text-ink-primary">
-            <span className="font-mono">v{data.version}</span>
+            <span className="font-mono">v{formatDisplayVersion(data.version, data.build)}</span>
             <UpdateBadge
               update={update}
               isInstalling={isInstalling}

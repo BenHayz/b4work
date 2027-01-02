@@ -121,6 +121,7 @@ import type {
   ReorderHabitsInput,
   ReorderItemsInput,
   ReorderListsInput,
+  ReorderPinsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
@@ -304,12 +305,28 @@ export function getApiBaseUrl(): string {
 }
 
 const LOGIN_PATH = "/api/auth/session";
-/** An app update takes the daemon away for about 15 seconds. */
-export const RESTART_WAIT_MS = 20_000;
+/** How long an in-flight read or save waits for B4Work to come back (e.g. an update or slow wake). */
+export const RESTART_WAIT_MS = 60_000;
 const RESTART_RETRY_MS = 1_000;
 
 let sessionRenewal: Promise<void> | null = null;
 let daemonOffline = false;
+let pendingRestartSaves = 0;
+const pendingSaveListeners = new Set<() => void>();
+
+function notifyPendingRestartSaves(): void {
+  for (const listener of pendingSaveListeners) listener();
+}
+
+/** Number of saves currently waiting for B4Work to come back online. */
+export function getPendingRestartSaves(): number {
+  return pendingRestartSaves;
+}
+
+export function subscribePendingRestartSaves(listener: () => void): () => void {
+  pendingSaveListeners.add(listener);
+  return () => pendingSaveListeners.delete(listener);
+}
 
 /** Whether the daemon is already known to be stopped, so new requests should not wait for a restart. */
 export function isDaemonOffline(): boolean {
@@ -326,6 +343,10 @@ export function markDaemonOffline(): void {
 
 export function resetDaemonReachabilityForTests(): void {
   daemonOffline = false;
+  if (pendingRestartSaves !== 0) {
+    pendingRestartSaves = 0;
+    notifyPendingRestartSaves();
+  }
 }
 
 const NETWORK_ERROR_RE =
@@ -417,39 +438,62 @@ export async function checkDaemonHealth(): Promise<boolean> {
   }
 }
 
-/** Holds a request while the daemon restarts for an update, or fails quickly when already stopped. */
-async function sendOnceReachable(path: string, init?: RequestInit): Promise<Response> {
+/**
+ * Holds a request while the daemon restarts or wakes up, or fails quickly when already stopped.
+ * In-flight saves keep waiting up to `RESTART_WAIT_MS` even after the offline bar appears at 15s,
+ * so a click made just after the daemon stops isn't silently lost.
+ */
+async function sendOnceReachable(
+  path: string,
+  init?: RequestInit,
+  options: { isSave?: boolean } = {},
+): Promise<Response> {
   if (daemonOffline) {
     return sendWithSession(path, init);
   }
+  const { isSave = false } = options;
   const giveUpAt = Date.now() + RESTART_WAIT_MS;
-  for (;;) {
-    try {
-      return await sendWithSession(path, init);
-    } catch (err) {
-      if (init?.signal?.aborted || isAbortError(err) || !isUnreachableError(err)) {
-        throw err;
-      }
-      if (daemonOffline || Date.now() + RESTART_RETRY_MS > giveUpAt) {
-        markDaemonOffline();
-        throw err;
-      }
-      await new Promise<void>((resolve, reject) => {
-        const signal = init?.signal;
-        if (signal?.aborted) {
-          reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
-          return;
+  let countedPendingSave = false;
+  try {
+    for (;;) {
+      try {
+        return await sendWithSession(path, init);
+      } catch (err) {
+        if (init?.signal?.aborted || isAbortError(err) || !isUnreachableError(err)) {
+          throw err;
         }
-        const onAbort = () => {
-          clearTimeout(timer);
-          reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"));
-        };
-        const timer = setTimeout(() => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        }, RESTART_RETRY_MS);
-        signal?.addEventListener("abort", onAbort, { once: true });
-      });
+        const timedOut = Date.now() + RESTART_RETRY_MS > giveUpAt;
+        if ((!isSave && daemonOffline) || timedOut) {
+          markDaemonOffline();
+          throw err;
+        }
+        if (isSave && !countedPendingSave) {
+          countedPendingSave = true;
+          pendingRestartSaves += 1;
+          notifyPendingRestartSaves();
+        }
+        await new Promise<void>((resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+            return;
+          }
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, RESTART_RETRY_MS);
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+    }
+  } finally {
+    if (countedPendingSave) {
+      pendingRestartSaves = Math.max(0, pendingRestartSaves - 1);
+      notifyPendingRestartSaves();
     }
   }
 }
@@ -468,14 +512,17 @@ async function apiFetch<T>(
   options: ApiFetchOptions = {},
 ): Promise<T> {
   const isRead = (init?.method ?? "GET") === "GET";
-  const send = isRead || options.waitForRestart ? sendOnceReachable : sendWithSession;
-  const res = await send(path, {
+  const shouldWait = isRead || Boolean(options.waitForRestart);
+  const requestInit: RequestInit = {
     ...init,
     headers: {
       "content-type": "application/json",
       ...init?.headers,
     },
-  });
+  };
+  const res = shouldWait
+    ? await sendOnceReachable(path, requestInit, { isSave: !isRead })
+    : await sendWithSession(path, requestInit);
 
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
@@ -947,7 +994,7 @@ export const api = {
       comments?: ItemComment[];
       linkedPages?: LinkedPageSummary[];
       hasT3Chat?: boolean;
-    }>(`/api/items/${id}`),
+    }>(`/api/items/${encodeURIComponent(id)}`),
 
   getItemTimeline: (
     id: string,
@@ -1417,6 +1464,7 @@ export const api = {
     listId?: string | null;
     kind?: PageKind;
     dateKey?: string;
+    idPrefix?: string;
     linkedItemId?: string;
     q?: string;
     titleExact?: string;
@@ -1428,6 +1476,7 @@ export const api = {
     includeContent?: boolean;
   }) => {
     const qs = new URLSearchParams();
+    if (params?.idPrefix) qs.set("idPrefix", params.idPrefix);
     if (params?.spaceId !== undefined) {
       qs.set("spaceId", params.spaceId === null ? "null" : params.spaceId);
     }
@@ -1455,7 +1504,7 @@ export const api = {
     return apiFetch<{ pages: Page[]; total?: number; hasMore?: boolean }>(`/api/pages${suffix}`);
   },
 
-  getPage: (id: string) => apiFetch<{ page: Page }>(`/api/pages/${id}`),
+  getPage: (id: string) => apiFetch<{ page: Page }>(`/api/pages/${encodeURIComponent(id)}`),
 
   getPageBacklinks: (pageId: string) =>
     apiFetch<PageBacklinksResponse>(`/api/pages/${encodeURIComponent(pageId)}/backlinks`),
@@ -1837,6 +1886,13 @@ export const api = {
   togglePin: (input: TogglePinInput) =>
     apiFetch<{ pinned: boolean; pins: PinnedEntry[] }>("/api/pins/toggle", {
       method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  reorderPins: (input: ReorderPinsInput, options?: { batchId?: string }) =>
+    apiFetch<{ pins: PinnedEntry[] }>("/api/pins/reorder", {
+      method: "POST",
+      headers: batchHeaders(options),
       body: JSON.stringify(input),
     }),
 
