@@ -1806,6 +1806,12 @@ export interface ParseQuickCaptureOptions {
   defaultSpaceId?: string | null;
   /** Optional target calendar day when adding onto a specific day (used when a clock time is typed without a day). */
   defaultDateKey?: string;
+  /**
+   * When true (e.g. applying typed quick-capture tokens onto a template that already has a title),
+   * metadata-only lines like `due:fri #vip` keep their parsed fields and return an empty `title`
+   * instead of falling back to treating the raw line as a literal title.
+   */
+  allowEmptyTitle?: boolean;
 }
 
 export function parseQuickCapture(
@@ -2212,8 +2218,9 @@ export function parseQuickCapture(
         ];
         const spanStart = idx;
         const spanEnd = idx + unquotedParts.length - 1;
+        const minWaitingIdx = options.allowEmptyTitle ? 0 : 1;
         for (
-          let w = Math.max(1, spanStart - 1);
+          let w = Math.max(minWaitingIdx, spanStart - 1);
           w <= Math.min(spanEnd, virtual.length - 3);
           w += 1
         ) {
@@ -2226,7 +2233,7 @@ export function parseQuickCapture(
             !fTok.quoted &&
             wTok.raw.toLowerCase() === "waiting" &&
             fTok.raw.toLowerCase() === "for" &&
-            hasNonEmptyTitleBeforeIndex(virtual, w) &&
+            (options.allowEmptyTitle || hasNonEmptyTitleBeforeIndex(virtual, w)) &&
             virtual
               .slice(w + 2)
               .map((t) => t.text)
@@ -2243,7 +2250,8 @@ export function parseQuickCapture(
 
   let titleTokens = keptTokens;
   if (!waitingOn || waitingOn === "other") {
-    for (let idx = keptTokens.length - 3; idx >= 1; idx -= 1) {
+    const minWaitingIdx = options.allowEmptyTitle ? 0 : 1;
+    for (let idx = keptTokens.length - 3; idx >= minWaitingIdx; idx -= 1) {
       const wTok = keptTokens[idx];
       const fTok = keptTokens[idx + 1];
       if (
@@ -2289,7 +2297,7 @@ export function parseQuickCapture(
           };
         }
         const candidateTitle = candidateTitleTokens.map(renderToken).join(" ").trim();
-        if (candidateTitle && candidateNote) {
+        if ((options.allowEmptyTitle || candidateTitle) && candidateNote) {
           waitingOn = "other";
           waitingNote = candidateNote;
           for (const consumedTok of keptTokens.slice(idx)) {
@@ -2518,7 +2526,8 @@ export function parseQuickCapture(
   }
 
   const rawCleanedTitle = titleTokens.map(renderToken).join(" ").trim();
-  const cleanedTitle = rawCleanedTitle || (links[0] ? shortAddress(links[0].url) : "");
+  const cleanedTitle =
+    rawCleanedTitle || (options.allowEmptyTitle ? "" : links[0] ? shortAddress(links[0].url) : "");
   const hasMetadata = Boolean(
     scheduledFor ||
       startTime ||
@@ -2534,8 +2543,9 @@ export function parseQuickCapture(
       links.length > 0,
   );
   // If stripping tokens leaves an empty title (e.g. "tomorrow ~30m"), treat the whole input as literal
-  // title text with zero extracted metadata so CLI & Web stay 100% consistent!
-  if (!cleanedTitle) {
+  // title text with zero extracted metadata so CLI & Web stay 100% consistent (unless caller explicitly
+  // allows metadata-only lines, such as overlaying tokens onto an item template).
+  if (!cleanedTitle && !options.allowEmptyTitle) {
     return {
       title: trimmed,
       labelIds: [],

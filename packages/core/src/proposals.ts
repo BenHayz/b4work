@@ -2147,7 +2147,10 @@ function computeSingleProposalDiff(
         after: `${template.subtasks.length} (${clipText(template.subtasks.join(", "))})`,
       });
     }
-    appendUnhandledPayloadFields(fields, payload, new Set(["title", "templateId"]), nameOf);
+    if (payload.meta !== undefined && payload.meta !== null) {
+      pushMetaLinksDiff(fields, null, payload.meta, nameOf);
+    }
+    appendUnhandledPayloadFields(fields, payload, new Set(["title", "templateId", "meta"]), nameOf);
     return {
       entityType: "item",
       entityId: null,
