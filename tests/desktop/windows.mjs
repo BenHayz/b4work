@@ -170,7 +170,7 @@ test("the menus lead to what they say", async (t) => {
   await main.keyboard.press("Escape");
   await findBox.waitFor({ state: "detached" });
   await choose("File", "Open in Browser");
-  assert.equal((await opened())[0]?.startsWith(baseUrl), true);
+  await until("the browser got the address", async () => (await opened())[0]?.startsWith(baseUrl));
 
   const count = app.windows().length;
   await choose("File", "New Window");

@@ -241,4 +241,27 @@ describe("AppShell open item in a half-screen window (#73)", () => {
     expect(edge.getAttribute("aria-valuemax")).toBe("516");
     expect(edge.getAttribute("aria-valuenow")).toBe("384");
   });
+
+  it("drops ?item from OpenItem's Space link while overlaid at 900px and keeps it once split", async () => {
+    const { space } = await api.createSpace({ name: "Garden", template: "project" });
+    const { item } = await api.createItem({
+      spaceId: space.id,
+      title: "Prune roses",
+      type: "task",
+    });
+    setWindowWidth(900);
+    await openFrame("/today", { selectedItemId: item.id });
+
+    // At 900px with sidebar open, isWide is true (900 >= 768) yet ItemPanel overlays the page
+    const panel = await screen.findByRole("dialog", { name: "Item" });
+    const spaceLink = await screen.findByRole("link", { name: "Garden" });
+    expect(spaceLink.getAttribute("href")).toBe(`/s/${space.slug}`);
+
+    // Collapsing the sidebar switches ItemPanel to split mode -> Space link preserves ?item=<id>
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar", hidden: true }));
+    expect(panel.getAttribute("data-overlay")).toBeNull();
+    expect(screen.getByRole("link", { name: "Garden" }).getAttribute("href")).toBe(
+      `/s/${space.slug}?item=${item.id}`,
+    );
+  });
 });

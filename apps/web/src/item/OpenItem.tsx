@@ -102,6 +102,7 @@ export function OpenItem(props: {
   find?: string;
   onFindConsumed?: () => void;
   bootstrap: BootstrapPayload;
+  overlay?: boolean;
   onOpenItem: (itemId: string, find?: string) => void;
   onClose: () => void;
 }) {
@@ -465,8 +466,8 @@ export function OpenItem(props: {
               <Link
                 to="/s/$slug"
                 params={{ slug: entry.space.slug }}
-                // On a phone the item would cover the Space
-                search={isWide ? { item: item.id } : {}}
+                // When the item overlays the page, close it so it doesn't cover the Space
+                search={(props.overlay ?? !isWide) ? {} : { item: item.id }}
                 title={`Go to ${entry.space.name}`}
                 className="-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 focus-visible:outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
               >

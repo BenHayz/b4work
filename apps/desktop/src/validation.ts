@@ -2,6 +2,7 @@ import {
   type DesktopGoPlace,
   type DesktopMenuBarFocus,
   type DesktopMenuBarState,
+  type DesktopMenuBarTarget,
   type DesktopMenuBarToday,
   type DesktopMenuBarTodayItem,
   type DesktopMenuBarWaitingItem,
@@ -370,6 +371,17 @@ function validateGoPlace(value: unknown): DesktopGoPlace {
   };
 }
 
+function validateOverflowTarget(value: unknown): DesktopMenuBarTarget | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) throw new Error("Invalid waiting overflow target");
+  const path = validateRelativePath(value.path);
+  const search = validateSearchRecord(value.search);
+  return {
+    path,
+    ...(search !== undefined ? { search } : {}),
+  };
+}
+
 export function validateMenuBarState(value: unknown): DesktopMenuBarState {
   if (!isPlainRecord(value)) throw new Error("Invalid menu bar state");
   if (!isNonNegInt(value.waitingCount)) throw new Error("Invalid waiting count");
@@ -380,9 +392,11 @@ export function validateMenuBarState(value: unknown): DesktopMenuBarState {
   if (!Array.isArray(value.places) || value.places.length > MAX_PLACES) {
     throw new Error("Invalid Go menu places");
   }
+  const waitingOverflowTarget = validateOverflowTarget(value.waitingOverflowTarget);
   return {
     waitingCount: value.waitingCount,
     waitingItems: value.waitingItems.map(validateWaitingItem),
+    ...(waitingOverflowTarget !== undefined ? { waitingOverflowTarget } : {}),
     todayEnabled: value.todayEnabled,
     today: validateToday(value.today),
     focus: validateFocus(value.focus),

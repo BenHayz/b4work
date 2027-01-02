@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type {
   DesktopCaptureDraft,
   DesktopCommand,
@@ -10,6 +11,7 @@ import {
   type BrowserWindowConstructorOptions,
   type IpcMainInvokeEvent,
   nativeTheme,
+  type Session,
   screen,
   session,
   shell,
@@ -22,6 +24,7 @@ import {
   fileTitleOf,
   isAllowedFileSessionRequest,
   kindOf,
+  originOf,
   shouldUseExplicitPageTitle,
 } from "./addresses.ts";
 import { addContextMenu } from "./contextMenu.ts";
@@ -29,7 +32,10 @@ import { createCrashTracker } from "./crashRecovery.ts";
 import { ask, mayLoseChanges } from "./dialogs.ts";
 
 const ADD_WINDOW = { width: 620, height: 420 };
+const FILE_FIND_BAR = { width: 320, height: 44 };
 const WAITING_PAGE = join(import.meta.dirname, "waiting.html");
+const FILE_FIND_PAGE = join(import.meta.dirname, "fileFind.html");
+const FILE_FIND_PAGE_URL = pathToFileURL(FILE_FIND_PAGE).href;
 
 /** Explicit hardened renderer settings enforced on every BrowserWindow. */
 export const HARDENED_WEB_PREFERENCES: Readonly<WebPreferences> = {
@@ -41,6 +47,17 @@ export const HARDENED_WEB_PREFERENCES: Readonly<WebPreferences> = {
 
 /** Non-persistent partition isolating untrusted attachment windows from the authenticated app session. */
 export const FILE_WINDOW_PARTITION = "b4work-file";
+/** Non-persistent partition isolating the tiny find bar attached to standalone file windows. */
+export const FILE_FIND_BAR_PARTITION = "b4work-file-find";
+
+const WINDOW_LOCAL_COMMANDS = new Set<DesktopCommand>([
+  "add",
+  "find",
+  "findNext",
+  "findPrevious",
+  "search",
+  "sidebar",
+]);
 
 const colorBehindPages = () => (nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#f5f7f8");
 /** Plain text files and transparent SVGs paint no background of their own, so file windows stay white. */
@@ -78,6 +95,16 @@ function openExternalSafely(address: string): void {
   }
 }
 
+function rebasePageUrl(previousUrl: string, newHome: string): string {
+  if (!previousUrl || !URL.canParse(previousUrl)) return newHome;
+  try {
+    const parsed = new URL(previousUrl);
+    return new URL(`${parsed.pathname}${parsed.search}${parsed.hash}`, newHome).href;
+  } catch {
+    return newHome;
+  }
+}
+
 /**
  * The windows of the app. The main one only hides when someone closes it: its page goes on, and
  * tells about what agents need. Every other one is gone once it's closed.
@@ -87,13 +114,17 @@ export function createWindows(options: {
   isShown: boolean;
   /** A page that someone went to or reloaded isn't there, so B4Work has probably stopped. */
   onLost: () => void;
+  /** Optional browser sign-in handoff resolver for `File → Open in Browser`. */
+  resolveBrowserUrl?: (url: string) => Promise<string>;
 }) {
-  /** The address of B4Work, once it runs. */
-  let home = "http://127.0.0.1";
-  let hasLoadedHome = false;
+  /** The address of B4Work, once it runs; null until `load()` resolves the live daemon URL. */
+  let home: string | null = null;
+  /** Whether the main window has already been shown once for this launch (so reconnects stay quiet if hidden). */
+  let hasShownInitialMain = false;
   /** From then on windows close, and nothing should start or ask something any more. */
   let isQuitting = false;
   let mainCrashReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let addPreloadTimer: ReturnType<typeof setTimeout> | null = null;
   let isPromptingMainCrash = false;
   /** Live page WebContents that last synced menu bar state (and holds fresh SSE state). */
   let menuBarContents: WebContents | null = null;
@@ -104,11 +135,28 @@ export function createWindows(options: {
       clearTimeout(mainCrashReloadTimer);
       mainCrashReloadTimer = null;
     }
+    if (addPreloadTimer !== null) {
+      clearTimeout(addPreloadTimer);
+      addPreloadTimer = null;
+    }
   });
 
   /** Standalone windows for attached files keep a light background and strict session isolation. */
   const fileWindows = new WeakSet<BrowserWindow>();
   const fileWebContents = new WeakSet<WebContents>();
+  interface FileFindBarState {
+    win: BrowserWindow;
+    isLoaded: boolean;
+    isReady: boolean;
+    query: string;
+  }
+  const fileFindBars = new Map<BrowserWindow, FileFindBarState>();
+  const fileFindBarOwners = new WeakMap<BrowserWindow, BrowserWindow>();
+  const fileFindBarWebContents = new WeakMap<WebContents, BrowserWindow>();
+  let fileFindSession: Session | null = null;
+  /** Open secondary page windows tracked so daemon disconnects recover them cleanly. */
+  const secondaryWindows = new Map<BrowserWindow, { lastPageUrl: string; needsReload: boolean }>();
+
   const fileSession = session.fromPartition(FILE_WINDOW_PARTITION);
   fileSession.setPermissionCheckHandler(() => false);
   fileSession.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
@@ -116,8 +164,22 @@ export function createWindows(options: {
     callback({ cancel: !isAllowedFileSessionRequest(details.url, home) });
   });
 
+  function getFileFindSession(): Session {
+    if (fileFindSession) return fileFindSession;
+    const next = session.fromPartition(FILE_FIND_BAR_PARTITION);
+    next.setPermissionCheckHandler(() => false);
+    next.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+    next.webRequest.onBeforeRequest((details, callback) => {
+      callback({
+        cancel: details.url !== FILE_FIND_PAGE_URL && details.url !== `file://${FILE_FIND_PAGE}`,
+      });
+    });
+    fileFindSession = next;
+    return next;
+  }
+
   async function syncFileSessionCookie(): Promise<void> {
-    if (!hasLoadedHome) return;
+    if (!home) return;
     const rootUrl = new URL("/", home).href;
     const filesUrl = new URL("/files/", home).href;
     const cookies = await session.defaultSession.cookies.get({
@@ -167,7 +229,7 @@ export function createWindows(options: {
       },
     });
     addContextMenu(win, {
-      getHome: () => (hasLoadedHome ? home : null),
+      getHome: () => home,
       isFileWindow: windowKind === "file",
     });
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -259,21 +321,39 @@ export function createWindows(options: {
       } satisfies DesktopFindResult);
     });
     if (windowOptions?.isSecondary) {
-      let lastPageUrl = home;
+      const state = { lastPageUrl: home ?? "", needsReload: false };
+      secondaryWindows.set(win, state);
       const secondaryCrashTracker = createCrashTracker({
         maxCrashes: 1,
         windowMs: 60_000,
         delaysMs: [500],
       });
-      win.webContents.on("did-navigate", (_event, url) => {
-        if (kindOf(url, home) === "page") lastPageUrl = url;
+      const notePageUrl = (url: string) => {
+        if (home && kindOf(url, home) === "page") state.lastPageUrl = url;
+      };
+      win.webContents.on("did-navigate", (_event, url) => notePageUrl(url));
+      win.webContents.on("did-navigate-in-page", (_event, url) => notePageUrl(url));
+      win.webContents.on("did-finish-load", () => {
+        if (home && kindOf(win.webContents.getURL(), home) === "page") {
+          state.needsReload = false;
+        }
+      });
+      win.webContents.on("did-fail-load", (_event, code, _reason, address, isMainFrame) => {
+        const wasReplaced = code === -3;
+        const isPage = isMainFrame && Boolean(home && kindOf(address, home) === "page");
+        if (!isPage || wasReplaced || isQuitting || win.isDestroyed() || !win.isVisible()) return;
+        state.lastPageUrl = address;
+        state.needsReload = true;
+        win.webContents.once("did-stop-loading", () => {
+          if (!isQuitting && !win.isDestroyed()) options.onLost();
+        });
       });
       win.webContents.on("render-process-gone", (_event, details) => {
-        if (isQuitting || win.isDestroyed()) return;
+        if (isQuitting || win.isDestroyed() || !home) return;
         const plan = secondaryCrashTracker.record(details.reason);
         if (plan.action === "ignore") return;
         if (plan.action === "reload") {
-          const target = kindOf(lastPageUrl, home) === "page" ? lastPageUrl : home;
+          const target = kindOf(state.lastPageUrl, home) === "page" ? state.lastPageUrl : home;
           void win.loadURL(target).catch(() => {
             if (!win.isDestroyed()) win.destroy();
           });
@@ -281,9 +361,153 @@ export function createWindows(options: {
         }
         win.destroy();
       });
+      win.on("closed", () => {
+        secondaryWindows.delete(win);
+      });
     }
     return win;
   };
+
+  function runFindInContents(
+    contents: WebContents,
+    text: string,
+    findOptions?: { forward?: boolean; isNew?: boolean },
+  ): void {
+    if (contents.isDestroyed()) return;
+    if (!text) {
+      latestFindRequest.delete(contents);
+      contents.stopFindInPage("clearSelection");
+      return;
+    }
+    const requestId = contents.findInPage(text, {
+      forward: findOptions?.forward ?? true,
+      // Electron's findNext: true begins a new search; false advances through the current matches
+      findNext: findOptions?.isNew ?? false,
+    });
+    latestFindRequest.set(contents, requestId);
+  }
+
+  function positionFileFindBar(fileWin: BrowserWindow, barWin: BrowserWindow): void {
+    if (fileWin.isDestroyed() || barWin.isDestroyed()) return;
+    const rawBounds =
+      typeof fileWin.getContentBounds === "function"
+        ? fileWin.getContentBounds()
+        : typeof fileWin.getBounds === "function"
+          ? fileWin.getBounds()
+          : null;
+    if (!rawBounds) return;
+    const x = Math.max(rawBounds.x, rawBounds.x + rawBounds.width - FILE_FIND_BAR.width - 16);
+    const y = rawBounds.y + 12;
+    barWin.setPosition(Math.round(x), Math.round(y));
+  }
+
+  function closeFileFindBarFor(fileWin: BrowserWindow): void {
+    const bar = fileFindBars.get(fileWin);
+    if (!bar) return;
+    bar.query = "";
+    if (!fileWin.isDestroyed()) {
+      latestFindRequest.delete(fileWin.webContents);
+      fileWin.webContents.stopFindInPage("clearSelection");
+    }
+    if (!bar.win.isDestroyed()) {
+      bar.win.hide();
+    }
+    if (!fileWin.isDestroyed() && typeof fileWin.focus === "function") {
+      fileWin.focus();
+    }
+  }
+
+  function getOrCreateFileFindBar(fileWin: BrowserWindow): FileFindBarState {
+    const existing = fileFindBars.get(fileWin);
+    if (existing && !existing.win.isDestroyed()) return existing;
+
+    const barWin = new BrowserWindow({
+      parent: fileWin,
+      width: FILE_FIND_BAR.width,
+      height: FILE_FIND_BAR.height,
+      frame: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      hasShadow: true,
+      show: false,
+      backgroundColor: colorBehindPages(),
+      webPreferences: {
+        session: getFileFindSession(),
+        preload: join(import.meta.dirname, "fileFindPreload.cjs"),
+        ...HARDENED_WEB_PREFERENCES,
+      },
+    });
+    const state: FileFindBarState = {
+      win: barWin,
+      isLoaded: false,
+      isReady: false,
+      query: "",
+    };
+    fileFindBars.set(fileWin, state);
+    fileFindBarOwners.set(barWin, fileWin);
+    fileFindBarWebContents.set(barWin.webContents, fileWin);
+
+    barWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    barWin.webContents.on("will-navigate", (event) => event.preventDefault());
+    barWin.webContents.on("will-redirect", (event) => event.preventDefault());
+    barWin.webContents.on("will-frame-navigate", (event) => event.preventDefault());
+    barWin.webContents.on("did-finish-load", () => {
+      state.isReady = true;
+      if (!barWin.isDestroyed() && barWin.isVisible()) {
+        barWin.webContents.send("file-find-focus");
+      }
+    });
+    barWin.webContents.on("did-fail-load", () => {
+      state.isLoaded = false;
+      state.isReady = false;
+    });
+    barWin.on("close", (event) => {
+      if (isQuitting || fileWin.isDestroyed()) return;
+      event.preventDefault();
+      closeFileFindBarFor(fileWin);
+    });
+    barWin.on("closed", () => {
+      if (fileFindBars.get(fileWin) === state) fileFindBars.delete(fileWin);
+    });
+
+    return state;
+  }
+
+  function openFileFindBar(fileWin: BrowserWindow): void {
+    if (isQuitting || fileWin.isDestroyed()) return;
+    const bar = getOrCreateFileFindBar(fileWin);
+    if (!bar.isLoaded) {
+      bar.isLoaded = true;
+      bar.isReady = false;
+      void Promise.resolve(bar.win.loadFile(FILE_FIND_PAGE)).catch((err: unknown) => {
+        bar.isLoaded = false;
+        bar.isReady = false;
+        if (isAbortedNavigationError(err)) return;
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[b4work-desktop] failed to load file find bar: ${message}`);
+      });
+    }
+    positionFileFindBar(fileWin, bar.win);
+    bar.win.show();
+    if (typeof bar.win.focus === "function") bar.win.focus();
+    if (bar.isReady && !bar.win.isDestroyed()) {
+      bar.win.webContents.send("file-find-focus");
+    }
+  }
+
+  function stepFileFind(fileWin: BrowserWindow, forward: boolean): void {
+    if (isQuitting || fileWin.isDestroyed()) return;
+    const bar = fileFindBars.get(fileWin);
+    if (!bar?.query) {
+      openFileFindBar(fileWin);
+      return;
+    }
+    runFindInContents(fileWin.webContents, bar.query, { forward, isNew: false });
+  }
 
   /**
    * A window for an attached file. Someone else may have made the file, so it runs in an isolated
@@ -304,6 +528,30 @@ export function createWindows(options: {
     );
     fileWindows.add(win);
     fileWebContents.add(win.webContents);
+    win.webContents.on("found-in-page", (_event, result) => {
+      if (win.isDestroyed()) return;
+      if (latestFindRequest.get(win.webContents) !== result.requestId) return;
+      const bar = fileFindBars.get(win);
+      if (bar && !bar.win.isDestroyed()) {
+        bar.win.webContents.send("file-find-result", {
+          activeMatch: result.activeMatchOrdinal,
+          matches: result.matches,
+        } satisfies DesktopFindResult);
+      }
+    });
+    const repositionFindBar = () => {
+      const bar = fileFindBars.get(win);
+      if (bar && !bar.win.isDestroyed() && bar.win.isVisible()) {
+        positionFileFindBar(win, bar.win);
+      }
+    };
+    win.on("move", repositionFindBar);
+    win.on("resize", repositionFindBar);
+    win.on("closed", () => {
+      const bar = fileFindBars.get(win);
+      fileFindBars.delete(win);
+      if (bar && !bar.win.isDestroyed()) bar.win.destroy();
+    });
     win.webContents.on("render-process-gone", (_event, details) => {
       if (details.reason === "clean-exit" || win.isDestroyed()) return;
       win.destroy();
@@ -360,6 +608,7 @@ export function createWindows(options: {
   }
 
   function show(win: BrowserWindow): void {
+    if (win === main) hasShownInitialMain = true;
     if (win.isMinimized()) win.restore();
     win.show();
     app.focus({ steal: true });
@@ -379,6 +628,7 @@ export function createWindows(options: {
 
   /** Loads `home` into the main window and clears prior history (such as `waiting.html`). */
   async function loadMainHome(win: BrowserWindow): Promise<void> {
+    if (!home) return;
     await win.loadURL(home);
     if (!win.isDestroyed()) win.webContents.navigationHistory.clear();
   }
@@ -390,7 +640,7 @@ export function createWindows(options: {
     keepWhenClosed(win);
     win.webContents.on("did-fail-load", (_event, code, _reason, address, isMainFrame) => {
       const wasReplaced = code === -3; // By another page, before it was there
-      const isPage = isMainFrame && kindOf(address, home) === "page";
+      const isPage = isMainFrame && Boolean(home && kindOf(address, home) === "page");
       if (!isPage || wasReplaced || isOpening) return;
       // Until then, what happens to this page would look like it happened to the next one
       win.webContents.once("did-stop-loading", options.onLost);
@@ -407,7 +657,7 @@ export function createWindows(options: {
         mainCrashReloadTimer = setTimeout(() => {
           mainCrashReloadTimer = null;
           if (isQuitting || win.isDestroyed()) return;
-          if (hasLoadedHome) void loadMainHome(win).catch(() => {});
+          if (home) void loadMainHome(win).catch(() => {});
           else loadWaitingFile(win);
         }, plan.delayMs);
         return;
@@ -424,7 +674,7 @@ export function createWindows(options: {
           if (wantsReload) {
             mainCrashTracker.reset();
             if (!win.isDestroyed()) {
-              if (hasLoadedHome) void loadMainHome(win).catch(() => {});
+              if (home) void loadMainHome(win).catch(() => {});
               else loadWaitingFile(win);
             }
           } else {
@@ -446,6 +696,7 @@ export function createWindows(options: {
 
   let isAddLoaded = false;
   let isAddReady = false;
+  let addLoadGeneration = 0;
   let pendingAddCommand: DesktopCommand | null = null;
   const addCrashTracker = createCrashTracker();
   function createAdd(): BrowserWindow {
@@ -472,6 +723,7 @@ export function createWindows(options: {
     keepWhenClosed(win);
     win.on("blur", () => win.hide());
     win.webContents.on("did-finish-load", () => {
+      if (add !== win) return;
       isAddReady = true;
       if (pendingAddCommand && !win.isDestroyed()) {
         const queued = pendingAddCommand;
@@ -479,7 +731,8 @@ export function createWindows(options: {
         win.webContents.send("command", queued);
       }
     });
-    win.webContents.on("did-fail-load", () => {
+    win.webContents.on("did-fail-load", (_event, code, _reason, _url, isMainFrame) => {
+      if (add !== win || isMainFrame === false || code === -3) return;
       isAddLoaded = false; // It tries again when someone wants the window
       isAddReady = false;
     });
@@ -493,6 +746,7 @@ export function createWindows(options: {
         else win.hide();
       }
     });
+    addLoadGeneration += 1;
     isAddLoaded = false;
     isAddReady = false;
     return win;
@@ -501,13 +755,21 @@ export function createWindows(options: {
   let main = createMain();
   let add = createAdd();
   function loadAdd(): void {
-    if (isAddLoaded || isQuitting || !hasLoadedHome) return;
+    if (isAddLoaded || isQuitting || !home) return;
     isAddLoaded = true;
     isAddReady = false;
-    void add.loadURL(new URL("/add", home).href).catch(() => {});
+    const target = add;
+    const gen = ++addLoadGeneration;
+    void target.loadURL(new URL("/add", home).href).catch(() => {
+      if (add === target && addLoadGeneration === gen) {
+        isAddLoaded = false;
+        isAddReady = false;
+      }
+    });
   }
 
   function showAddWindow(command: DesktopCommand): void {
+    if (isQuitting || !home) return;
     loadAdd();
     const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const bounds = typeof add.getBounds === "function" ? add.getBounds() : null;
@@ -535,7 +797,7 @@ export function createWindows(options: {
     if (isQuitting) return;
     if (main.isDestroyed()) {
       main = createMain();
-      if (hasLoadedHome) void loadMainHome(main).catch(() => {});
+      if (home) void loadMainHome(main).catch(() => {});
     }
     if (add.isDestroyed()) {
       add = createAdd();
@@ -543,10 +805,26 @@ export function createWindows(options: {
     }
   }
 
+  function resolveFocusedTargetWindow(): BrowserWindow | null {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (!focused || focused.isDestroyed()) return null;
+    const fileOwner = fileFindBarOwners.get(focused);
+    if (fileOwner) return fileOwner.isDestroyed() ? null : fileOwner;
+    return focused;
+  }
+
   function navigateFocusedPage(direction: "back" | "forward"): void {
     const win = BrowserWindow.getFocusedWindow();
-    if (!win || win.isDestroyed() || win === add || fileWindows.has(win)) return;
-    if (!hasLoadedHome || kindOf(win.webContents.getURL(), home) !== "page") return;
+    if (
+      !win ||
+      win.isDestroyed() ||
+      win === add ||
+      fileWindows.has(win) ||
+      fileFindBarOwners.has(win)
+    ) {
+      return;
+    }
+    if (!home || kindOf(win.webContents.getURL(), home) !== "page") return;
     const { navigationHistory } = win.webContents;
     if (!canNavigateHistory(navigationHistory, direction, home)) return;
     if (direction === "back") navigationHistory.goBack();
@@ -562,9 +840,10 @@ export function createWindows(options: {
     const win = BrowserWindow.getFocusedWindow();
     if (!win || win.isDestroyed()) return;
     const isAppPage =
-      hasLoadedHome &&
+      home !== null &&
       win !== add &&
       !fileWindows.has(win) &&
+      !fileFindBarOwners.has(win) &&
       kindOf(win.webContents.getURL(), home) === "page";
     if (isAppPage) {
       win.webContents.send("command", direction);
@@ -578,7 +857,8 @@ export function createWindows(options: {
     showMain: () => show(main),
     /** Makes sure that there is a window, other than the small one. */
     showAny(): void {
-      const isOpen = (win: BrowserWindow) => win !== add && win.isVisible();
+      const isOpen = (win: BrowserWindow) =>
+        win !== add && !fileFindBarOwners.has(win) && win.isVisible();
       if (!BrowserWindow.getAllWindows().some(isOpen)) show(main);
     },
     showWindowOf(event: IpcMainInvokeEvent): void {
@@ -586,11 +866,11 @@ export function createWindows(options: {
       if (win) show(win);
     },
     openAnother: () => {
-      if (hasLoadedHome) openIn(createPageWindow({}, { isSecondary: true }), home);
+      if (home) openIn(createPageWindow({}, { isSecondary: true }), home);
     },
 
-    isAt: (address: string) => hasLoadedHome && home === address,
-    getHome: () => (hasLoadedHome ? home : null),
+    isAt: (address: string) => home !== null && home === address,
+    getHome: () => home,
     isFileWebContents: (contents: WebContents | null | undefined) =>
       Boolean(contents && fileWebContents.has(contents)),
     areClosing: () => isQuitting,
@@ -599,13 +879,21 @@ export function createWindows(options: {
     showWaiting(): void {
       if (isQuitting) return;
       loadWaitingFile(main);
-      if (options.isShown) main.show();
+      if (options.isShown && !hasShownInitialMain) {
+        hasShownInitialMain = true;
+        main.show();
+      }
     },
 
     /** Shows B4Work, now that it runs at this address. */
     async load(address: string): Promise<void> {
+      const previousHome = home;
       home = address;
-      hasLoadedHome = true;
+      if (addPreloadTimer !== null) {
+        clearTimeout(addPreloadTimer);
+        addPreloadTimer = null;
+      }
+      addLoadGeneration += 1;
       isAddLoaded = false;
       isAddReady = false;
       isOpening = true;
@@ -614,8 +902,27 @@ export function createWindows(options: {
       } finally {
         isOpening = false;
       }
-      if (options.isShown && !main.isVisible()) main.show();
-      setTimeout(loadAdd, 2_000); // Before anyone needs it, but after the page they wait for
+      if (options.isShown && !hasShownInitialMain) {
+        hasShownInitialMain = true;
+        if (!main.isVisible()) main.show();
+      }
+      // Recover secondary windows that failed to load or were bound to an older daemon origin
+      const originChanged = Boolean(previousHome && originOf(previousHome) !== originOf(address));
+      for (const [secWin, secState] of secondaryWindows) {
+        if (secWin.isDestroyed()) continue;
+        if (!secState.needsReload && !originChanged) continue;
+        secState.needsReload = false;
+        const target = rebasePageUrl(secState.lastPageUrl, address);
+        void secWin.loadURL(target).catch(() => {});
+      }
+      if (add.isVisible()) {
+        loadAdd();
+      } else {
+        addPreloadTimer = setTimeout(() => {
+          addPreloadTimer = null;
+          loadAdd();
+        }, 2_000); // Before anyone needs it, but after the page they wait for
+      }
     },
 
     toggleAdd(): void {
@@ -623,10 +930,12 @@ export function createWindows(options: {
         add.hide();
         return;
       }
+      if (!home || isQuitting) return;
       showAddWindow("add");
     },
     /** Opens the floating add window pre-filled from a `b4work://add` link without hiding it if already visible. */
     openAddWith(draft: DesktopCaptureDraft): void {
+      if (!home || isQuitting) return;
       showAddWindow({ add: draft });
     },
     hideAdd: () => add.hide(),
@@ -636,11 +945,29 @@ export function createWindows(options: {
     undo: () => runEditHistory("undo"),
     redo: () => runEditHistory("redo"),
 
-    /** Opens the page in front in the browser. */
+    /** Prints the focused page or attachment window, ignoring the floating Quick Add panel. */
+    print(): void {
+      const target = resolveFocusedTargetWindow();
+      if (!target || target === add) return;
+      target.webContents.print();
+    },
+
+    /** Opens the page in front in the browser (using a single-use auth handoff for B4Work pages). */
     openInBrowser(): void {
-      if (!hasLoadedHome) return;
-      const address = BrowserWindow.getFocusedWindow()?.webContents.getURL() ?? home;
-      openExternalSafely(kindOf(address, home) ? address : home);
+      if (!home) return;
+      const focused = resolveFocusedTargetWindow();
+      const rawUrl = focused && focused !== add ? focused.webContents.getURL() : home;
+      const rawKind = kindOf(rawUrl, home);
+      const target = rawKind === "page" || rawKind === "file" ? rawUrl : home;
+      if (kindOf(target, home) === "page" && options.resolveBrowserUrl) {
+        void Promise.resolve(options.resolveBrowserUrl(target))
+          .catch(() => target)
+          .then((resolved) => {
+            if (!isQuitting) openExternalSafely(resolved);
+          });
+        return;
+      }
+      openExternalSafely(target);
     },
 
     /** Remembers the live page WebContents that most recently synced menu bar state. */
@@ -649,6 +976,7 @@ export function createWindows(options: {
         !contents ||
         contents.isDestroyed() ||
         fileWebContents.has(contents) ||
+        fileFindBarWebContents.has(contents) ||
         contents === add.webContents
       ) {
         return;
@@ -664,9 +992,41 @@ export function createWindows(options: {
 
     /** Gives a command from a menu to the page in front, or else to the main one. */
     send(command: DesktopCommand): void {
+      if (!home) return;
       const inFront = BrowserWindow.getFocusedWindow();
-      const isPage = inFront && kindOf(inFront.webContents.getURL(), home) === "page";
-      const win = isPage && inFront !== add ? inFront : main;
+      if (inFront && !inFront.isDestroyed()) {
+        if (inFront === add && WINDOW_LOCAL_COMMANDS.has(command)) {
+          return;
+        }
+        const focusedFileWin = fileWindows.has(inFront)
+          ? inFront
+          : (fileFindBarOwners.get(inFront) ?? null);
+        if (focusedFileWin) {
+          if (command === "find") {
+            openFileFindBar(focusedFileWin);
+            return;
+          }
+          if (command === "findNext") {
+            stepFileFind(focusedFileWin, true);
+            return;
+          }
+          if (command === "findPrevious") {
+            stepFileFind(focusedFileWin, false);
+            return;
+          }
+          if (WINDOW_LOCAL_COMMANDS.has(command)) {
+            return;
+          }
+        }
+      }
+      const isPage =
+        inFront &&
+        !inFront.isDestroyed() &&
+        inFront !== add &&
+        !fileWindows.has(inFront) &&
+        !fileFindBarOwners.has(inFront) &&
+        kindOf(inFront.webContents.getURL(), home) === "page";
+      const win = isPage ? inFront : main;
       show(win);
       win.webContents.send("command", command);
     },
@@ -676,6 +1036,7 @@ export function createWindows(options: {
      * that last synced menu bar state (and holds fresh SSE state) or falling back to `main`.
      */
     sendQuiet(command: DesktopCommand): void {
+      if (!home) return;
       if (menuBarContents?.isDestroyed()) {
         menuBarContents = null;
       }
@@ -683,8 +1044,9 @@ export function createWindows(options: {
         menuBarContents !== null &&
         !menuBarContents.isDestroyed() &&
         !fileWebContents.has(menuBarContents) &&
+        !fileFindBarWebContents.has(menuBarContents) &&
         menuBarContents !== add.webContents &&
-        (!hasLoadedHome || kindOf(menuBarContents.getURL(), home) === "page");
+        kindOf(menuBarContents.getURL(), home) === "page";
       const target = hasLiveMenuBarTarget
         ? menuBarContents
         : !main.isDestroyed()
@@ -697,20 +1059,9 @@ export function createWindows(options: {
     findInPage(
       event: IpcMainInvokeEvent,
       text: string,
-      options?: { forward?: boolean; isNew?: boolean },
+      findOptions?: { forward?: boolean; isNew?: boolean },
     ): void {
-      if (event.sender.isDestroyed()) return;
-      if (!text) {
-        latestFindRequest.delete(event.sender);
-        event.sender.stopFindInPage("clearSelection");
-        return;
-      }
-      const requestId = event.sender.findInPage(text, {
-        forward: options?.forward ?? true,
-        // Electron's findNext: true begins a new search; false advances through the current matches
-        findNext: options?.isNew ?? false,
-      });
-      latestFindRequest.set(event.sender, requestId);
+      runFindInContents(event.sender, text, findOptions);
     },
 
     /** Clears find-in-page highlights and invalidates any in-flight match updates. */
@@ -719,12 +1070,56 @@ export function createWindows(options: {
       if (!event.sender.isDestroyed()) event.sender.stopFindInPage("clearSelection");
     },
 
+    /** Whether an IPC message comes from a trusted find bar attached to a standalone file window. */
+    isFileFindBar(event: IpcMainInvokeEvent): boolean {
+      const { sender, senderFrame } = event;
+      return Boolean(
+        !sender.isDestroyed() &&
+          fileFindBarWebContents.has(sender) &&
+          senderFrame &&
+          !senderFrame.parent &&
+          (senderFrame.url === FILE_FIND_PAGE_URL ||
+            senderFrame.url === `file://${FILE_FIND_PAGE}`),
+      );
+    },
+
+    /** Searches inside the standalone file window owned by the requesting find bar. */
+    findInFileWindow(
+      event: IpcMainInvokeEvent,
+      text: string,
+      findOptions?: { forward?: boolean; isNew?: boolean },
+    ): void {
+      const fileWin = fileFindBarWebContents.get(event.sender);
+      if (!fileWin || fileWin.isDestroyed()) return;
+      const bar = fileFindBars.get(fileWin);
+      if (bar) bar.query = text;
+      runFindInContents(fileWin.webContents, text, findOptions);
+    },
+
+    /** Clears highlights inside the standalone file window owned by the requesting find bar. */
+    stopFindInFileWindow(event: IpcMainInvokeEvent): void {
+      const fileWin = fileFindBarWebContents.get(event.sender);
+      if (!fileWin || fileWin.isDestroyed()) return;
+      const bar = fileFindBars.get(fileWin);
+      if (bar) bar.query = "";
+      latestFindRequest.delete(fileWin.webContents);
+      fileWin.webContents.stopFindInPage("clearSelection");
+    },
+
+    /** Hides the requesting file find bar, clears highlights, and returns focus to the file window. */
+    closeFileFindBar(event: IpcMainInvokeEvent): void {
+      const fileWin = fileFindBarWebContents.get(event.sender);
+      if (!fileWin) return;
+      closeFileFindBarFor(fileWin);
+    },
+
     /** Whether a message comes from a page of B4Work, and not from something inside of it. */
     isFromPage(event: IpcMainInvokeEvent): boolean {
       const { sender, senderFrame } = event;
       return Boolean(
-        hasLoadedHome &&
+        home &&
           !fileWebContents.has(sender) &&
+          !fileFindBarWebContents.has(sender) &&
           senderFrame &&
           !senderFrame.parent &&
           kindOf(senderFrame.url, home) === "page",

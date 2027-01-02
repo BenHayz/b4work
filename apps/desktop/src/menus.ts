@@ -6,14 +6,7 @@ import {
   formatMenuBarTrayTitle,
   type MenuBarBadgeMode,
 } from "@b4work/contracts/desktop";
-import {
-  app,
-  BrowserWindow,
-  Menu,
-  type MenuItemConstructorOptions,
-  powerMonitor,
-  Tray,
-} from "electron";
+import { app, Menu, type MenuItemConstructorOptions, powerMonitor, Tray } from "electron";
 import {
   buildDockMenuItems,
   buildGoMenuItems,
@@ -25,7 +18,6 @@ import type { Windows } from "./windows.ts";
 
 /** The menu at the top of the screen, including a live `Go` menu of enabled pages and Spaces. */
 export function createAppMenu(windows: Windows) {
-  const pageInFront = () => BrowserWindow.getFocusedWindow()?.webContents;
   let lastPlacesKey = "";
 
   function build(places: readonly DesktopGoPlace[]): void {
@@ -53,7 +45,7 @@ export function createAppMenu(windows: Windows) {
           { label: "New Window", accelerator: "Shift+Command+N", click: windows.openAnother },
           { type: "separator" },
           { label: "Open in Browser", click: windows.openInBrowser },
-          { label: "Print…", accelerator: "Command+P", click: () => pageInFront()?.print() },
+          { label: "Print…", accelerator: "Command+P", click: () => windows.print() },
           { type: "separator" },
           { role: "close" },
         ],
@@ -153,6 +145,7 @@ export function createMenuBarIcon(windows: Windows, initialBadgeMode: MenuBarBad
   tray.setToolTip("B4Work");
 
   let state: DesktopMenuBarState = EMPTY_MENU_BAR_STATE;
+  let hasMenuBarState = false;
   let addKeys: string | null = null;
   let badgeMode: MenuBarBadgeMode = initialBadgeMode;
   let focusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -228,10 +221,12 @@ export function createMenuBarIcon(windows: Windows, initialBadgeMode: MenuBarBad
 
   return {
     showCount(count: number): void {
+      if (hasMenuBarState) return;
       state = { ...state, waitingCount: count };
       render();
     },
     updateState(next: DesktopMenuBarState): void {
+      hasMenuBarState = true;
       state = next;
       render();
     },

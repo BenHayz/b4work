@@ -15,7 +15,7 @@ import { isPermissionAllowed } from "./addresses.ts";
 import { startDaemon } from "./daemon.ts";
 import { ask, pickFolder, tell } from "./dialogs.ts";
 import { createAppMenu, createMenuBarIcon } from "./menus.ts";
-import { authenticateDesktopSession } from "./session.ts";
+import { authenticateDesktopSession, resolveBrowserOpenUrl } from "./session.ts";
 import { createShortcutController } from "./shortcuts.ts";
 import { openStore } from "./store.ts";
 import {
@@ -73,6 +73,7 @@ async function run(): Promise<void> {
   const windows = createWindows({
     isShown: !isLogin && !process.argv.includes("--hidden"),
     onLost: () => void start(),
+    resolveBrowserUrl: (url) => resolveBrowserOpenUrl({ url, dbPath }),
   });
   const appMenu = createAppMenu(windows);
   const icon = createMenuBarIcon(windows, store.read().menuBarBadge);
@@ -251,6 +252,20 @@ async function run(): Promise<void> {
   answer("pickFolder", (event, mode) =>
     pickFolder(BrowserWindow.fromWebContents(event.sender), validatePickFolderMode(mode)),
   );
+
+  ipcMain.handle("fileFindInPage", (event, text, findOptions) => {
+    if (!windows.isFileFindBar(event)) return Promise.reject(new Error("Only for B4Work"));
+    const validated = validateFindInPage(text, findOptions);
+    windows.findInFileWindow(event, validated.text, validated.options);
+  });
+  ipcMain.handle("stopFileFindInPage", (event) => {
+    if (!windows.isFileFindBar(event)) return Promise.reject(new Error("Only for B4Work"));
+    windows.stopFindInFileWindow(event);
+  });
+  ipcMain.handle("closeFileFindBar", (event) => {
+    if (!windows.isFileFindBar(event)) return Promise.reject(new Error("Only for B4Work"));
+    windows.closeFileFindBar(event);
+  });
 
   await start({ isLogin });
 }

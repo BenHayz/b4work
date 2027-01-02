@@ -119,6 +119,7 @@ export function ItemPanel(props: {
             find={props.find}
             onFindConsumed={props.onFindConsumed}
             bootstrap={props.bootstrap}
+            overlay={overlay}
             onOpenItem={props.onOpenItem}
             onClose={onClose}
           />
