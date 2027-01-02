@@ -30,6 +30,7 @@ import { describeItem, useCopyItem } from "../lib/agents.ts";
 import { api } from "../lib/api.ts";
 import { formatHumanDateKey } from "../lib/date.ts";
 import { isItemInActiveList } from "../lib/itemPanel.ts";
+import { isItemOpen } from "../lib/items.ts";
 import { isModuleOn } from "../lib/modules.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import {
@@ -154,7 +155,7 @@ export function OpenItem(props: {
     },
   });
   const { entry, branch, hasAgents, hasPages, hasToday } = place;
-  const isOpen = !item.completedAt && !item.archivedAt;
+  const isOpen = isItemOpen(item, entry);
   const t3 = useT3();
   const hasChat = t3.isOn && Boolean(detail.hasT3Chat);
 
@@ -199,12 +200,14 @@ export function OpenItem(props: {
     actions,
     hasToday,
     hasActiveFocus: Boolean(bootstrap.activeFocusSession),
+    isOpen,
   });
   shortcutContextRef.current = {
     shown,
     actions,
     hasToday,
     hasActiveFocus: Boolean(bootstrap.activeFocusSession),
+    isOpen,
   };
 
   // Fallback shortcuts when an item is open without an active list owning it (e.g. from search,
@@ -223,6 +226,7 @@ export function OpenItem(props: {
         actions: currentActions,
         hasToday: canSchedule,
         hasActiveFocus,
+        isOpen: isCurrentOpen,
       } = shortcutContextRef.current;
       if (isItemInActiveList(current.id)) return;
 
@@ -265,7 +269,7 @@ export function OpenItem(props: {
         return;
       }
 
-      if (key === "f" && canSchedule && !hasActiveFocus && !current.completedAt) {
+      if (key === "f" && canSchedule && !hasActiveFocus && isCurrentOpen) {
         e.preventDefault();
         currentActions.startFocus(current);
       }

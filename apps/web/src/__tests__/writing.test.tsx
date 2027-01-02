@@ -153,6 +153,15 @@ describe("what someone writes on an item with a chat", () => {
     await onlyComments();
     await api.updateItem(item.id, { archivedAt: null });
     await isBack();
+    const bootstrap = await api.getBootstrap("2026-12-22");
+    const entry = bootstrap.spaces.find(({ space }) => space.id === item.spaceId);
+    const todoStatus = entry?.statuses.find((s) => s.group === "todo");
+    const canceledStatus = entry?.statuses.find((s) => s.group === "canceled");
+    if (!todoStatus || !canceledStatus) throw new Error("Missing statuses");
+    await api.updateItem(item.id, { statusId: canceledStatus.id });
+    await onlyComments();
+    await api.updateItem(item.id, { statusId: todoStatus.id });
+    await isBack();
     await api.setModule("agents", { globalMode: "disabled" });
     await onlyComments();
   });

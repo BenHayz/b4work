@@ -22,6 +22,7 @@ import { FieldChanges, RedactedTag, UndoneTag } from "../history/parts.tsx";
 import { ApiError, api } from "../lib/api.ts";
 import { useWarnBeforeUnload } from "../lib/beforeUnload.ts";
 import { formatMoment, shortMoment } from "../lib/date.ts";
+import { isItemOpen } from "../lib/items.ts";
 import { type Clash, mergeTexts } from "../lib/mergeTexts.ts";
 import { shortcutLabel } from "../lib/platform.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
@@ -841,9 +842,10 @@ function WriteComment({
   onAccept,
   onOpenPage,
 }: CommentsProps) {
+  const isOpen = isItemOpen(item, spaces);
   const isGithubOnly = githubSenseUrl(item, hasChat) !== null;
-  const waitsForMe = item.waitingOn === "me" && !item.completedAt && !isGithubOnly;
-  const canTellAgent = hasChat && agentsOn && !item.completedAt && !item.archivedAt;
+  const waitsForMe = item.waitingOn === "me" && isOpen && !isGithubOnly;
+  const canTellAgent = hasChat && agentsOn && isOpen;
   /** While the agent has the item, what someone writes is for the agent first. */
   const isForAgent = canTellAgent && item.waitingOn === "agent";
   const purpose = waitsForMe ? "answer" : isForAgent ? "message" : "note";
@@ -868,7 +870,7 @@ function WriteComment({
     },
   }[purpose];
 
-  const openQuestions = waitsForMe && !item.archivedAt ? readOpenQuestions(item) : [];
+  const openQuestions = waitsForMe ? readOpenQuestions(item) : [];
 
   return (
     <div className="space-y-2">
@@ -888,11 +890,11 @@ function WriteComment({
             </li>
           ))}
         </ul>
-      ) : (
+      ) : waitsForMe ? (
         <div className="flex flex-wrap gap-1.5 empty:hidden">
           <AnswerButtons item={item} agentsOn={agentsOn} onAccept={onAccept} />
         </div>
-      )}
+      ) : null}
       <WriteForm
         writing={writing}
         name={box.name}

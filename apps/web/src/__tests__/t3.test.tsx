@@ -451,6 +451,94 @@ describe("with T3 Code", () => {
       expect(screen.queryByRole("button", { name: "Hand off" })).toBeNull();
     });
 
+    it("hides Work on it, Hand off, and planning actions for a canceled item in OpenItem and ItemMenu (#42)", async () => {
+      const item = await addItem("Build the summer house", {
+        dueAt: "2026-12-20T23:59:59.000Z",
+      });
+      const bootstrap = await api.getBootstrap("2026-12-22");
+      const entry = bootstrap.spaces.find(({ space }) => space.id === item.spaceId);
+      const todoStatus = entry?.statuses.find((s) => s.group === "todo");
+      const canceledStatus = entry?.statuses.find((s) => s.group === "canceled");
+      if (!todoStatus || !canceledStatus) throw new Error("Missing todo or canceled status");
+      await api.updateItem(item.id, { statusId: canceledStatus.id });
+      await api.updateItem(item.id, {
+        waitingOn: "me",
+        waitingNote: "Ready to check: Framed the roof",
+      });
+
+      // 1. With T3 Code on: OpenItem hides Work on it, Hand off, menu start/hand-off entries,
+      //    Focus, overdue marker, Today/Snooze, Reply jump button, and Looks good / Reply mode
+      const { refresh } = await openWork(await bakery.saved(item));
+      await waitFor(() => expect(textbox("Item title").value).toBe("Build the summer house"));
+      expect(panel().queryByRole("button", { name: "Work on it" })).toBeNull();
+      expect(panel().queryByRole("button", { name: "Hand off" })).toBeNull();
+      expect(panel().queryByRole("button", { name: "Focus for 25 minutes" })).toBeNull();
+      expect(panel().queryByRole("button", { name: "Today" })).toBeNull();
+      expect(panel().queryByRole("button", { name: "Reply" })).toBeNull();
+      expect(panel().queryByRole("button", { name: "Looks good" })).toBeNull();
+      expect(panel().queryByText(/overdue/i)).toBeNull();
+      expect(panel().getByRole("textbox", { name: "Write a comment" })).toBeTruthy();
+      expect(panel().queryByRole("button", { name: "Reply to the agent" })).toBeNull();
+      click("More actions");
+      expect(
+        screen.queryByRole("menuitem", { name: /Work on it|Hand off|Start a new chat/ }),
+      ).toBeNull();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+
+      // Reopening restores Work on it and planning controls
+      await api.updateItem(item.id, { statusId: todoStatus.id });
+      await refresh();
+      await inPanel("Work on it");
+      expect(panel().getByRole("button", { name: "Focus for 25 minutes" })).toBeTruthy();
+      expect(panel().getByRole("button", { name: "Reply" })).toBeTruthy();
+      expect(panel().getByRole("button", { name: "Looks good" })).toBeTruthy();
+
+      // 2. With T3 Code off: canceled item hides Hand off too, and reopening restores it
+      await api.updateT3({ enabled: false });
+      await api.updateItem(item.id, { statusId: canceledStatus.id });
+      await refresh();
+      await waitFor(() => expect(panel().queryByRole("button", { name: "Hand off" })).toBeNull());
+      expect(panel().queryByRole("button", { name: "Work on it" })).toBeNull();
+      await api.updateItem(item.id, { statusId: todoStatus.id });
+      await refresh();
+      await inPanel("Hand off");
+      cleanup();
+
+      // 3. In the row menu (ItemMenu) with T3 Code on: canceled item hides Work on it & planning
+      await api.updateT3({
+        enabled: true,
+        model: { provider: "claudeAgent", model: "claude-opus-5-5", options: [] },
+      });
+      await api.updateItem(item.id, { statusId: canceledStatus.id });
+      const { SpaceView } = await import("../shell/SpaceView.tsx");
+      const { T3Provider } = await import("../shell/T3Provider.tsx");
+      const freshBootstrap = await api.getBootstrap("2026-12-22");
+      const freshEntry = freshBootstrap.spaces.find(({ space }) => space.id === item.spaceId);
+      if (!freshEntry) throw new Error("Missing bakery space");
+      showAt(
+        `/s/${freshEntry.space.slug}?view=list`,
+        <T3Provider bootstrap={freshBootstrap}>
+          <SpaceView
+            entry={freshEntry}
+            spaces={freshBootstrap.spaces}
+            labels={freshBootstrap.labels}
+            initialView="list"
+            onOpenItem={() => {}}
+          />
+        </T3Provider>,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /^Canceled/ }));
+      await screen.findByRole("button", { name: "Build the summer house" });
+      click('Actions for "Build the summer house"');
+      const menu = within(screen.getByRole("menu"));
+      expect(menu.queryByRole("menuitem", { name: "Work on it" })).toBeNull();
+      expect(menu.queryByRole("menuitem", { name: "Schedule for today" })).toBeNull();
+      expect(menu.queryByRole("menuitem", { name: "Move to Later" })).toBeNull();
+      expect(menu.queryByRole("menuitem", { name: "Focus for 25 minutes" })).toBeNull();
+      expect(menu.getByRole("menuitemradio", { name: todoStatus.name })).toBeTruthy();
+      expect(menu.getByRole("menuitem", { name: "Archive" })).toBeTruthy();
+    });
+
     it("can also be handed off by hand", async () => {
       await openWork(await addItem("Buy ovens"));
       await inPanel("Work on it");

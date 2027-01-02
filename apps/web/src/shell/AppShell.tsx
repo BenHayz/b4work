@@ -1,9 +1,16 @@
 import type { BackupInfo, BootstrapPayload } from "@b4work/contracts";
 import { type DesktopCaptureDraft, isFocusSessionPaused } from "@b4work/contracts/desktop";
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import {
+  Link,
+  useElementScrollRestoration,
+  useNavigate,
+  useRouter,
+  useRouterState,
+} from "@tanstack/react-router";
 import { Menu, PanelLeftOpen, Search } from "lucide-react";
 import {
   type ReactNode,
+  type RefObject,
   Suspense,
   useCallback,
   useEffect,
@@ -154,6 +161,8 @@ export function AppShell(props: ShellProps) {
 function Frame(props: ShellProps) {
   const { bootstrap, linkedCapture } = props;
   const navigate = useNavigate();
+  const router = useRouter();
+  const mainRef = useRef<HTMLElement | null>(null);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const isWide = useIsWide();
   const pendingRestartSaves = useSyncExternalStore(
@@ -613,6 +622,8 @@ function Frame(props: ShellProps) {
         )}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <main
+            ref={mainRef}
+            data-scroll-restoration-id="main"
             inert={isItemModalOverlay || undefined}
             className="min-w-0 flex-1 overflow-y-auto px-(--page-side) py-(--page-space) [--page-side:--spacing(4)] [--page-space:--spacing(5)] sm:[--page-side:--spacing(6)] md:[--page-side:--spacing(8)] md:[--page-space:--spacing(7)]"
           >
@@ -623,6 +634,7 @@ function Frame(props: ShellProps) {
               {props.children}
             </ErrorBoundary>
           </main>
+          {Boolean(router.options.scrollRestoration) && <MainScrollRestorer mainRef={mainRef} />}
 
           {props.selectedItemId && (
             <SidePanel hasSidebar={!isBarShown} onOverlayChange={setIsPanelOverlay}>
@@ -832,4 +844,80 @@ function BrokenItemPanel(props: {
       </aside>
     </>
   );
+}
+
+const SCROLL_RESTORE_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+]);
+const SCROLL_RESTORE_TIMEOUT_MS = 2_500;
+
+/**
+ * Finishes restoring `<main>`'s saved scroll offset when content mounts asynchronously (such as
+ * after a full reload or an uncached query on Back), and steps aside as soon as the offset is
+ * reached or the user scrolls.
+ */
+function MainScrollRestorer({ mainRef }: { mainRef: RefObject<HTMLElement | null> }) {
+  const locationKey = useRouterState({
+    select: (state) => state.location.state.__TSR_key ?? state.location.href,
+  });
+  const saved = useElementScrollRestoration({ id: "main" });
+  const targetX = saved?.scrollX ?? 0;
+  const targetY = saved?.scrollY ?? 0;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-runs when navigating to another history entry
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    if (!main || (targetY <= 0 && targetX <= 0)) return;
+
+    const apply = (): boolean => {
+      if (targetX > 0) main.scrollLeft = targetX;
+      if (targetY > 0) main.scrollTop = targetY;
+      return Math.abs(main.scrollTop - targetY) <= 1 && Math.abs(main.scrollLeft - targetX) <= 1;
+    };
+
+    if (apply()) return;
+
+    let done = false;
+    let observer: MutationObserver | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const stop = () => {
+      if (done) return;
+      done = true;
+      observer?.disconnect();
+      observer = null;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      main.removeEventListener("wheel", stop);
+      main.removeEventListener("touchstart", stop);
+      main.removeEventListener("pointerdown", stop);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (SCROLL_RESTORE_KEYS.has(event.key)) stop();
+    };
+
+    observer = new MutationObserver(() => {
+      if (apply()) stop();
+    });
+    observer.observe(main, { childList: true, subtree: true });
+    main.addEventListener("wheel", stop, { passive: true });
+    main.addEventListener("touchstart", stop, { passive: true });
+    main.addEventListener("pointerdown", stop, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
+    timer = setTimeout(stop, SCROLL_RESTORE_TIMEOUT_MS);
+
+    return stop;
+  }, [locationKey, mainRef, targetX, targetY]);
+
+  return null;
 }

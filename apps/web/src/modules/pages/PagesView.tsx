@@ -50,6 +50,7 @@ export function PagesScreen(props: {
       navigate({
         to: ".",
         replace,
+        resetScroll: !replace,
         search: (before: Record<string, unknown>) => ({
           ...before,
           page,
@@ -65,6 +66,7 @@ export function PagesScreen(props: {
       void navigate({
         to: ".",
         replace: true,
+        resetScroll: false,
         search: (before: Record<string, unknown>) => ({ ...before, find: undefined }),
       }),
     [navigate],
@@ -75,6 +77,7 @@ export function PagesScreen(props: {
       void navigate({
         to: ".",
         replace: true,
+        resetScroll: false,
         search: (before: Record<string, unknown>) => ({ ...before, heading: undefined }),
       }),
     [navigate],
