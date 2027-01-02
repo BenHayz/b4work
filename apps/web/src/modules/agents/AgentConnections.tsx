@@ -129,9 +129,9 @@ export function AgentConnections(
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-subtle px-2.5 py-2 text-xs">
                     <p className="min-w-0 flex-1 basis-48 text-ink-primary wrap-anywhere">
                       {agent.otherDataDir
-                        ? `${agent.name} works with the B4Work in ${agent.otherDataDir}. `
-                        : `${agent.name} works with another B4Work. `}
-                      {pending.connect ? "Use this one instead?" : "Disconnect it anyway?"}
+                        ? `${agent.name}: connected to the B4Work in ${agent.otherDataDir}. `
+                        : `${agent.name}: connected to another B4Work. `}
+                      {pending.connect ? "Use this one instead?" : "Disconnect anyway?"}
                     </p>
                     <div className="flex items-center gap-2">
                       <button
@@ -168,16 +168,16 @@ export function AgentConnections(
 }
 
 function describe(agent: AgentConnection, isChanged: boolean): string | null {
-  if (agent.status === "outdated") return "Uses an older B4Work.";
+  if (agent.status === "outdated") return "Connected to an older B4Work.";
   if (agent.status === "other") {
     return agent.otherDataDir
-      ? `Works with another B4Work (in ${agent.otherDataDir}).`
-      : "Works with another B4Work.";
+      ? `Connected to another B4Work (in ${agent.otherDataDir}).`
+      : "Connected to another B4Work.";
   }
   if (!isChanged) return null;
   return agent.status === "connected"
-    ? `Restart ${agent.name}, and then ask it for example: What needs me in B4Work?`
-    : `Once you restart ${agent.name}, it can't use B4Work anymore.`;
+    ? `After restarting ${agent.name}, ask for example: What needs me in B4Work?`
+    : `After restarting ${agent.name}, B4Work won't be available there anymore.`;
 }
 
 function OtherAgents(props: { server: AgentServer; known: string[] }) {
@@ -202,8 +202,8 @@ function OtherAgents(props: { server: AgentServer; known: string[] }) {
         </button>
         {props.known.length > 0 && (
           <p>
-            For {formatList(props.known, "or")} there will be a button above, once you have used it
-            on this computer.
+            For {formatList(props.known, "or")} there will be a button above, once set up on this
+            computer.
           </p>
         )}
       </div>

@@ -888,6 +888,13 @@ export function createPage(
     if (resolvedList && resolvedList.spaceId !== spaceId) {
       throw new B4WorkError("VALIDATION", "Choose a list from the same Space as this page.");
     }
+    if (
+      input.linkedItemId !== undefined &&
+      input.linkedItemId !== null &&
+      input.linkedItemId.trim() === ""
+    ) {
+      throw new B4WorkError("VALIDATION", "Linked item ID cannot be empty.");
+    }
     if (input.linkedItemId && !ctx.getItem(input.linkedItemId)) {
       throw new B4WorkError("NOT_FOUND", `Linked item not found: ${input.linkedItemId}`);
     }

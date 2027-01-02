@@ -38,10 +38,10 @@ async function openItem(t, description, { phone } = {}) {
   return { ...app, item, panel, isSaved: (markdown) => waitForText(read, markdown) };
 }
 
-const waitForText = (read, markdown) =>
+const waitForText = (read, expected) =>
   waitUntil(
     async () => readable(await read()),
-    (text) => text === markdown,
+    (text) => (expected instanceof RegExp ? expected.test(text) : text === expected),
   );
 
 /** Puts a picture on the clipboard, which is what the shortcuts for screenshots do. */
@@ -95,7 +95,7 @@ test("a screenshot can be pasted into a page, described and enlarged", async (t)
   await text.click();
   await page.keyboard.press("Enter");
   await page.keyboard.press("ControlOrMeta+v");
-  await isSaved("The new menu:\n\n![](/files/…/picture.png)");
+  await isSaved(/^The new menu:\n\n!\[Screenshot from [^\]\n]+\]\(\/files\/…\/picture\.png\)$/);
 
   await open();
   const picture = text.locator(".picture img");
@@ -156,14 +156,17 @@ test("the notes and comments of an item take files too", async (t) => {
   const comment = panel.getByLabel("Write a comment");
   await comment.fill("It looks like this: ");
   await page.keyboard.press("ControlOrMeta+v");
-  await waitForText(() => comment.inputValue(), "It looks like this: ![](/files/…/picture.png)");
+  await waitForText(
+    () => comment.inputValue(),
+    /^It looks like this: !\[Screenshot from [^\]\n]+\]\(\/files\/…\/picture\.png\)$/,
+  );
   await panel.getByRole("button", { name: "Comment", exact: true }).click();
 
   // The keyboard opens the picture too, and comes back to it
-  const picture = panel.getByRole("button", { name: "Open the picture" });
+  const picture = panel.getByRole("button", { name: /^Screenshot from / });
   await sizeOf(picture.locator("img"));
   await picture.press("Enter");
-  await page.getByRole("dialog", { name: "Picture" }).waitFor();
+  await page.getByRole("dialog", { name: /^Screenshot from / }).waitFor();
   await page.keyboard.press("Escape");
   await picture.and(page.locator(":focus")).waitFor();
 });

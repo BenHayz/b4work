@@ -1889,7 +1889,9 @@ describe("Settings", () => {
     expect(screen.queryByRole("button", { name: /Connect/ })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Disconnect Claude Code" }));
-    await screen.findByText("Once you restart Claude Code, it can't use B4Work anymore.");
+    await screen.findByText(
+      "After restarting Claude Code, B4Work won't be available there anymore.",
+    );
     expect(disconnect).toHaveBeenCalledWith("claude-code", { replace: undefined });
   });
 

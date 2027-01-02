@@ -6,7 +6,13 @@ import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { environment, freePort, installWithNpm, version } from "./support/release.mjs";
+import {
+  displayVersion,
+  environment,
+  freePort,
+  installWithNpm,
+  version,
+} from "./support/release.mjs";
 
 const options = {
   skip: process.env.GITHUB_ACTIONS !== "true" && "It would replace the B4Work on this computer",
@@ -69,7 +75,7 @@ const processId = () => JSON.parse(readFileSync(join(dataDir, "state.sqlite.pid"
 test("one command installs B4Work and starts it", options, async () => {
   const { status, output } = b4work("install", "--no-open", "--port", String(port));
   assert.equal(status, 0, output);
-  assert.ok(output.includes(`B4Work ${version} is running at ${url}`), output);
+  assert.ok(output.includes(`B4Work ${displayVersion} is running at ${url}`), output);
   assert.match(await (await fetch(url)).text(), /<title>B4Work<\/title>/);
   assert.equal(startsAtLogin(), hasJobFile || isWindows);
   assert.equal(b4work("add", "Water the plants").status, 0);
