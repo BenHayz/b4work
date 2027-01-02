@@ -614,7 +614,6 @@ function Frame(props: ShellProps) {
             inert={isItemModalOverlay || undefined}
             className="min-w-0 flex-1 overflow-y-auto px-(--page-side) py-(--page-space) [--page-side:--spacing(4)] [--page-space:--spacing(5)] sm:[--page-side:--spacing(6)] md:[--page-side:--spacing(8)] md:[--page-space:--spacing(7)]"
           >
-            {Boolean(router.options.scrollRestoration) && <MainScrollRestorer mainRef={mainRef} />}
             {!isBarShown && !showBanner && (
               <div className="b4-moves-window -mx-(--page-side) -mt-(--page-space) h-(--page-space)" />
             )}
@@ -622,6 +621,7 @@ function Frame(props: ShellProps) {
               {props.children}
             </ErrorBoundary>
           </main>
+          {Boolean(router.options.scrollRestoration) && <MainScrollRestorer mainRef={mainRef} />}
 
           {props.selectedItemId && (
             <SidePanel hasSidebar={!isBarShown} onOverlayChange={setIsPanelOverlay}>

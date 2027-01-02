@@ -295,6 +295,46 @@ describe("scroll restoration and Search items across Back navigation (#130)", ()
     await waitFor(() => expect(main.scrollTop).toBe(2100));
   });
 
+  it("restores saved <main> scroll on a full page reload when <main> mounts after bootstrap", async () => {
+    const { space } = await api.createSpace({ name: "ReloadSpace", template: "project" });
+    await api.createItem({ spaceId: space.id, title: "Crate 001", type: "task" });
+
+    const { router } = openApp(`/s/${space.slug}?view=list`);
+    await screen.findByRole("button", { name: "Crate 001" });
+    scrollMainTo(2100);
+
+    // Navigate away and back so the entry is in TanStack's scroll cache, then simulate pagehide
+    fireEvent.click(screen.getByRole("link", { name: "Today" }));
+    await screen.findByRole("heading", { name: /^Today/ });
+    act(() => {
+      router.history.back();
+    });
+    await screen.findByRole("button", { name: "Crate 001" });
+    await waitFor(() => expect(getMain().scrollTop).toBe(2100));
+
+    window.dispatchEvent(new Event("pagehide"));
+    const savedKey = (window.history.state as { __TSR_key?: string } | null)?.__TSR_key;
+    expect(savedKey).toBeTruthy();
+    const persisted = sessionStorage.getItem("tsr-scroll-restoration-v1_3");
+    expect(persisted).toContain(String(savedKey));
+
+    // Simulate a fresh page reload: unmount the app completely while preserving history.state & sessionStorage
+    cleanup();
+    const reloadedRouter = createAppRouter();
+    const reloadedClient = createQueryClient();
+    reloadedClient.setDefaultOptions({ queries: { retry: false } });
+    render(
+      <QueryClientProvider client={reloadedClient}>
+        <ToastProvider>
+          <RouterProvider router={reloadedRouter} />
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: "Crate 001" });
+    await waitFor(() => expect(getMain().scrollTop).toBe(2100));
+  });
+
   it("starts a newly opened Page at the top and restores scroll on Back without PagePane resetting it", async () => {
     window.localStorage.setItem("b4-edit-markdown", "true");
     const { page: first } = await api.createPage({
