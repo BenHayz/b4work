@@ -313,7 +313,7 @@ describe("What agents ask approval for", () => {
     expect(added).toMatchObject({ status: "approved", done: true });
     expect(core.listItems()).toHaveLength(1);
     expect((await agent.use("undo_batch", { batchId: added.batchId })).undone).toContain(
-      'Created task "Write the texts"',
+      'Added "Write the texts"',
     );
     expect(core.listItems()).toEqual([]);
 

@@ -287,15 +287,12 @@ export function Sidebar(props: {
         {pins.length > 0 && (
           <div className="space-y-0.5">
             <Heading>Pinned</Heading>
-            {pins.map((pin) => (
-              <PinnedThing
-                key={`${pin.entityType}:${pin.id}`}
-                bootstrap={bootstrap}
-                pin={pin}
-                onOpenItem={props.onOpenItem}
-                onOpened={onNavigate}
-              />
-            ))}
+            <SidebarPinsList
+              bootstrap={bootstrap}
+              pins={pins}
+              onOpenItem={props.onOpenItem}
+              onOpened={onNavigate}
+            />
           </div>
         )}
 
@@ -1142,13 +1139,161 @@ function SidebarUpdateCard(props: {
   );
 }
 
-function PinnedThing(props: {
+const PIN_DRAG_INSTRUCTIONS: ScreenReaderInstructions = {
+  draggable: "To reorder a pinned item, drag it or press Space and use the arrow keys.",
+};
+
+function pinKeyOf(pin: Pick<PinnedEntry, "entityType" | "id">): string {
+  return `${pin.entityType}:${pin.id}`;
+}
+
+function SidebarPinsList(props: {
   bootstrap: BootstrapPayload;
-  pin: PinnedEntry;
+  pins: readonly PinnedEntry[];
   onOpenItem: (itemId: string) => void;
   onOpened: () => void;
 }) {
-  const { bootstrap, pin } = props;
+  const { bootstrap, pins, onOpenItem, onOpened } = props;
+  const queryClient = useQueryClient();
+  const change = useUndoableChange();
+  const [draggedKey, setDraggedKey] = useState<string | null>(null);
+  const pinsRef = useRef(pins);
+  pinsRef.current = pins;
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const accessibility = useMemo(() => {
+    const labelFor = (key: string) => {
+      const found = pinsRef.current.find((entry) => pinKeyOf(entry) === key);
+      return found ? `"${found.title}"` : "entry";
+    };
+    const indexFor = (key: string) => pinsRef.current.findIndex((entry) => pinKeyOf(entry) === key);
+    const announcements: Announcements = {
+      onDragStart({ active }) {
+        const key = String(active.id);
+        const idx = indexFor(key);
+        const count = pinsRef.current.length;
+        return idx >= 0
+          ? `Picked up ${labelFor(key)}. ${idx + 1} of ${count}.`
+          : `Picked up ${labelFor(key)}.`;
+      },
+      onDragOver({ over }) {
+        if (!over) return undefined;
+        const idx = indexFor(String(over.id));
+        return idx >= 0 ? `${idx + 1} of ${pinsRef.current.length}.` : undefined;
+      },
+      onDragEnd({ active, over }) {
+        const key = String(active.id);
+        if (!over) return `Dropped ${labelFor(key)}. Not moved.`;
+        const idx = indexFor(String(over.id));
+        return idx >= 0
+          ? `Dropped ${labelFor(key)}, ${idx + 1} of ${pinsRef.current.length}.`
+          : `Dropped ${labelFor(key)}.`;
+      },
+      onDragCancel({ active }) {
+        return `Cancelled moving ${labelFor(String(active.id))}.`;
+      },
+    };
+    return { announcements, screenReaderInstructions: PIN_DRAG_INSTRUCTIONS };
+  }, []);
+
+  function commitOrder(nextOrder: readonly PinnedEntry[], movedKey: string): void {
+    const moved = nextOrder.find((entry) => pinKeyOf(entry) === movedKey);
+    const previousData = queryClient.getQueriesData<BootstrapPayload>({
+      queryKey: queryKeys.bootstrapPrefix,
+    });
+    queryClient.setQueriesData<BootstrapPayload>(
+      { queryKey: queryKeys.bootstrapPrefix },
+      (loaded) => (loaded ? { ...loaded, pins: [...nextOrder] } : loaded),
+    );
+    change.mutate({
+      topic: "pins:order",
+      run: async (options) => {
+        try {
+          await api.reorderPins(
+            { pins: nextOrder.map(({ entityType, id }) => ({ entityType, id })) },
+            options,
+          );
+        } catch (err) {
+          for (const [key, data] of previousData) {
+            queryClient.setQueryData(key, data);
+          }
+          throw err;
+        }
+        return moved ? `Moved “${moved.title}” in the sidebar` : "Changed the order in the sidebar";
+      },
+    });
+  }
+
+  function onDragStart({ active }: DragStartEvent): void {
+    setDraggedKey(String(active.id));
+  }
+
+  function onDragEnd({ active, over }: DragEndEvent): void {
+    setDraggedKey(null);
+    if (!over || active.id === over.id) return;
+    const activeKey = String(active.id);
+    const overKey = String(over.id);
+    const from = pins.findIndex((entry) => pinKeyOf(entry) === activeKey);
+    const to = pins.findIndex((entry) => pinKeyOf(entry) === overKey);
+    if (from === -1 || to === -1 || from === to) return;
+    commitOrder(arrayMove([...pins], from, to), activeKey);
+  }
+
+  const draggedPin = draggedKey ? pins.find((entry) => pinKeyOf(entry) === draggedKey) : undefined;
+
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      accessibility={accessibility}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragCancel={() => setDraggedKey(null)}
+    >
+      <SortableContext items={pins.map(pinKeyOf)} strategy={verticalListSortingStrategy}>
+        <div className="space-y-0.5">
+          {pins.map((pin) => (
+            <PinnedThing
+              key={pinKeyOf(pin)}
+              bootstrap={bootstrap}
+              pin={pin}
+              canReorder={pins.length > 1}
+              onOpenItem={onOpenItem}
+              onOpened={onOpened}
+            />
+          ))}
+        </div>
+      </SortableContext>
+      <DragOverlay>
+        {draggedPin && (
+          <div className="flex items-center gap-2.5 rounded-lg border border-border-strong bg-surface-elevated px-2.5 py-1.5 text-compact font-medium text-ink-primary shadow-lg">
+            <ThingIcon
+              type={draggedPin.entityType}
+              isDone={draggedPin.entityType === "item" && draggedPin.completed}
+              color={draggedPin.entityType === "smart_view" ? null : draggedPin.spaceColor}
+              icon={draggedPin.entityType === "smart_view" ? draggedPin.icon : undefined}
+            />
+            <span className="b4-bidi truncate">{draggedPin.title}</span>
+          </div>
+        )}
+      </DragOverlay>
+    </DndContext>
+  );
+}
+
+function PinnedThing(props: {
+  bootstrap: BootstrapPayload;
+  pin: PinnedEntry;
+  canReorder?: boolean;
+  onOpenItem: (itemId: string) => void;
+  onOpened: () => void;
+}) {
+  const { bootstrap, pin, canReorder = false } = props;
   const { entityType, id, title } = pin;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -1159,6 +1304,20 @@ function PinnedThing(props: {
     mutationFn: () => api.togglePin({ entityType, id }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix }),
   });
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: pinKeyOf(pin), disabled: !canReorder });
+  const { onKeyDown: _ignoredKeyDown, ...pointerListeners } = listeners ?? {};
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+  };
   const isOpen =
     entityType === "item"
       ? item === id
@@ -1168,15 +1327,36 @@ function PinnedThing(props: {
   const isDone = entityType === "item" && pin.completed;
   return (
     <div
-      className={`group flex items-center rounded-lg pr-1 text-compact transition-colors ${
+      ref={setNodeRef}
+      style={style}
+      className={`group relative flex items-center rounded-lg pr-1 text-compact transition-colors ${
+        isDragging ? "opacity-40" : ""
+      } ${
         isOpen
           ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
           : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
       }`}
     >
+      {canReorder && (
+        <button
+          ref={setActivatorNodeRef}
+          type="button"
+          {...attributes}
+          {...listeners}
+          aria-roledescription={undefined}
+          aria-label={`Drag "${title}"`}
+          title="Drag, or press Space and use the arrow keys"
+          className={`absolute top-1 left-0 z-10 flex h-6 w-3 cursor-grab items-center justify-center rounded text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden ${
+            isOpen ? "forced-colors:text-[HighlightText]" : ""
+          }`}
+        >
+          <GripVertical className="h-3 w-3" />
+        </button>
+      )}
       <button
         type="button"
         aria-current={isOpen || undefined}
+        {...(canReorder ? pointerListeners : {})}
         onClick={() => {
           if (entityType === "item") props.onOpenItem(id);
           else if (entityType === "page") openPage(pin);
@@ -1206,7 +1386,7 @@ function PinnedThing(props: {
       <button
         type="button"
         aria-label={`Unpin "${title}"`}
-        title="Unpin"
+        title="Take out of the sidebar"
         disabled={unpin.isPending}
         onClick={() => unpin.mutate()}
         className={`${ICON_BUTTON} shrink-0 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 ${

@@ -34,7 +34,7 @@ import {
   isCalendarSyncedItem,
   startOfDay,
 } from "./items.ts";
-import { type ItemRow, mapItemRow } from "./mappers.ts";
+import { type ItemRow, mapItemRow, normalizeEventSummary } from "./mappers.ts";
 import { listDoneItems } from "./metrics.ts";
 import { toMarkdown } from "./plainText.ts";
 import { listSpaces } from "./spaces.ts";
@@ -647,7 +647,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
     agentsGlobalMode !== "disabled"
       ? (ctx.conn.db
           .prepare(
-            `SELECT e.actor_id, e.summary, e.created_at, e.entity_type, e.entity_id,
+            `SELECT e.actor_id, e.action, e.summary, e.created_at, e.entity_type, e.entity_id,
                     i.space_id AS item_space_id,
                     p.space_id AS page_space_id,
                     pr.space_id AS prop_space_id,
@@ -666,6 +666,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
           )
           .all(dayStartIso, nextDayStartIso) as Array<{
           actor_id: string;
+          action: string;
           summary: string;
           created_at: string;
           entity_type: string;
@@ -698,7 +699,10 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
       return agentsGlobalMode === "enabled";
     })
     .slice(0, 8)
-    .map((r) => ({ actorId: r.actor_id, summary: r.summary }));
+    .map((r) => ({
+      actorId: r.actor_id,
+      summary: normalizeEventSummary(r.summary, r.entity_type, r.action),
+    }));
 
   const summary = getTodaySummary(ctx, targetDate);
   const carryingForwardWithParent = summary.scheduledItems

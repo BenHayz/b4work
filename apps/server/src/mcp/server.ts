@@ -198,7 +198,7 @@ export async function createMcpServer(
       }
     });
   }
-  registerPrompts(server, isOn, timezoneSync, options.clock, agentsScope);
+  registerPrompts(server, identifiedApi, isOn, timezoneSync, options.clock, agentsScope);
   registerResources(server, identifiedApi, isOn, timezoneSync, getAgentId);
   return server;
 }

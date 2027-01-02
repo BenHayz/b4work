@@ -583,7 +583,7 @@ describe("What agents change in B4Work", () => {
 
       expect(await agent.use("undo_batch")).toEqual({
         batchId: second.batchId,
-        undone: ['Commented on "Two": On it', 'Created task "Two"'],
+        undone: ['Commented on "Two": On it', 'Added "Two"'],
       });
       expect(core.listItems().map(({ title }) => title)).toEqual(["One"]);
       await agent.use("undo_batch");

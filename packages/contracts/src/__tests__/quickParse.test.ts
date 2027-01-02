@@ -327,14 +327,60 @@ describe("an item typed in one line", () => {
       { token: "due:feb-3", reason: expect.stringMatching(/wasn't understood as a date/i) },
     ]);
 
-    const overEst = parse("Deep work ~9h");
+    expect(parse("Deep work ~10h")).toMatchObject({
+      title: "Deep work",
+      estimatedMinutes: 600,
+      hasMetadata: true,
+    });
+    expect(parse("Renovate kitchen ~2d")).toMatchObject({
+      title: "Renovate kitchen",
+      estimatedMinutes: 960,
+      hasMetadata: true,
+    });
+    expect(parse("Renovate kitchen ~2 days")).toMatchObject({
+      title: "Renovate kitchen",
+      estimatedMinutes: 960,
+      hasMetadata: true,
+    });
+    expect(parse("Build deck ~3 days")).toMatchObject({
+      title: "Build deck",
+      estimatedMinutes: 1440,
+      hasMetadata: true,
+    });
+    expect(parse("Big migration ~1w")).toMatchObject({
+      title: "Big migration",
+      estimatedMinutes: 2400,
+      hasMetadata: true,
+    });
+    expect(parse("Big migration ~a week")).toMatchObject({
+      title: "Big migration",
+      estimatedMinutes: 2400,
+      hasMetadata: true,
+    });
+    expect(parse("Big migration est:2 days")).toMatchObject({
+      title: "Big migration",
+      estimatedMinutes: 960,
+      hasMetadata: true,
+    });
+
+    const overEst = parse("Deep work ~500h");
     expect(overEst).toMatchObject({
-      title: "Deep work ~9h",
+      title: "Deep work ~500h",
       estimatedMinutes: undefined,
       hasMetadata: false,
     });
     expect(overEst.warnings).toEqual([
-      { token: "~9h", reason: expect.stringMatching(/8-hour limit/i) },
+      { token: "~500h", reason: expect.stringMatching(/400-hour limit/i) },
+    ]);
+
+    const overWeeks = parse("Deep work ~11 weeks");
+    expect(overWeeks).toMatchObject({
+      title: "Deep work ~11 weeks",
+      estimatedMinutes: undefined,
+      hasMetadata: false,
+    });
+    expect(overWeeks.warnings).toEqual([
+      { token: "~11 weeks", reason: expect.stringMatching(/400-hour limit/i) },
     ]);
 
     const zeroEst = parse("Quick task ~0m");
@@ -372,9 +418,9 @@ describe("an item typed in one line", () => {
     expect(dupDue.warnings).toHaveLength(1);
     expect(dupDue.warnings[0]?.token).toBe("due:feb-3");
 
-    const dupEst = parse("Try ~9h vs ~9h");
+    const dupEst = parse("Try ~500h vs ~500h");
     expect(dupEst.warnings).toHaveLength(1);
-    expect(dupEst.warnings[0]?.token).toBe("~9h");
+    expect(dupEst.warnings[0]?.token).toBe("~500h");
 
     const distinctDue = parse("Compare due:feb-3 vs due:mar-4");
     expect(distinctDue.warnings.map((w) => w.token)).toEqual(["due:feb-3", "due:mar-4"]);
@@ -390,8 +436,8 @@ describe("an item typed in one line", () => {
     ]) {
       expect(parse(title), title).toMatchObject({ title, warnings: [], hasMetadata: false });
     }
-    expect(parse("Try ~0m ~9h due:2026-02-30 +0d +366d +53w")).toMatchObject({
-      title: "Try ~0m ~9h due:2026-02-30 +0d +366d +53w",
+    expect(parse("Try ~0m ~500h due:2026-02-30 +0d +366d +53w")).toMatchObject({
+      title: "Try ~0m ~500h due:2026-02-30 +0d +366d +53w",
       hasMetadata: false,
     });
   });

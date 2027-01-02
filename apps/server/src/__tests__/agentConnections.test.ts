@@ -460,7 +460,7 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
       /^Agents on this computer\n(.*\n)* +cursor +Cursor +not connected\n/,
     );
     expect(await run({ name: "cursor" })).toBe(
-      "Connected: Cursor. After a restart, ask for example: What needs me in B4Work?",
+      "Connected: Cursor. After a restart, ask for example: What needs me in B4Work? You can also pick ready-made commands (Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item) or attach a Space, item, or page to a chat.",
     );
     expect(await run({})).toMatch(/ cursor +Cursor +connected\n/);
     expect(JSON.parse(await run({ json: true }))).toMatchObject({
@@ -475,7 +475,7 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
     // Compound agent names ("Codex and ChatGPT") read naturally with no singular/plural mismatch
     write(".codex/config.toml", "");
     expect(await run({ name: "codex" })).toBe(
-      "Connected: Codex and ChatGPT. After a restart, ask for example: What needs me in B4Work?",
+      "Connected: Codex and ChatGPT. After a restart, ask for example: What needs me in B4Work? You can also pick ready-made commands (Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item) or attach a Space, item, or page to a chat.",
     );
     expect(await run({ name: "codex", disconnect: true })).toBe(
       "Disconnected: Codex and ChatGPT. After a restart, B4Work won't be available there anymore.",

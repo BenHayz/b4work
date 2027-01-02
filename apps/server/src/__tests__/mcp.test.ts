@@ -357,9 +357,19 @@ describe("How agents connect to B4Work", () => {
     }
   });
 
-  it("lets people add the briefing, a Space or an item to a chat", async () => {
+  it("lets people add the briefing, a Space, an item, or a page to a chat", async () => {
     const { space } = core.createSpace({ name: "Website", template: "project" });
+    core.createSpace({
+      name: "Bike shop",
+      description: "Repairs and stock",
+      template: "project",
+    });
     const item = core.createItem({ spaceId: space.id, title: "Fix the menu" });
+    const page = core.createPage({
+      spaceId: space.id,
+      title: "Launch checklist",
+      contentMd: "Check links before deploy",
+    });
     const { client } = await connect(await openDataFile(core));
     const read = async (uri: string) => {
       const { contents } = await client.readResource({ uri });
@@ -367,10 +377,30 @@ describe("How agents connect to B4Work", () => {
     };
     const { resources } = await client.listResources();
     expect(resources).toMatchObject([
-      { uri: "b4work://briefing", title: "Briefing" },
-      { uri: "b4work://spaces/website", name: "Website" },
+      {
+        uri: "b4work://briefing",
+        title: "Briefing",
+        description: "What matters today, and your Spaces",
+      },
+      {
+        uri: "b4work://spaces/website",
+        name: "Website",
+        title: "Website",
+        description: "A Space with its open items and pages",
+      },
+      {
+        uri: "b4work://spaces/bike-shop",
+        name: "Bike shop",
+        title: "Bike shop",
+        description: "Repairs and stock",
+      },
     ]);
-    expect(await read("b4work://briefing")).toMatchObject({ spaces: [{ name: "Website" }] });
+    expect(await read("b4work://briefing")).toMatchObject({
+      spaces: expect.arrayContaining([
+        expect.objectContaining({ name: "Website" }),
+        expect.objectContaining({ name: "Bike shop" }),
+      ]),
+    });
     expect(await read("b4work://spaces/website")).toMatchObject({ name: "Website" });
     expect(await read(`b4work://items/${item.id.slice(0, 8)}`)).toMatchObject({
       title: "Fix the menu",
@@ -378,11 +408,129 @@ describe("How agents connect to B4Work", () => {
     await expect(read("b4work://items/ffffffff")).rejects.toThrow(
       "There is no item with the ID ffffffff.",
     );
-    const { completion } = await client.complete({
+    expect(await read(`b4work://pages/${page.id.slice(0, 8)}`)).toMatchObject({
+      title: "Launch checklist",
+      text: "Check links before deploy",
+      space: "Website",
+    });
+    await expect(read("b4work://pages/ffffffff")).rejects.toThrow(
+      "There is no page with the ID ffffffff.",
+    );
+
+    const spaceSlugCompletion = await client.complete({
       ref: { type: "ref/resource", uri: "b4work://spaces/{slug}" },
       argument: { name: "slug", value: "web" },
     });
-    expect(completion.values).toEqual(["website"]);
+    expect(spaceSlugCompletion.completion.values).toEqual(["website"]);
+
+    const pageByTitle = await client.complete({
+      ref: { type: "ref/resource", uri: "b4work://pages/{id}" },
+      argument: { name: "id", value: "Launch" },
+    });
+    expect(pageByTitle.completion.values).toEqual([page.id.slice(0, 8)]);
+
+    const pageById = await client.complete({
+      ref: { type: "ref/resource", uri: "b4work://pages/{id}" },
+      argument: { name: "id", value: page.id.slice(0, 6) },
+    });
+    expect(pageById.completion.values).toEqual([page.id.slice(0, 8)]);
+
+    // When Pages is disabled, b4work://pages/{id} is omitted from resource templates
+    turnOff("pages");
+    const withoutPages = await connect(await openDataFile(core));
+    const templates = (await withoutPages.client.listResourceTemplates()).resourceTemplates;
+    expect(templates.map((t) => t.uriTemplate)).not.toContain("b4work://pages/{id}");
+  });
+
+  it("suggests Space names for plan_cycle, open items for work_on_item, and isolates closed Spaces in completions", async () => {
+    const { space: bikeShop } = core.createSpace({ name: "Bike shop", template: "project" });
+    const { space: books } = core.createSpace({ name: "Books", template: "project" });
+    const { space: privateSpace } = core.createSpace({ name: "Secret", template: "project" });
+    core.setModuleConfig("agents", { spaceId: privateSpace.id, enabled: false });
+    core.setModuleConfig("cycles", { spaceId: books.id, enabled: false });
+
+    const rentItem = core.createItem({ spaceId: bikeShop.id, title: "Pay rent" });
+    const doneItem = core.createItem({ spaceId: bikeShop.id, title: "Rent archived bike" });
+    core.updateItem(doneItem.id, { completedAt: "2026-12-21T12:00:00.000Z" });
+    const callBankA = core.createItem({ spaceId: bikeShop.id, title: "Call bank about loan" });
+    const callBankB = core.createItem({ spaceId: bikeShop.id, title: "Call bank about card" });
+    core.createItem({ spaceId: privateSpace.id, title: "Secret rent payment" });
+    const openPage = core.createPage({
+      spaceId: bikeShop.id,
+      title: "Shop notes",
+      contentMd: "Open notes",
+    });
+    const closedPage = core.createPage({
+      spaceId: privateSpace.id,
+      title: "Secret shop notes",
+      contentMd: "Private notes",
+    });
+
+    const { client } = await connect(await openDataFile(core));
+
+    // plan_cycle suggests accessible Spaces with cycles on (never closed or cycles-off Spaces)
+    const spaceHits = await client.complete({
+      ref: { type: "ref/prompt", name: "plan_cycle" },
+      argument: { name: "space", value: "b" },
+    });
+    expect(spaceHits.completion.values).toEqual(["Bike shop"]);
+    const noSpaceHits = await client.complete({
+      ref: { type: "ref/prompt", name: "plan_cycle" },
+      argument: { name: "space", value: "Secret" },
+    });
+    expect(noSpaceHits.completion.values).toEqual([]);
+
+    // Nonexistent Space names are accepted gracefully and passed to b4work_get_space_context
+    const nowherePrompt = await client.getPrompt({
+      name: "plan_cycle",
+      arguments: { space: "Nowhere" },
+    });
+    const nowhereText = (nowherePrompt.messages[0]?.content as { text: string } | undefined)?.text;
+    expect(nowhereText).toContain('for my Space "Nowhere". Read b4work_get_space_context first.');
+
+    // work_on_item suggests open items by title with short ID as value (never done or closed-Space items)
+    const itemHits = await client.complete({
+      ref: { type: "ref/prompt", name: "work_on_item" },
+      argument: { name: "itemId", value: "rent" },
+    });
+    expect(itemHits.completion.values).toEqual([rentItem.id.slice(0, 8)]);
+
+    // Short title (<6 chars) resolves uniquely to its ID without failing min-length validation
+    const shortTitlePrompt = await client.getPrompt({
+      name: "work_on_item",
+      arguments: { itemId: "Rent" },
+    });
+    const shortText = (shortTitlePrompt.messages[0]?.content as { text: string } | undefined)?.text;
+    expect(shortText).toContain(`Work on the B4Work item ${rentItem.id.slice(0, 8)} `);
+    expect(shortText).not.toContain("Pay rent");
+
+    // Ambiguous title falls back cleanly to searching first, without leaking DB titles
+    const ambiguousHits = await client.complete({
+      ref: { type: "ref/prompt", name: "work_on_item" },
+      argument: { name: "itemId", value: "Call bank" },
+    });
+    expect(ambiguousHits.completion.values).toEqual(
+      expect.arrayContaining([callBankA.id.slice(0, 8), callBankB.id.slice(0, 8)]),
+    );
+    const ambiguousPrompt = await client.getPrompt({
+      name: "work_on_item",
+      arguments: { itemId: "Call bank" },
+    });
+    const ambiguousText = (ambiguousPrompt.messages[0]?.content as { text: string } | undefined)
+      ?.text;
+    expect(ambiguousText).toContain('Work on the B4Work item "Call bank"');
+    expect(ambiguousText).toContain("b4work_search");
+    expect(ambiguousText).not.toContain("about loan");
+
+    // b4work://pages/{id} completions and reads never leak closed-Space pages
+    const pageHits = await client.complete({
+      ref: { type: "ref/resource", uri: "b4work://pages/{id}" },
+      argument: { name: "id", value: "shop" },
+    });
+    expect(pageHits.completion.values).toEqual([openPage.id.slice(0, 8)]);
+    await expect(
+      client.readResource({ uri: `b4work://pages/${closedPage.id.slice(0, 8)}` }),
+    ).rejects.toThrow(`There is no page with the ID ${closedPage.id.slice(0, 8)}.`);
   });
 
   it("says when B4Work was stopped, and when it doesn't know the agent anymore", async () => {

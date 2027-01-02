@@ -1,4 +1,9 @@
-import { shiftDateKey } from "./date.ts";
+import {
+  MAX_ESTIMATED_MINUTES,
+  shiftDateKey,
+  WORK_DAY_MINUTES,
+  WORK_WEEK_MINUTES,
+} from "./date.ts";
 import type {
   DaySlot,
   ItemPriority,
@@ -157,10 +162,11 @@ export const QUICK_CAPTURE_SYNTAX: readonly QuickCaptureSyntaxEntry[] = [
     id: "estimate",
     cliExample: "~30m",
     cliMeaning: "how long it takes",
-    shortExamples: ["~30m", "~2h"],
-    examples: ["~30m", "~1h", "~1.5h", "~2h30m", "est:45m"],
+    shortExamples: ["~30m", "~2h", "~2d"],
+    examples: ["~30m", "~1h", "~1.5h", "~2h30m", "~2 days", "~1w", "est:45m"],
     meaning: "How long it takes",
-    details: "From 1 minute up to 8 hours (`~480m` or `~8h`).",
+    details:
+      "From 1 minute up to 400 hours (`~10h`, `~2d`, `~2 days`, `~1w`; 1 day = 8h, 1 week = 40h).",
   },
   {
     id: "priority",
@@ -994,6 +1000,19 @@ function matchRepeatModifierAt(
   return null;
 }
 
+const ESTIMATE_UNIT_WORD_RE =
+  /^(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)$/;
+
+function parseEstimateNumberUnit(amount: number, unit: string): number | undefined {
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  let mins: number;
+  if (unit.startsWith("w")) mins = Math.round(amount * WORK_WEEK_MINUTES);
+  else if (unit.startsWith("d")) mins = Math.round(amount * WORK_DAY_MINUTES);
+  else if (unit.startsWith("h")) mins = Math.round(amount * 60);
+  else mins = Math.round(amount);
+  return Number.isInteger(mins) && mins >= 1 && mins <= MAX_ESTIMATED_MINUTES ? mins : undefined;
+}
+
 function parseEstimateToken(lower: string): number | undefined {
   // Strictly require `~` or `est:` prefix so prose like "Fix 2m timeout bug" or "1h outage" is never mangled
   const compound = /^(?:~|est:)(\d+)h(\d{1,2})m$/.exec(lower);
@@ -1002,25 +1021,17 @@ function parseEstimateToken(lower: string): number | undefined {
     const m = Number(compound[2]);
     if (m >= 1 && m <= 59) {
       const mins = h * 60 + m;
-      if (Number.isInteger(mins) && mins >= 1 && mins <= 480) return mins;
+      if (Number.isInteger(mins) && mins >= 1 && mins <= MAX_ESTIMATED_MINUTES) return mins;
     }
     return undefined;
   }
 
-  const hoursOnly = /^(?:~|est:)(\d+(?:\.\d+)?)h$/.exec(lower);
-  if (hoursOnly) {
-    const h = Number(hoursOnly[1]);
-    if (Number.isFinite(h) && h > 0) {
-      const mins = Math.round(h * 60);
-      if (Number.isInteger(mins) && mins >= 1 && mins <= 480) return mins;
-    }
-    return undefined;
-  }
-
-  const minsOnly = /^(?:~|est:)(\d{1,3})m$/.exec(lower);
-  if (minsOnly) {
-    const mins = Number(minsOnly[1]);
-    if (Number.isInteger(mins) && mins >= 1 && mins <= 480) return mins;
+  const single =
+    /^(?:~|est:)(\d+(?:\.\d+)?)(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)$/.exec(
+      lower,
+    );
+  if (single) {
+    return parseEstimateNumberUnit(Number(single[1]), single[2] ?? "");
   }
 
   return undefined;
@@ -1641,7 +1652,9 @@ function diagnoseEstimateToken(
 
   const isEstPrefix = lower.startsWith("est:") && lower.length > 4;
   const isTildeTime =
-    /^~\d+(?:\.\d+)?(?:h(?:\d+(?:m(?:ins?)?)?)?|hrs?|hours?|m(?:ins?|inutes?)?)$/.test(lower);
+    /^~\d+(?:\.\d+)?(?:h(?:\d+(?:m(?:ins?)?)?)?|hrs?|hours?|m(?:ins?|inutes?)?|d(?:ays?)?|w(?:ks?|eeks?)?)$/.test(
+      lower,
+    );
   if (!isEstPrefix && !isTildeTime) return {};
 
   const compound = /^(?:~|est:)(\d+)h(\d{1,2})m$/.exec(lower);
@@ -1651,42 +1664,62 @@ function diagnoseEstimateToken(
     if (h === 0 && m === 0) {
       return { warning: { token: rawTok, reason: `${rawTok} must be at least 1m` } };
     }
-    if (m >= 1 && m <= 59 && h * 60 + m > 480) {
-      return { warning: { token: rawTok, reason: `${rawTok} is over the 8-hour limit` } };
+    if (m >= 1 && m <= 59 && h * 60 + m > MAX_ESTIMATED_MINUTES) {
+      return { warning: { token: rawTok, reason: `${rawTok} is over the 400-hour limit` } };
     }
   }
 
-  const hoursOnly = /^(?:~|est:)(\d+(?:\.\d+)?)h$/.exec(lower);
-  if (hoursOnly) {
-    const h = Number(hoursOnly[1]);
-    if (Number.isFinite(h)) {
-      const mins = Math.round(h * 60);
+  const single =
+    /^(?:~|est:)(\d+(?:\.\d+)?)(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)$/.exec(
+      lower,
+    );
+  if (single) {
+    const amount = Number(single[1]);
+    const unit = single[2] ?? "";
+    if (Number.isFinite(amount)) {
+      const multiplier = unit.startsWith("w")
+        ? WORK_WEEK_MINUTES
+        : unit.startsWith("d")
+          ? WORK_DAY_MINUTES
+          : unit.startsWith("h")
+            ? 60
+            : 1;
+      const mins = Math.round(amount * multiplier);
       if (mins < 1) {
         return { warning: { token: rawTok, reason: `${rawTok} must be at least 1m` } };
       }
-      if (mins > 480) {
-        return { warning: { token: rawTok, reason: `${rawTok} is over the 8-hour limit` } };
+      if (mins > MAX_ESTIMATED_MINUTES) {
+        return { warning: { token: rawTok, reason: `${rawTok} is over the 400-hour limit` } };
       }
-    }
-  }
-
-  const minsOnly = /^(?:~|est:)(\d+)m$/.exec(lower);
-  if (minsOnly) {
-    const m = Number(minsOnly[1]);
-    if (m === 0) {
-      return { warning: { token: rawTok, reason: `${rawTok} must be at least 1m` } };
-    }
-    if (m > 480) {
-      return { warning: { token: rawTok, reason: `${rawTok} is over the 8-hour limit` } };
     }
   }
 
   return {
     warning: {
       token: rawTok,
-      reason: `${rawTok} wasn't understood as a time (try ~30m, ~1.5h, or ~2h30m)`,
+      reason: `${rawTok} wasn't understood as a time (try ~30m, ~1.5h, ~2d, or ~1w)`,
     },
   };
+}
+
+function diagnoseTwoWordEstimate(
+  firstRaw: string,
+  firstLower: string,
+  secondRaw: string,
+  secondLower: string,
+): { minutes?: number; warning?: QuickParseWarning; matched: boolean } {
+  if (!ESTIMATE_UNIT_WORD_RE.test(secondLower)) return { matched: false };
+  const numMatch = /^(?:~|est:)(\d+(?:\.\d+)?|a)$/.exec(firstLower);
+  if (!numMatch) return { matched: false };
+  const rawVal = numMatch[1] ?? "";
+  // "~a day" and "~a week" mean 1 day / 1 week; ignore "~a m" or ambiguous single-letter units
+  if (rawVal === "a" && !/^(?:minute|hour|day|week)$/.test(secondLower)) {
+    return { matched: false };
+  }
+  const combinedRaw = `${firstRaw} ${secondRaw}`;
+  const combinedLower = `${firstLower.startsWith("est:") ? "est:" : "~"}${rawVal === "a" ? "1" : rawVal}${secondLower}`;
+  const diag = diagnoseEstimateToken(combinedRaw, combinedLower);
+  return { ...diag, matched: true };
 }
 
 function diagnoseDueToken(
@@ -1958,7 +1991,32 @@ export function parseQuickCapture(
 
     const lower = tok.raw.toLowerCase();
     const prev = afterMultiWord[i - 1];
+    const nextTok = afterMultiWord[i + 1];
     const precededByUntil = Boolean(prev && !prev.quoted && prev.raw.toLowerCase() === "until");
+
+    if (nextTok && !nextTok.quoted) {
+      const twoWordEst = diagnoseTwoWordEstimate(
+        tok.raw,
+        lower,
+        nextTok.raw,
+        nextTok.raw.toLowerCase(),
+      );
+      if (twoWordEst.matched) {
+        if (twoWordEst.warning) {
+          addWarning(twoWordEst.warning);
+          afterSpacePass.push(tok, nextTok);
+          i += 1;
+          continue;
+        }
+        if (twoWordEst.minutes !== undefined && estimatedMinutes === undefined) {
+          estimatedMinutes = twoWordEst.minutes;
+          markConsumed(tok, "meta");
+          markConsumed(nextTok, "meta");
+          i += 1;
+          continue;
+        }
+      }
+    }
 
     const estDiag = diagnoseEstimateToken(tok.raw, lower);
     if (estDiag.warning) {
