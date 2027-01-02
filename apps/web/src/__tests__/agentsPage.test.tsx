@@ -1387,6 +1387,119 @@ describe("the Agents page", () => {
       await screen.findByText("Added 3 of 5 items");
     });
 
+    it("shows inline aria-invalid title validation for blank and >240-char plan steps and subtasks (#284 [d088bc37])", async () => {
+      requests = [
+        makeRequest("Plan launch tasks", {
+          commandId: "items.create_plan",
+          payload: {
+            items: [
+              {
+                key: "step1",
+                spaceId: "site",
+                title: "Write launch post",
+                subtasks: [{ key: "sub1", title: "Proofread copy" }],
+              },
+            ],
+          },
+        }),
+      ];
+      diffs = {
+        "Plan launch tasks": {
+          entityType: "item",
+          entityId: null,
+          entityTitle: "2 items",
+          action: "create",
+          fields: [],
+          plan: {
+            spaceName: "Website",
+            totalItems: 2,
+            items: [
+              {
+                key: "step1",
+                title: "Write launch post",
+                spaceName: "Website",
+                statusName: "Todo",
+                priority: null,
+                scheduledFor: null,
+                dueOn: null,
+                blockedByKeys: [],
+                existingBlockedByTitles: [],
+                subtasks: [
+                  {
+                    key: "sub1",
+                    title: "Proofread copy",
+                    priority: null,
+                    scheduledFor: null,
+                    dueOn: null,
+                    blockedByKeys: [],
+                    existingBlockedByTitles: [],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+
+      showPage();
+      const planCard = await card("Plan launch tasks");
+      const approveBtn = planCard.getByRole("button", {
+        name: "Approve: Plan launch tasks",
+      }) as HTMLButtonElement;
+      const stepInput = planCard.getByRole("textbox", {
+        name: "Title for step 1",
+      }) as HTMLInputElement;
+      const subInput = planCard.getByRole("textbox", {
+        name: "Title for subtask Proofread copy",
+      }) as HTMLInputElement;
+
+      expect(approveBtn.disabled).toBe(false);
+      expect(stepInput.getAttribute("aria-invalid")).toBeNull();
+
+      // Blank included step title flags aria-invalid, shows inline alert, and disables Approve
+      fireEvent.change(stepInput, { target: { value: "   " } });
+      expect(stepInput.getAttribute("aria-invalid")).toBe("true");
+      expect(stepInput.getAttribute("aria-describedby")).toBeTruthy();
+      expect(planCard.getByRole("alert").textContent).toContain(
+        "Enter a title, or untick this step.",
+      );
+      expect(approveBtn.disabled).toBe(true);
+
+      // >240-char step title flags aria-invalid, shows length alert, and keeps Approve disabled
+      fireEvent.change(stepInput, { target: { value: "A".repeat(245) } });
+      expect(stepInput.getAttribute("aria-invalid")).toBe("true");
+      expect(planCard.getByRole("alert").textContent).toContain(
+        "up to 240 characters (5 too many)",
+      );
+      expect(approveBtn.disabled).toBe(true);
+
+      // Fixing step title clears alert and re-enables Approve
+      fireEvent.change(stepInput, { target: { value: "Write launch post" } });
+      expect(stepInput.getAttribute("aria-invalid")).toBeNull();
+      expect(approveBtn.disabled).toBe(false);
+
+      // Blank and >240-char subtask title also validates inline and disables Approve
+      fireEvent.change(subInput, { target: { value: "" } });
+      expect(subInput.getAttribute("aria-invalid")).toBe("true");
+      expect(subInput.getAttribute("aria-describedby")).toBeTruthy();
+      expect(planCard.getByRole("alert").textContent).toContain(
+        "Enter a title, or untick this subtask.",
+      );
+      expect(approveBtn.disabled).toBe(true);
+
+      fireEvent.change(subInput, { target: { value: "B".repeat(242) } });
+      expect(subInput.getAttribute("aria-invalid")).toBe("true");
+      expect(planCard.getByRole("alert").textContent).toContain(
+        "up to 240 characters (2 too many)",
+      );
+      expect(approveBtn.disabled).toBe(true);
+
+      // Unticking the invalid subtask suppresses its error and re-enables Approve
+      fireEvent.click(planCard.getByRole("checkbox", { name: "Include subtask: Proofread copy" }));
+      expect(subInput.getAttribute("aria-invalid")).toBeNull();
+      expect(approveBtn.disabled).toBe(false);
+    });
+
     it("shows one-card Space setup summary and full unclipped instructions without raw JSON dump (#147)", async () => {
       const fullInstructions =
         "In Catering you may draft menus and texts, but never change a price without asking.\nAlways keep guest counts up to date.";

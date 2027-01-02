@@ -159,7 +159,7 @@ export function ApprovalCard(props: {
 
   const approveDisabled =
     disabled ||
-    (planSummary !== null && (planSummary.includedCount === 0 || planSummary.hasEmptyTitle));
+    (planSummary !== null && (planSummary.includedCount === 0 || planSummary.hasInvalidTitle));
 
   const retryReason = diff?.entityTitle
     ? `${diff.entityTitle} has changed since you read it. Read it again, then make your change.`

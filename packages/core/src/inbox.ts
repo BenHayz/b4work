@@ -1,4 +1,4 @@
-import type { InboxSettings, ModuleId, Space, SpaceList } from "@b4work/contracts";
+import type { InboxSettings, Item, ModuleId, Space, SpaceList } from "@b4work/contracts";
 import { readAppState, writeAppState } from "./appState.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
@@ -229,4 +229,33 @@ export function buildIntakeSql(
     params: [inboxListId],
     inboxListId,
   };
+}
+
+/**
+ * Single source of truth in-memory check matching `buildIntakeSql`:
+ * an open (non-archived, non-completed, non-done/canceled), top-level item inside the
+ * configured `inboxListId` that has not been scheduled (`scheduledFor === null`) and
+ * has not been put off to Later (`waitingOn !== "date"`).
+ */
+export function isItemInIntake(
+  ctx: Pick<CoreContext, "conn">,
+  item: Pick<
+    Item,
+    "listId" | "parentId" | "scheduledFor" | "waitingOn" | "archivedAt" | "completedAt" | "statusId"
+  >,
+): boolean {
+  const inboxListId = readInboxListId(ctx);
+  if (!inboxListId || item.listId !== inboxListId) return false;
+  if (item.parentId !== null) return false;
+  if (item.scheduledFor !== null || item.waitingOn === "date") return false;
+  if (item.archivedAt !== null || item.completedAt !== null) return false;
+  if (item.statusId) {
+    const status = ctx.conn.db
+      .prepare('SELECT "group" FROM statuses WHERE id = ?')
+      .get(item.statusId) as { group: string } | undefined;
+    if (status && (status.group === "done" || status.group === "canceled")) {
+      return false;
+    }
+  }
+  return true;
 }

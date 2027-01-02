@@ -11,6 +11,7 @@ import {
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { getHabit } from "./habits.ts";
+import { peekDefaultSpaceId } from "./inbox.ts";
 import { mapStandingOrderRow, type StandingOrderRow } from "./mappers.ts";
 import { getAgentAccess } from "./modules.ts";
 import { findSpaceMoveDrops } from "./proposalAffected.ts";
@@ -163,8 +164,10 @@ export function updateStandingOrder(
     }
 
     const nextSpaceId = patch.spaceId !== undefined ? patch.spaceId : existing.spaceId;
-    ctx.assertModuleEnabled("agents", existing.spaceId);
-    ctx.assertModuleEnabled("agents", nextSpaceId);
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : existing.enabled;
+    if (nextEnabled) {
+      ctx.assertModuleEnabled("agents", nextSpaceId);
+    }
     if (nextSpaceId !== null && !ctx.getSpace(nextSpaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
     }
@@ -172,7 +175,7 @@ export function updateStandingOrder(
     const updated: StandingOrder = {
       ...existing,
       name: patch.name !== undefined ? patch.name.trim() : existing.name,
-      enabled: patch.enabled !== undefined ? patch.enabled : existing.enabled,
+      enabled: nextEnabled,
       commandId: patch.commandId ?? existing.commandId,
       spaceId: nextSpaceId,
       actorId: patch.actorId !== undefined ? patch.actorId?.trim() || null : existing.actorId,
@@ -231,7 +234,6 @@ export function deleteStandingOrder(
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Standing order not found: ${id}`);
     }
-    ctx.assertModuleEnabled("agents", existing.spaceId);
 
     ctx.conn.db.prepare("DELETE FROM standing_orders WHERE id = ?").run(id);
     ctx.recordEvent({
@@ -282,13 +284,21 @@ function passesSpaceOwnershipCheck(
 
   switch (proposal.commandId) {
     case "items.create": {
+      const hasParentId = typeof payload.parentId === "string" && payload.parentId.length > 0;
+      const hasListId = typeof payload.listId === "string" && payload.listId.length > 0;
       return (
         payload.spaceId === order.spaceId ||
-        (payload.spaceId === undefined && proposal.spaceId === order.spaceId)
+        (payload.spaceId === undefined && (hasParentId || hasListId))
       );
     }
     case "pages.create": {
       return payload.spaceId === order.spaceId;
+    }
+    case "pages.upsert_daily_log": {
+      if (payload.spaceId !== undefined && payload.spaceId !== null) {
+        return payload.spaceId === order.spaceId;
+      }
+      return peekDefaultSpaceId(ctx, "pages") === order.spaceId;
     }
     case "items.update": {
       if (!rawId) return false;
@@ -309,7 +319,7 @@ function passesSpaceOwnershipCheck(
       return Boolean(habit && habit.spaceId === order.spaceId);
     }
     default:
-      return true;
+      return false;
   }
 }
 
@@ -320,7 +330,7 @@ function passesSpaceOwnershipCheck(
  * allowlist, specific destructive or silent-overwrite payload flags MUST always require explicit
  * individual human approval:
  * - `pages.upsert_daily_log` without `mode === "append"`, with `title` set, or with a stale `expectedVersion`
- * - `items.update` setting `archivedAt`, `completedAt`, a `done`/`canceled` status, moving across Spaces with dropped labels/cycles, or replacing existing non-empty `description` notes
+ * - `items.update` setting `archivedAt`, `completedAt`, a `done`/`canceled` status, with a stale `expectedVersion`, moving across Spaces with dropped labels/cycles, or replacing existing non-empty `description` notes
  * - `pages.update` overwriting `contentMd` or `title` on a daily log or non-empty page, or with a stale `expectedVersion`
  * - `habits.log` targeting a missing or archived habit
  */
@@ -335,16 +345,21 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
     }
     if (typeof payload.expectedVersion === "number") {
       const dateKey = typeof payload.dateKey === "string" ? payload.dateKey : null;
-      const spaceId = typeof payload.spaceId === "string" ? payload.spaceId : null;
-      const existingLog = dateKey
-        ? (ctx.conn.db
-            .prepare(
-              `SELECT version FROM pages
-               WHERE kind = 'daily_log' AND COALESCE(space_id, '') = ? AND date_key = ? AND deleted_at IS NULL
-               LIMIT 1`,
-            )
-            .get(spaceId ?? "", dateKey) as { version: number } | undefined)
-        : undefined;
+      const rawSpaceId =
+        typeof payload.spaceId === "string" && payload.spaceId.trim().length > 0
+          ? payload.spaceId
+          : null;
+      const effectiveSpaceId = rawSpaceId ?? peekDefaultSpaceId(ctx, "pages");
+      const existingLog =
+        dateKey && effectiveSpaceId !== null
+          ? (ctx.conn.db
+              .prepare(
+                `SELECT version FROM pages
+                 WHERE kind = 'daily_log' AND space_id = ? AND date_key = ? AND deleted_at IS NULL
+                 LIMIT 1`,
+              )
+              .get(effectiveSpaceId, dateKey) as { version: number } | undefined)
+          : undefined;
       if ((existingLog?.version ?? 0) !== payload.expectedVersion) {
         return false;
       }
@@ -356,6 +371,13 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
       (payload.completedAt !== undefined && payload.completedAt !== null)
     ) {
       return false;
+    }
+    if (typeof payload.expectedVersion === "number") {
+      const targetId = typeof payload.id === "string" ? payload.id : null;
+      const existing = targetId ? ctx.getItem(targetId) : null;
+      if (!existing || existing.version !== payload.expectedVersion) {
+        return false;
+      }
     }
     if (typeof payload.statusId === "string" && payload.statusId.length > 0) {
       const st = ctx.conn.db
