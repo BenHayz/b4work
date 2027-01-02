@@ -18,7 +18,7 @@ export function useNotifications(
   const navigate = useNavigate();
   const hasTimer = bootstrap && isModuleOn(bootstrap, "today");
   useFocusEnd(hasTimer ? bootstrap.activeFocusSession : null);
-  useAppBadge(bootstrap ? countWaiting(bootstrap) : 0);
+  useAppBadge(bootstrap ? countWaiting(bootstrap) : null);
 
   return (alert) =>
     void tellUser(alert, () => {
@@ -87,10 +87,13 @@ function useFocusEnd(session: FocusSession | null): void {
 }
 
 /** Where B4Work is an app, its icon says how much waits for the user. */
-function useAppBadge(count: number): void {
+function useAppBadge(count: number | null): void {
   useEffect(() => {
+    if (count === null) return;
     // Zero takes the badge away
     navigator.setAppBadge?.(count).catch(() => {});
-    void window.b4workDesktop?.showCount(count);
+    if (!window.b4workDesktop?.updateMenuBar) {
+      void window.b4workDesktop?.showCount(count);
+    }
   }, [count]);
 }

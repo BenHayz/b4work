@@ -784,6 +784,7 @@ class MockBrowserWindow extends EventEmitter {
   show = vi.fn(() => {
     this.visible = true;
   });
+  focus = vi.fn();
   hide = vi.fn(() => {
     this.visible = false;
   });
@@ -803,6 +804,7 @@ class MockBrowserWindow extends EventEmitter {
     this.bounds.y = y;
   });
   getBounds = vi.fn(() => ({ ...this.bounds }));
+  getContentBounds = vi.fn(() => ({ ...this.bounds }));
   setVisibleOnAllWorkspaces = vi.fn();
   setAlwaysOnTop = vi.fn();
   setTitle = vi.fn((t: string) => {
@@ -1096,21 +1098,29 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
     expect(openExternalMock).toHaveBeenLastCalledWith("https://example.com/from-pdf");
   });
 
-  it("wires Edit -> Undo/Redo and View -> Back/Forward in menus.ts through windows", async () => {
+  it("wires Edit -> Undo/Redo, File -> Print, and View -> Back/Forward in menus.ts through windows", async () => {
     const { createAppMenu } = await import("../menus.ts");
     const goBack = vi.fn();
     const goForward = vi.fn();
     const undo = vi.fn();
     const redo = vi.fn();
+    const print = vi.fn();
     createAppMenu({
       goBack,
       goForward,
       undo,
       redo,
+      print,
       send: vi.fn(),
       openAnother: vi.fn(),
       openInBrowser: vi.fn(),
     } as never);
+
+    const fileMenu = lastBuiltMenu.find((item) => item.label === "File") as
+      | { submenu?: Array<{ label?: string; click?: () => void }> }
+      | undefined;
+    fileMenu?.submenu?.find((item) => item.label === "Print…")?.click?.();
+    expect(print).toHaveBeenCalledOnce();
 
     const editMenu = lastBuiltMenu.find((item) => item.label === "Edit") as
       | {
@@ -1579,5 +1589,279 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
     mainWin.webContents.send.mockClear();
     windows.sendQuiet("focusResume");
     expect(mainWin.webContents.send).toHaveBeenCalledWith("command", "focusResume");
+  });
+
+  it("guards startup before home is set, recovers stuck Quick Add loads, keeps hidden main quiet on reconnect, and recovers failed secondary windows", async () => {
+    const onLost = vi.fn();
+    const { createWindows } = await import("../windows.ts");
+    const windows = createWindows({ isShown: true, onLost });
+    const [mainWin, addWin] = MockBrowserWindow.instances as [MockBrowserWindow, MockBrowserWindow];
+
+    // 1. Before load(home), home is null and startup-triggered actions do not hit portless 127.0.0.1
+    expect(windows.getHome()).toBeNull();
+    expect(windows.isAt("http://127.0.0.1")).toBe(false);
+    const preStartCb = vi.fn();
+    fileSessionBeforeRequest?.({ url: "http://127.0.0.1/files/abc/doc.pdf" }, preStartCb);
+    expect(preStartCb).toHaveBeenCalledWith({ cancel: true });
+
+    windows.toggleAdd();
+    windows.openAddWith({ text: "Early capture" });
+    windows.openAnother();
+    windows.openInBrowser();
+    windows.send("find");
+    windows.sendQuiet("focusStart");
+    expect(addWin.show).not.toHaveBeenCalled();
+    expect(addWin.loadURL).not.toHaveBeenCalled();
+    expect(MockBrowserWindow.instances).toHaveLength(2);
+    expect(openExternalMock).not.toHaveBeenCalled();
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
+
+    // 2. Initial load shows main once; hiding main keeps background reconnects quiet
+    await windows.load(home);
+    expect(mainWin.show).toHaveBeenCalledTimes(1);
+    expect(mainWin.isVisible()).toBe(true);
+
+    mainWin.hide();
+    expect(mainWin.isVisible()).toBe(false);
+    windows.showWaiting();
+    expect(mainWin.show).toHaveBeenCalledTimes(1);
+    expect(mainWin.isVisible()).toBe(false);
+    await windows.load(home);
+    expect(mainWin.show).toHaveBeenCalledTimes(1);
+    expect(mainWin.isVisible()).toBe(false);
+
+    // 3. Failed add.loadURL resets isAddLoaded so Quick Add retries on the next open
+    addWin.loadURL.mockRejectedValueOnce(new Error("ERR_CONNECTION_REFUSED"));
+    windows.toggleAdd();
+    expect(addWin.loadURL).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    addWin.hide();
+    windows.toggleAdd();
+    expect(addWin.loadURL).toHaveBeenCalledTimes(2);
+    addWin.hide();
+
+    // 4. Visible secondary window hitting did-fail-load calls onLost and recovers on reconnect (including port change)
+    windows.openAnother();
+    const secondaryWin = must(MockBrowserWindow.instances.at(-1), "secondaryWin");
+    secondaryWin.show();
+    secondaryWin.webContents.emit("did-navigate", {}, `${home}/s/garden?view=list`);
+    secondaryWin.webContents.emit(
+      "did-fail-load",
+      {},
+      -102,
+      "ERR_CONNECTION_REFUSED",
+      `${home}/s/garden?view=list`,
+      true,
+    );
+    secondaryWin.webContents.emit("did-stop-loading");
+    expect(onLost).toHaveBeenCalledOnce();
+
+    // Healthy second secondary window on same origin is NOT reloaded when origin stays unchanged
+    windows.openAnother();
+    const healthySecondary = must(MockBrowserWindow.instances.at(-1), "healthySecondary");
+    healthySecondary.show();
+    healthySecondary.loadURL.mockClear();
+    secondaryWin.loadURL.mockClear();
+
+    await windows.load(home);
+    expect(secondaryWin.loadURL).toHaveBeenCalledWith(`${home}/s/garden?view=list`);
+    expect(healthySecondary.loadURL).not.toHaveBeenCalled();
+
+    // When daemon restarts on a new port, ALL open secondary windows rebase onto the new origin
+    const newHome = "http://127.0.0.1:4399";
+    secondaryWin.loadURL.mockClear();
+    healthySecondary.loadURL.mockClear();
+    await windows.load(newHome);
+    expect(secondaryWin.loadURL).toHaveBeenCalledWith(`${newHome}/s/garden?view=list`);
+    expect(healthySecondary.loadURL).toHaveBeenCalledWith(`${newHome}/`);
+  });
+
+  it("prevents window-local menu shortcuts from hijacking Quick Add or file windows and enables Cmd+F search in file windows", async () => {
+    const { createWindows, FILE_FIND_BAR_PARTITION, HARDENED_WEB_PREFERENCES } = await import(
+      "../windows.ts"
+    );
+    const windows = createWindows({ isShown: true, onLost: () => {} });
+    await windows.load(home);
+    const [mainWin, addWin] = MockBrowserWindow.instances as [MockBrowserWindow, MockBrowserWindow];
+
+    // 1. Focused Quick Add ignores window-local commands and Print instead of hijacking to main
+    windows.toggleAdd();
+    MockBrowserWindow.focused = addWin;
+    mainWin.show.mockClear();
+    mainWin.webContents.send.mockClear();
+    for (const cmd of ["find", "findNext", "findPrevious", "search", "sidebar", "add"] as const) {
+      windows.send(cmd);
+    }
+    windows.print();
+    expect(mainWin.show).not.toHaveBeenCalled();
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
+    expect(addWin.webContents.print).not.toHaveBeenCalled();
+
+    // Non-local navigation/item commands from Quick Add still reach main
+    windows.send({ item: "item-42" });
+    expect(mainWin.show).toHaveBeenCalledOnce();
+    expect(mainWin.webContents.send).toHaveBeenCalledWith("command", { item: "item-42" });
+
+    // 2. Focused standalone file window blocks search/sidebar/add hijack, allows Print, and searches via isolated find bar
+    const fileUrl = `${home}/files/3fa9c2e17b04d8153fa9c2e17b04d815/report.pdf`;
+    mainWin.webContents.windowOpenHandler?.({ url: fileUrl });
+    await vi.waitFor(() => expect(MockBrowserWindow.instances).toHaveLength(3));
+    const fileWin = must(MockBrowserWindow.instances[2], "fileWin");
+    fileWin.show();
+    MockBrowserWindow.focused = fileWin;
+    mainWin.show.mockClear();
+    mainWin.webContents.send.mockClear();
+
+    for (const cmd of ["search", "sidebar", "add"] as const) {
+      windows.send(cmd);
+    }
+    expect(mainWin.show).not.toHaveBeenCalled();
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
+
+    // Print works on the focused file window
+    windows.print();
+    expect(fileWin.webContents.print).toHaveBeenCalledOnce();
+
+    // Cmd+F opens a lazily created isolated child find bar without touching main or adding preload to fileWin
+    windows.send("find");
+    expect(mainWin.show).not.toHaveBeenCalled();
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
+    expect((fileWin.options.webPreferences as Record<string, unknown>).preload).toBeUndefined();
+    expect(MockBrowserWindow.instances).toHaveLength(4);
+    const findBarWin = must(MockBrowserWindow.instances[3], "findBarWin");
+    expect(findBarWin.options.parent).toBe(fileWin);
+    expect(findBarWin.options.webPreferences).toMatchObject(HARDENED_WEB_PREFERENCES);
+    expect(
+      (findBarWin.options.webPreferences as { session?: { partition?: string } }).session
+        ?.partition,
+    ).toBe(FILE_FIND_BAR_PARTITION);
+    expect(findBarWin.loadFile).toHaveBeenCalledWith(expect.stringMatching(/fileFind\.html$/));
+    expect(findBarWin.show).toHaveBeenCalledOnce();
+    expect(findBarWin.focus).toHaveBeenCalledOnce();
+
+    // IPC sender guard accepts ONLY the file find bar's own main frame
+    const validEvent = {
+      sender: findBarWin.webContents,
+      senderFrame: { parent: null, url: findBarWin.webContents.url },
+    } as never;
+    const spoofedFileEvent = {
+      sender: fileWin.webContents,
+      senderFrame: { parent: null, url: findBarWin.webContents.url },
+    } as never;
+    expect(windows.isFileFindBar(validEvent)).toBe(true);
+    expect(windows.isFileFindBar(spoofedFileEvent)).toBe(false);
+
+    // Typing in the find bar runs findInPage on fileWin and forwards matching results to the find bar
+    fileWin.webContents.findInPage.mockReturnValueOnce(7);
+    windows.findInFileWindow(validEvent, "invoice", { forward: true, isNew: true });
+    expect(fileWin.webContents.findInPage).toHaveBeenLastCalledWith("invoice", {
+      forward: true,
+      findNext: true,
+    });
+    fileWin.webContents.emit(
+      "found-in-page",
+      {},
+      { requestId: 7, activeMatchOrdinal: 1, matches: 4 },
+    );
+    expect(findBarWin.webContents.send).toHaveBeenLastCalledWith("file-find-result", {
+      activeMatch: 1,
+      matches: 4,
+    });
+
+    // Cmd+G and Shift+Cmd+G advance matches inside fileWin without hijacking focus to main
+    MockBrowserWindow.focused = fileWin;
+    windows.send("findNext");
+    expect(fileWin.webContents.findInPage).toHaveBeenLastCalledWith("invoice", {
+      forward: true,
+      findNext: false,
+    });
+    MockBrowserWindow.focused = findBarWin;
+    windows.send("findPrevious");
+    expect(fileWin.webContents.findInPage).toHaveBeenLastCalledWith("invoice", {
+      forward: false,
+      findNext: false,
+    });
+    expect(mainWin.show).not.toHaveBeenCalled();
+
+    // Print while find bar is focused still prints the owner file window
+    fileWin.webContents.print.mockClear();
+    windows.print();
+    expect(fileWin.webContents.print).toHaveBeenCalledOnce();
+
+    // Closing the find bar clears highlights, hides the bar, and focuses the file window
+    windows.closeFileFindBar(validEvent);
+    expect(fileWin.webContents.stopFindInPage).toHaveBeenCalledWith("clearSelection");
+    expect(findBarWin.hide).toHaveBeenCalledOnce();
+    expect(fileWin.focus).toHaveBeenCalledOnce();
+
+    // Destroying the file window cleans up its child find bar
+    fileWin.destroy();
+    expect(findBarWin.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("ignores legacy showCount once updateState has populated menu bar state", async () => {
+    const { createMenuBarIcon } = await import("../menus.ts");
+    const stubWindows = {
+      showMain: vi.fn(),
+      toggleAdd: vi.fn(),
+      send: vi.fn(),
+      sendQuiet: vi.fn(),
+    };
+    const icon = createMenuBarIcon(stubWindows as never, "waiting");
+    const tray = must(lastTray, "tray");
+
+    // Legacy showCount works before full state arrives
+    icon.showCount(2);
+    expect(tray.setTitle).toHaveBeenLastCalledWith("2");
+
+    // Full state arrives -> subsequent stale showCount(0) cannot clobber waitingCount
+    icon.updateState({
+      waitingCount: 4,
+      waitingItems: [{ kind: "proposal", id: "p1", label: "Approve: Move task", path: "/s/work" }],
+      todayEnabled: false,
+      today: null,
+      focus: null,
+      places: [],
+    });
+    expect(tray.setTitle).toHaveBeenLastCalledWith("4");
+
+    tray.setTitle.mockClear();
+    icon.showCount(0);
+    expect(tray.setTitle).not.toHaveBeenCalled();
+  });
+
+  it("exchanges an auth handoff URL in openInBrowser for B4Work pages but not for file windows", async () => {
+    const resolveBrowserUrl = vi.fn(async (url: string) => `${url}?handoff=secret-code`);
+    const { createWindows } = await import("../windows.ts");
+    const windows = createWindows({ isShown: true, onLost: () => {}, resolveBrowserUrl });
+    await windows.load(home);
+    const mainWin = must(MockBrowserWindow.instances[0], "mainWin");
+
+    // Focused main page -> resolves handoff code
+    mainWin.webContents.url = `${home}/today`;
+    MockBrowserWindow.focused = mainWin;
+    windows.openInBrowser();
+    await vi.waitFor(() =>
+      expect(openExternalMock).toHaveBeenLastCalledWith(`${home}/today?handoff=secret-code`),
+    );
+    expect(resolveBrowserUrl).toHaveBeenCalledWith(`${home}/today`);
+
+    // Rejected handoff resolver falls back cleanly to raw page URL
+    resolveBrowserUrl.mockRejectedValueOnce(new Error("timeout"));
+    windows.openInBrowser();
+    await vi.waitFor(() => expect(openExternalMock).toHaveBeenLastCalledWith(`${home}/today`));
+
+    // Focused file window opens the file URL directly without calling handoff
+    const fileUrl = `${home}/files/3fa9c2e17b04d8153fa9c2e17b04d815/notes.txt`;
+    mainWin.webContents.windowOpenHandler?.({ url: fileUrl });
+    await vi.waitFor(() => expect(MockBrowserWindow.instances).toHaveLength(3));
+    const fileWin = must(MockBrowserWindow.instances[2], "fileWin");
+    fileWin.webContents.url = fileUrl;
+    MockBrowserWindow.focused = fileWin;
+    resolveBrowserUrl.mockClear();
+    openExternalMock.mockClear();
+    windows.openInBrowser();
+    expect(resolveBrowserUrl).not.toHaveBeenCalled();
+    expect(openExternalMock).toHaveBeenCalledWith(fileUrl);
   });
 });

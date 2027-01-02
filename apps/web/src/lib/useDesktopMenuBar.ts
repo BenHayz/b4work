@@ -2,6 +2,7 @@ import type { BootstrapPayload, Item, Proposal, TodaySummary } from "@b4work/con
 import type {
   DesktopGoPlace,
   DesktopMenuBarState,
+  DesktopMenuBarTarget,
   DesktopMenuBarWaitingItem,
 } from "@b4work/contracts/desktop";
 import { cleanLine } from "@b4work/contracts/text";
@@ -14,6 +15,7 @@ import { focusLabel } from "./focusFormat.ts";
 import { isModuleOn, isModuleOnAnywhere } from "./modules.ts";
 import { listPlaces } from "./places.ts";
 import { queryKeys } from "./queryKeys.ts";
+import { countWaiting } from "./useDocumentTitle.ts";
 
 const MAX_WAITING_ENTRIES = 5;
 const MAX_TODAY_ENTRIES = 3;
@@ -74,9 +76,7 @@ export function buildDesktopMenuBarState(params: {
   const { bootstrap, todaySummary, waitingItemsFallback, pendingProposals } = params;
   const todayEnabled = isModuleOn(bootstrap, "today");
   const agentsActive = isModuleOnAnywhere(bootstrap, "agents");
-  const waitingCount =
-    (todayEnabled ? bootstrap.counts.needsMe : 0) +
-    (agentsActive ? bootstrap.counts.pendingProposals : 0);
+  const waitingCount = countWaiting(bootstrap);
 
   const rawWaitingItems = todayEnabled
     ? (todaySummary?.needsMeItems ?? [])
@@ -91,21 +91,56 @@ export function buildDesktopMenuBarState(params: {
 
   const globalAgentsOn = areAgentsOn(bootstrap, null);
   const spaceById = new Map(bootstrap.spaces.map(({ space }) => [space.id, space]));
-  const proposalEntries: DesktopMenuBarWaitingItem[] = agentsActive
-    ? (pendingProposals ?? [])
-        .filter((proposal) => proposal.status === "pending")
-        .map((proposal) => {
-          const space = proposal.spaceId ? spaceById.get(proposal.spaceId) : undefined;
-          const useSpaceRoute = !globalAgentsOn && Boolean(space);
-          return {
-            kind: "proposal",
-            id: proposal.id,
-            label: formatProposalLabel(proposal),
-            path: useSpaceRoute && space ? `/s/${space.slug}` : "/agents",
-            ...(useSpaceRoute ? { search: { view: "agents" } } : {}),
-          };
-        })
+  const activePendingProposals = agentsActive
+    ? (pendingProposals ?? []).filter((proposal) => proposal.status === "pending")
     : [];
+  const proposalEntries: DesktopMenuBarWaitingItem[] = activePendingProposals.map((proposal) => {
+    const space = proposal.spaceId ? spaceById.get(proposal.spaceId) : undefined;
+    const useSpaceRoute = !globalAgentsOn && Boolean(space);
+    return {
+      kind: "proposal",
+      id: proposal.id,
+      label: formatProposalLabel(proposal),
+      path: useSpaceRoute && space ? `/s/${space.slug}` : "/agents",
+      ...(useSpaceRoute ? { search: { view: "agents" } } : {}),
+    };
+  });
+
+  let waitingOverflowTarget: DesktopMenuBarTarget | undefined;
+  if (!todayEnabled && agentsActive) {
+    if (globalAgentsOn) {
+      waitingOverflowTarget = { path: "/agents" };
+    } else {
+      const enabledAgentSpaces = bootstrap.spaces.filter(
+        ({ space, modules }) =>
+          !space.archivedAt &&
+          modules.some((m) => m.manifest.id === "agents" && m.effectiveEnabled),
+      );
+      const enabledAgentSpaceById = new Map(
+        enabledAgentSpaces.map(({ space }) => [space.id, space]),
+      );
+      const preferredSpace =
+        activePendingProposals
+          .map((proposal) =>
+            proposal.spaceId ? enabledAgentSpaceById.get(proposal.spaceId) : undefined,
+          )
+          .find((space) => space !== undefined) ??
+        rawWaitingItems
+          .map((item) => (item.spaceId ? enabledAgentSpaceById.get(item.spaceId) : undefined))
+          .find((space) => space !== undefined) ??
+        enabledAgentSpaces[0]?.space;
+      if (preferredSpace) {
+        waitingOverflowTarget = { path: `/s/${preferredSpace.slug}`, search: { view: "agents" } };
+      } else {
+        const firstWaitingSpace = rawWaitingItems
+          .map((item) => (item.spaceId ? spaceById.get(item.spaceId) : undefined))
+          .find((space) => space !== undefined && !space.archivedAt);
+        if (firstWaitingSpace) {
+          waitingOverflowTarget = { path: `/s/${firstWaitingSpace.slug}` };
+        }
+      }
+    }
+  }
 
   let waitingItems: DesktopMenuBarWaitingItem[];
   if (itemEntries.length + proposalEntries.length <= MAX_WAITING_ENTRIES) {
@@ -169,6 +204,7 @@ export function buildDesktopMenuBarState(params: {
   return {
     waitingCount,
     waitingItems,
+    ...(waitingOverflowTarget ? { waitingOverflowTarget } : {}),
     todayEnabled,
     today,
     focus,

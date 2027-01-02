@@ -128,3 +128,47 @@ export async function authenticateDesktopSession(options: {
     clearTimeout(timer);
   }
 }
+
+/**
+ * Exchanges the local `daemon.token` for a short-lived, single-use handoff code and appends
+ * `?handoff=<code>` so `File → Open in Browser` signs the browser in without hitting the key prompt
+ * when "Ask for the key in a new browser" is on. Falls back to `options.url` on any error or when
+ * no daemon token is permitted for the target URL.
+ */
+export async function resolveBrowserOpenUrl(options: {
+  url: string;
+  dbPath: string;
+  env?: NodeJS.ProcessEnv;
+  fetchFn?: typeof fetch;
+}): Promise<string> {
+  const parsed = parseHttpUrl(options.url);
+  if (!parsed) return options.url;
+
+  const token = readDesktopDaemonToken(options.dbPath, options.env, parsed.href);
+  if (!token) return options.url;
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_500);
+  try {
+    const res = await fetchFn(`${parsed.origin}/api/auth/handoff`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: "{}",
+      signal: controller.signal,
+    });
+    if (!res.ok) return options.url;
+    const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+    if (typeof body?.code !== "string" || !body.code) return options.url;
+    const target = new URL(parsed.href);
+    target.searchParams.set("handoff", body.code);
+    return target.toString();
+  } catch {
+    return options.url;
+  } finally {
+    clearTimeout(timer);
+  }
+}

@@ -577,9 +577,20 @@ describe("in a window of the desktop app", () => {
   it("the app gets the colors, and says how much waits for you", async () => {
     await api.createItem({ title: "Paint the fence", waitingOn: "me" });
     open("/today");
-    await waitFor(() => expect(app.showCount).toHaveBeenLastCalledWith(1));
+    await waitFor(() => {
+      const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
+      expect(last?.waitingCount).toBe(1);
+    });
+    // When updateMenuBar is present, legacy showCount is not called to avoid clobbering state
+    expect(app.showCount).not.toHaveBeenCalled();
     setTheme("light");
     expect(app.setTheme).toHaveBeenLastCalledWith("light");
+
+    // Legacy desktop bridges without updateMenuBar still receive showCount
+    cleanup();
+    window.b4workDesktop = { ...app, updateMenuBar: undefined as never };
+    open("/today");
+    await waitFor(() => expect(app.showCount).toHaveBeenLastCalledWith(1));
   });
 
   it("sends waiting items, today's plan, focus timer, and Go places to the Mac menu bar (#119)", async () => {
@@ -687,10 +698,12 @@ describe("in a window of the desktop app", () => {
 
     open("/agents");
 
-    // Menu bar fallback query puts urgent item first
+    // Menu bar fallback query puts urgent item first AND includes needsMe in waitingCount when Today is off
     await waitFor(() => {
       const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
       expect(last?.todayEnabled).toBe(false);
+      expect(last?.waitingCount).toBe(12);
+      expect(last?.waitingOverflowTarget).toEqual({ path: "/agents" });
       expect(last?.waitingItems[0]).toMatchObject({
         kind: "item",
         label: "Urgent waiting item",
@@ -822,6 +835,43 @@ describe("in a window of the desktop app", () => {
 
     expect(screen.queryByRole("complementary", { name: "Item" })).toBeNull();
     expect(window.location.search).toBe("");
+  });
+
+  it("counts needsMe and pending proposals in per-Space Agents mode with Today off and targets the Space Agents route for overflow", async () => {
+    const { space: work } = await api.createSpace({ name: "Work", template: "project" });
+    await api.setModule("today", { globalMode: "disabled" });
+    await api.setModule("agents", { globalMode: "per_space" });
+    await api.setModule("agents", { spaceId: work.id, enabled: true });
+
+    await api.createItem({ spaceId: work.id, title: "Confirm budget", waitingOn: "me" });
+    await server.asAgent("claude", "POST", "/api/proposals", {
+      commandId: "items.create",
+      title: "Create Draft memo",
+      spaceId: work.id,
+      payload: { spaceId: work.id, title: "Draft memo" },
+    });
+
+    open(`/s/${work.slug}`);
+    await waitFor(() => {
+      const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
+      expect(last?.todayEnabled).toBe(false);
+      expect(last?.waitingCount).toBe(2);
+      expect(last?.waitingOverflowTarget).toEqual({
+        path: `/s/${work.slug}`,
+        search: { view: "agents" },
+      });
+      expect(last?.waitingItems).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: "item", label: "Confirm budget" }),
+          expect.objectContaining({
+            kind: "proposal",
+            path: `/s/${work.slug}`,
+            search: { view: "agents" },
+          }),
+        ]),
+      );
+    });
+    expect(document.title).toMatch(/^\(2\) /);
   });
 });
 
