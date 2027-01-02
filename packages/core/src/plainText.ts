@@ -76,15 +76,18 @@ export interface MarkdownToPlainTextOptions {
   maxLength?: number;
 }
 
-const HTML_ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  "#39": "'",
-  nbsp: " ",
-};
+const HTML_ENTITIES: Readonly<Record<string, string>> = Object.assign(
+  Object.create(null) as Record<string, string>,
+  {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    "#39": "'",
+    nbsp: " ",
+  },
+);
 
 const BLOCK_HTML_TAGS = new Set([
   "br",
@@ -567,7 +570,10 @@ function inlineMarkdownToPlainText(
   const stripped = out
     .replace(/(?<=\S)\*+|\*+(?=\S)|~~/g, "")
     .replace(/(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu, "")
-    .replace(/&([a-z]+|#39);/gi, (all, name: string) => HTML_ENTITIES[name.toLowerCase()] ?? all);
+    .replace(/&([a-z]+|#39);/gi, (all, name: string) => {
+      const key = name.toLowerCase();
+      return Object.hasOwn(HTML_ENTITIES, key) ? (HTML_ENTITIES[key] ?? all) : all;
+    });
   const restored = restoreProtectedTokens(stripped, tokens);
   return restored.replace(/[ \t]+/g, " ").trim();
 }

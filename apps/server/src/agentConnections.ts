@@ -1,7 +1,11 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  constants as fsConstants,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -101,6 +105,7 @@ export interface AgentConnectionOptions {
 
 type AgentState =
   | { status: "none" }
+  | { status: "invalid" }
   | { status: "connected" }
   | { status: "outdated" }
   | { status: "other"; otherDataDir: string };
@@ -157,7 +162,7 @@ export function agentConnections(server: AgentServer, place: AgentPlace = thisPl
     try {
       entry = agent.read();
     } catch {
-      return { status: "none" }; // What's wrong with its settings shows when someone wants to connect it
+      return { status: "invalid" }; // What's wrong with its settings shows when someone connects or disconnects it
     }
     if (!entry) return { status: "none" };
     const entryDbPath = dbPathOf(entry, place);
@@ -181,7 +186,7 @@ export function agentConnections(server: AgentServer, place: AgentPlace = thisPl
       id: agent.id,
       name: agent.name,
       isInstalled: agent.isInstalled(),
-      status: state.status,
+      status: state.status === "invalid" ? "none" : state.status,
       ...(state.status === "other" ? { otherDataDir: state.otherDataDir } : {}),
     };
   };
@@ -267,17 +272,22 @@ function claudeCode({ home, env, programFolders }: AgentPlace): Agent {
   const find = () => findProgram("claude", programFolders);
   const read = () => entryIn(readSettings(file, json), "mcpServers");
 
-  async function run(...args: string[]): Promise<void> {
-    const program = find();
-    if (!program) {
-      const command = ["claude", "mcp", ...args].map((part) =>
-        /\s/.test(part) ? `"${part}"` : part,
-      );
+  function readOrThrow(): Settings | null {
+    try {
+      return read();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message.split("\n")[0] : String(err);
       throw new B4WorkError(
         "CONFLICT",
-        `B4Work can't find the claude command. In a terminal, run: ${command.join(" ")}`,
+        `B4Work left the settings of Claude Code as they were, because it couldn't change ${file}: ${reason}`,
       );
     }
+  }
+
+  const formatManualCommand = (...args: string[]) =>
+    ["claude", "mcp", ...args].map((part) => (/\s/.test(part) ? `"${part}"` : part)).join(" ");
+
+  async function run(program: string, ...args: string[]): Promise<void> {
     const { ok, output } = await runProgram(program, ["mcp", ...args], { env });
     if (!ok) throw new B4WorkError("CONFLICT", `Claude Code didn't do that. ${output}`.trim());
   }
@@ -288,14 +298,40 @@ function claudeCode({ home, env, programFolders }: AgentPlace): Agent {
     isInstalled: () => find() !== null || existsSync(file),
     read,
     async write(entry) {
-      if (read()) await run("remove", NAME, "--scope", "user");
-      if (!entry) return;
-      const { command, args, env: variables = {} } = entry as unknown as AgentServer;
-      const options = Object.entries(variables).flatMap(([key, value]) => [
-        "-e",
-        `${key}=${value}`,
-      ]);
-      await run("add", NAME, "--scope", "user", ...options, "--", command, ...args);
+      const existing = readOrThrow();
+      const removeArgs = ["remove", NAME, "--scope", "user"];
+      const addArgs = entry
+        ? (() => {
+            const { command, args, env: variables = {} } = entry as unknown as AgentServer;
+            const options = Object.entries(variables).flatMap(([key, value]) => [
+              "-e",
+              `${key}=${value}`,
+            ]);
+            return ["add", NAME, "--scope", "user", ...options, "--", command, ...args];
+          })()
+        : null;
+
+      const program = find();
+      if (!program) {
+        if (!addArgs) {
+          if (!existing) return;
+          throw new B4WorkError(
+            "CONFLICT",
+            `B4Work can't find the claude command. In a terminal, run: ${formatManualCommand(...removeArgs)}`,
+          );
+        }
+        const manual = existing
+          ? `${formatManualCommand(...removeArgs)} && ${formatManualCommand(...addArgs)}`
+          : formatManualCommand(...addArgs);
+        throw new B4WorkError(
+          "CONFLICT",
+          `B4Work can't find the claude command. In a terminal, run: ${manual}`,
+        );
+      }
+
+      if (existing) await run(program, ...removeArgs);
+      if (!addArgs) return;
+      await run(program, ...addArgs);
     },
   };
 }
@@ -370,10 +406,19 @@ function replaceSettings(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });
   // People keep settings in a folder of their own, with a link to them where the agent looks
   const target = existsSync(file) ? realpathSync(file) : file;
-  const temporary = `${target}.b4work-new`;
+  const hasTarget = existsSync(target);
+  const mode = hasTarget ? statSync(target).mode & 0o777 : 0o600;
+  const temporary = `${target}.b4work-new-${randomUUID()}`;
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+  const fd = openSync(temporary, flags, mode);
   try {
-    writeFileSync(temporary, text);
-    if (existsSync(target)) chmodSync(temporary, statSync(target).mode);
+    try {
+      writeFileSync(fd, text, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    if (process.platform !== "win32" && hasTarget) chmodSync(temporary, mode);
     renameSync(temporary, target);
   } finally {
     rmSync(temporary, { force: true });

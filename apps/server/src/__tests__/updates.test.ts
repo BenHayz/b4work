@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import {
@@ -67,6 +68,7 @@ interface TarEntrySpec {
   typeflag?: string;
   mode?: number;
   paxPath?: string;
+  paxRecords?: Array<[string, string]>;
 }
 
 /** Builds a valid POSIX ustar tar.gz buffer in memory for offline extraction tests. */
@@ -111,12 +113,23 @@ function buildTarGz(entries: TarEntrySpec[]): Buffer {
     }
   };
 
+  const makePaxRecord = (key: string, value: string): Buffer => {
+    const body = `${key}=${value}\n`;
+    const bodyBytes = Buffer.byteLength(body, "utf8");
+    let total = bodyBytes + String(bodyBytes).length + 1;
+    while (total !== bodyBytes + String(total).length + 1) {
+      total = bodyBytes + String(total).length + 1;
+    }
+    return Buffer.from(`${total} ${body}`, "utf8");
+  };
+
   for (const entry of entries) {
-    if (entry.paxPath) {
-      const body = `path=${entry.paxPath}\n`;
-      let record = `${Buffer.byteLength(body) + 2} ${body}`;
-      record = `${Buffer.byteLength(record)} ${body}`;
-      const paxBuf = Buffer.from(record, "utf8");
+    const paxEntries: Array<[string, string]> = [
+      ...(entry.paxRecords ?? []),
+      ...(entry.paxPath ? ([["path", entry.paxPath]] as Array<[string, string]>) : []),
+    ];
+    if (paxEntries.length > 0) {
+      const paxBuf = Buffer.concat(paxEntries.map(([k, v]) => makePaxRecord(k, v)));
       pushEntry(
         makeHeader({ name: "PaxHeaders/entry", size: paxBuf.length, typeflag: "x", mode: 0o644 }),
         paxBuf,
@@ -241,6 +254,36 @@ describe("release tarball extraction safety", () => {
     if (process.platform !== "win32") {
       expect(statSync(join(extracted.releaseDir, "b4work.mjs")).mode & 0o100).toBe(0o100);
     }
+  });
+
+  it("parses POSIX PAX record lengths in UTF-8 bytes when multi-byte characters appear in PAX headers", () => {
+    const dest = makeTempDir();
+    const utf8Path = "package/web/assets/café-日本語-🎉.js";
+    const fileBytes = Buffer.from("export const ok = true;\n", "utf8");
+    const tgz = buildTarGz([
+      { name: "package/", typeflag: "5" },
+      {
+        name: "package/package.json",
+        content: JSON.stringify({ name: "b4work", version: "1.8.0", type: "module" }),
+      },
+      { name: "package/b4work.mjs", content: "#!/usr/bin/env node\n", mode: 0o755 },
+      { name: "package/lib/cli.js", content: "export {};\n" },
+      { name: "package/web/index.html", content: "<!doctype html><html></html>\n" },
+      {
+        name: "package/web/assets/fallback.js",
+        paxRecords: [
+          ["uname", "résumé-開発者"],
+          ["path", utf8Path],
+          ["size", String(fileBytes.length)],
+        ],
+        content: fileBytes,
+      },
+    ]);
+    const extracted = extractReleaseTarball(tgz, dest, "1.8.0");
+    expect(extracted.fileCount).toBe(5);
+    expect(readFileSync(join(extracted.releaseDir, "web/assets/café-日本語-🎉.js"), "utf8")).toBe(
+      "export const ok = true;\n",
+    );
   });
 
   it("rejects path traversal, symlinks, absolute paths, version mismatches, and corrupt archives", () => {
@@ -1110,6 +1153,55 @@ describe("b4work update CLI command", () => {
     expect(exitCode).toBe(1);
     expect(stderr).toContain("This is the source code");
     expect(existsSync(join(fakeHome, ".b4work"))).toBe(false);
+
+    // `cli.ts update --check` MUST work in a source checkout without touching ~/.b4work
+    const stubDir = makeTempDir();
+    const fetchStubPath = join(stubDir, "fetch-stub.mjs");
+    writeFileSync(
+      fetchStubPath,
+      `globalThis.fetch = async () => new Response(JSON.stringify({
+        tag_name: "v9.9.9",
+        html_url: "https://github.com/example/b4work/releases/tag/v9.9.9",
+        published_at: "2027-01-01T00:00:00Z",
+        body: "New release",
+        draft: false,
+        prerelease: false,
+        assets: [{ name: "b4work.tgz", browser_download_url: "https://github.com/example/b4work/releases/download/v9.9.9/b4work.tgz" }],
+      }), { status: 200, headers: { "content-type": "application/json" } });\n`,
+      "utf8",
+    );
+    const { stdout: checkStdout } = await execFileAsync(
+      process.execPath,
+      ["--import", pathToFileURL(fetchStubPath).href, CLI_ENTRY, "update", "--check", "--json"],
+      {
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          USERPROFILE: fakeHome,
+          B4WORK_DB_PATH: "",
+          B4WORK_UPDATE_REPO: "example/b4work",
+        },
+      },
+    );
+    expect(JSON.parse(checkStdout)).toMatchObject({
+      status: "update_available",
+      latestVersion: "9.9.9",
+      canInstall: false,
+    });
+    expect(existsSync(join(fakeHome, ".b4work"))).toBe(false);
+
+    // Explicit `--db ~/.b4work/state.sqlite` without `--installed` is still blocked in a source checkout
+    let explicitBlocked = "";
+    try {
+      await execFileAsync(
+        process.execPath,
+        [CLI_ENTRY, "update", "--check", "--db", usualDbPath(fakeHome)],
+        { env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, B4WORK_DB_PATH: "" } },
+      );
+    } catch (err) {
+      explicitBlocked = (err as { stderr?: string }).stderr ?? "";
+    }
+    expect(explicitBlocked).toContain("source checkout");
   });
 
   it("respects installed-app data boundaries and sudo checks before touching the network", async () => {

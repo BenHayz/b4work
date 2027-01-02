@@ -61,8 +61,12 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
       await background.stop(); // After a crash, the system may be waiting to try again
       if (existsSync(layout.command)) background.register(); // Node may have moved since
     } else {
-      background = startedByHand(thisComputer, { ...job, command: CLI_PATH });
-      process.env.B4WORK_DB_PATH = dbPath;
+      const manualEnv: Record<string, string> = { B4WORK_DB_PATH: dbPath };
+      if (process.env.B4WORK_PORT?.trim()) manualEnv.B4WORK_PORT = process.env.B4WORK_PORT.trim();
+      if (process.env.B4WORK_HOST?.trim()) manualEnv.B4WORK_HOST = process.env.B4WORK_HOST.trim();
+      if (process.env.B4WORK_TOKEN?.trim())
+        manualEnv.B4WORK_TOKEN = process.env.B4WORK_TOKEN.trim();
+      background = startedByHand(thisComputer, { ...job, command: CLI_PATH, env: manualEnv });
       port = Number(process.env.B4WORK_PORT) || port;
     }
     await checkPort(port);

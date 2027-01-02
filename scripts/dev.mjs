@@ -149,6 +149,36 @@ function isDirectRun(argvPath, moduleUrl = import.meta.url) {
   }
 }
 
+export function wireChildLifecycle(child, proc = process) {
+  const forward = (signal) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  };
+  const onSigInt = () => forward("SIGINT");
+  const onSigTerm = () => forward("SIGTERM");
+  proc.on("SIGINT", onSigInt);
+  proc.on("SIGTERM", onSigTerm);
+
+  const detach = () => {
+    proc.off("SIGINT", onSigInt);
+    proc.off("SIGTERM", onSigTerm);
+  };
+
+  child.on("error", (err) => {
+    detach();
+    console.error(`Could not start dev server: ${err.message}`);
+    proc.exit(1);
+  });
+  child.on("exit", (code, signal) => {
+    detach();
+    if (signal) {
+      proc.removeAllListeners(signal);
+      proc.kill(proc.pid, signal);
+      return;
+    }
+    proc.exit(code ?? 1);
+  });
+}
+
 async function main() {
   const rootDir = DEFAULT_ROOT;
   const dbPath = process.env.B4WORK_DB_PATH?.trim()
@@ -184,23 +214,7 @@ async function main() {
     },
   });
 
-  const forward = (signal) => {
-    if (child.exitCode === null) child.kill(signal);
-  };
-  process.on("SIGINT", () => forward("SIGINT"));
-  process.on("SIGTERM", () => forward("SIGTERM"));
-
-  child.on("error", (err) => {
-    console.error(`Could not start dev server: ${err.message}`);
-    process.exit(1);
-  });
-  child.on("exit", (code, signal) => {
-    if (signal) {
-      process.kill(process.pid, signal);
-      return;
-    }
-    process.exit(code ?? 1);
-  });
+  wireChildLifecycle(child);
 }
 
 if (isDirectRun(process.argv[1], import.meta.url)) {

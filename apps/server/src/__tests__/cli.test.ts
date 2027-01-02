@@ -816,30 +816,34 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     expect(createHash("sha256").update(readFileSync(dbPath)).digest("hex")).toBe(dbHashBefore);
 
     const missingDbPath = join(dir, "typo-missing.sqlite");
-    let missingDbFailed = false;
+    let missingDbErr: { code?: number; stderr?: string } | null = null;
     try {
       await execFileAsync(
         process.execPath,
         [cliPath, "mirror", "export", dryVaultDir, "--dry-run", "--db", missingDbPath],
         { env: { ...process.env, B4WORK_URL: "" } },
       );
-    } catch {
-      missingDbFailed = true;
+    } catch (err) {
+      missingDbErr = err as { code?: number; stderr?: string };
     }
-    expect(missingDbFailed).toBe(true);
+    expect(missingDbErr).not.toBeNull();
+    expect(Number(missingDbErr?.code)).toBe(1);
+    expect(missingDbErr?.stderr).toContain(`Database file not found: ${missingDbPath}`);
     expect(existsSync(missingDbPath)).toBe(false);
 
-    let missingEnvDbFailed = false;
+    let missingEnvDbErr: { code?: number; stderr?: string } | null = null;
     try {
       await execFileAsync(
         process.execPath,
         [cliPath, "mirror", "export", dryVaultDir, "--dry-run"],
         { env: { ...process.env, B4WORK_URL: "", B4WORK_DB_PATH: missingDbPath } },
       );
-    } catch {
-      missingEnvDbFailed = true;
+    } catch (err) {
+      missingEnvDbErr = err as { code?: number; stderr?: string };
     }
-    expect(missingEnvDbFailed).toBe(true);
+    expect(missingEnvDbErr).not.toBeNull();
+    expect(Number(missingEnvDbErr?.code)).toBe(1);
+    expect(missingEnvDbErr?.stderr).toContain(`Database file not found: ${missingDbPath}`);
     expect(existsSync(missingDbPath)).toBe(false);
 
     // 6. Wave 14.5b (SF-1 regression): failed `b4work import --space nope --dry-run` cleans up its temp DB copy!
@@ -847,17 +851,27 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     writeFileSync(csvPath, "Title,Status\nSample,Todo\n", "utf8");
     const dryRunTmp = mkdtempSync(join(tmpdir(), "b4work-cli-tmpcheck-"));
     try {
-      let failedBadSpace = false;
+      let badSpaceErr: { code?: number; stderr?: string } | null = null;
       try {
         await execFileAsync(
           process.execPath,
           [cliPath, "import", csvPath, "--space", "nonexistent-space", "--dry-run", "--db", dbPath],
-          { env: { ...process.env, B4WORK_URL: "", TMPDIR: dryRunTmp } },
+          {
+            env: {
+              ...process.env,
+              B4WORK_URL: "",
+              TMPDIR: dryRunTmp,
+              TEMP: dryRunTmp,
+              TMP: dryRunTmp,
+            },
+          },
         );
-      } catch {
-        failedBadSpace = true;
+      } catch (err) {
+        badSpaceErr = err as { code?: number; stderr?: string };
       }
-      expect(failedBadSpace).toBe(true);
+      expect(badSpaceErr).not.toBeNull();
+      expect(Number(badSpaceErr?.code)).toBe(1);
+      expect(badSpaceErr?.stderr).toContain('There is no Space called "nonexistent-space"');
       expect(readdirSync(dryRunTmp)).toEqual([]);
     } finally {
       rmSync(dryRunTmp, { recursive: true, force: true });

@@ -1,5 +1,8 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_DEV_DAEMON_PORT,
@@ -7,6 +10,7 @@ import {
   INSTALLED_DAEMON_PORT,
   pickFreePort,
   resolveDevPorts,
+  wireChildLifecycle,
 } from "./dev.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
@@ -81,4 +85,74 @@ describe("multi-worktree pnpm dev launcher (scripts/dev.mjs)", () => {
       /Invalid B4WORK_WEB_PORT/,
     );
   });
+
+  it("removes signal listeners before re-raising child exit signals and skips already-exited children", () => {
+    const fakeChild = Object.assign(new EventEmitter(), {
+      exitCode: null,
+      signalCode: null,
+      killedWith: [],
+      kill(sig) {
+        this.killedWith.push(sig);
+      },
+    });
+    const fakeProc = Object.assign(new EventEmitter(), {
+      pid: 4242,
+      killed: [],
+      exitedWith: [],
+      kill(pid, sig) {
+        this.killed.push([pid, sig]);
+      },
+      exit(code) {
+        this.exitedWith.push(code);
+      },
+    });
+
+    wireChildLifecycle(fakeChild, fakeProc);
+
+    // Live child receives forwarded SIGTERM
+    fakeProc.emit("SIGTERM");
+    expect(fakeChild.killedWith).toEqual(["SIGTERM"]);
+
+    // Already-signal-exited child (exitCode === null, signalCode === "SIGTERM") is NOT signaled again
+    fakeChild.signalCode = "SIGTERM";
+    fakeProc.emit("SIGTERM");
+    expect(fakeChild.killedWith).toEqual(["SIGTERM"]);
+
+    // When child emits exit with signal, SIGTERM listeners are removed BEFORE proc.kill(pid, signal)
+    fakeChild.emit("exit", null, "SIGTERM");
+    expect(fakeProc.listenerCount("SIGTERM")).toBe(0);
+    expect(fakeProc.listenerCount("SIGINT")).toBe(0);
+    expect(fakeProc.killed).toEqual([[4242, "SIGTERM"]]);
+    expect(fakeProc.exitedWith).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "terminates with SIGTERM (not exit 0) when a real child exits on SIGTERM",
+    async () => {
+      const devUrl = pathToFileURL(join(REPO_ROOT, "scripts", "dev.mjs")).href;
+      const script = [
+        `import { spawn } from "node:child_process";`,
+        `import { wireChildLifecycle } from ${JSON.stringify(devUrl)};`,
+        `const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });`,
+        `wireChildLifecycle(child);`,
+        `process.stdout.write("READY\\n");`,
+      ].join("\n");
+
+      const parent = spawn(process.execPath, ["--input-type=module", "-e", script], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      await new Promise((resolveReady, rejectReady) => {
+        parent.once("error", rejectReady);
+        parent.stdout.on("data", (chunk) => {
+          if (String(chunk).includes("READY")) resolveReady();
+        });
+      });
+
+      parent.kill("SIGTERM");
+      const result = await new Promise((resolveExit) => {
+        parent.once("exit", (code, signal) => resolveExit({ code, signal }));
+      });
+      expect(result).toEqual({ code: null, signal: "SIGTERM" });
+    },
+  );
 });

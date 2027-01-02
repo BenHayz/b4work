@@ -3,8 +3,9 @@
 //
 // `node scripts/release-notes.mjs v1.7.0` fails when 1.7.0 isn't the version in the code, so that a
 // tag with a typo doesn't become a release. Without a tag it uses the version in the code.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { B4WORK_VERSION } from "../packages/contracts/src/index.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -36,7 +37,18 @@ If you have an older version, your data stays as it is, and a backup is made fir
 `;
 }
 
-if (import.meta.main) {
+/** Compares paths after following symlinks so invoking via a symlink still runs the CLI entrypoint. */
+export function isDirectRun(argvPath, moduleUrl = import.meta.url) {
+  if (!argvPath) return false;
+  const selfPath = fileURLToPath(moduleUrl);
+  try {
+    return realpathSync(argvPath) === realpathSync(selfPath);
+  } catch {
+    return resolve(argvPath) === resolve(selfPath);
+  }
+}
+
+if (isDirectRun(process.argv[1], import.meta.url)) {
   const { engines } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const notes = releaseNotes({
     changelog: readFileSync(join(root, "CHANGELOG.md"), "utf8"),

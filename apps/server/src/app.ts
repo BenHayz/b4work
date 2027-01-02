@@ -625,6 +625,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       autoCookieAllowed: allowAutoCookie,
     };
   }
+  // Progressive backoff on failed POST /api/auth/session attempts
+  const SESSION_AUTH_MAX_FAILURES_BEFORE_BACKOFF = 5;
+  const SESSION_AUTH_BASE_BACKOFF_MS = 1_000;
+  const SESSION_AUTH_MAX_BACKOFF_MS = 60_000;
+  let sessionAuthFailures = 0;
+  let sessionAuthLockedUntilMs = 0;
+
   // Browsers only ever receive this opaque per-process session token (human principal), never the
   // long-lived daemon token: cookies ignore ports, so any other localhost server can read them.
   // It is valid solely as a cookie and is revoked by restarting the daemon.
@@ -739,7 +746,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       return;
     }
 
-    // 3. Bearer / HttpOnly cookie / SSE query token authentication
+    // 3. Bearer / HttpOnly cookie authentication
     const authHeader = c.req.header("authorization");
     let presented: string | null = null;
     let viaCookie = false;
@@ -748,9 +755,6 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     } else {
       presented = parseCookieValue(c.req.header("cookie"), TOKEN_COOKIE_NAME);
       viaCookie = Boolean(presented);
-      if (!presented && c.req.path === "/api/stream") {
-        presented = c.req.query("token") ?? null;
-      }
     }
 
     if (!presented) {
@@ -880,6 +884,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ error: "Internal server error", code: "INTERNAL" }, 500);
   });
 
+  app.notFound((c) => {
+    if (c.req.path.startsWith("/api/")) {
+      return c.json({ error: "Not found", code: "NOT_FOUND" }, 404);
+    }
+    return c.text("Not found", 404);
+  });
+
   function resolveActor(req: Request): Actor {
     const headers = req.headers;
     const rawId = headers.get("x-b4work-actor-id");
@@ -919,6 +930,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   // Explicit token-to-cookie login (human daemon token or single-use handoff code)
   app.post("/api/auth/session", async (c) => {
+    const now = nowMs();
+    if (now < sessionAuthLockedUntilMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((sessionAuthLockedUntilMs - now) / 1000));
+      c.header("Retry-After", String(retryAfterSeconds));
+      c.header("Cache-Control", "no-store, private");
+      return c.json(
+        {
+          error: `Too many failed sign-in attempts. Try again in ${retryAfterSeconds}s.`,
+          code: "TOO_MANY_REQUESTS",
+        },
+        429,
+      );
+    }
     const body = z
       .union([
         z.object({ token: z.string().min(1) }).strict(),
@@ -930,6 +954,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? constantTimeTokenEquals(options.authToken, body.token.trim())
         : consumeHandoffCode(body.code);
     if (!ok) {
+      sessionAuthFailures += 1;
+      if (sessionAuthFailures >= SESSION_AUTH_MAX_FAILURES_BEFORE_BACKOFF) {
+        const exponent = Math.min(
+          sessionAuthFailures - SESSION_AUTH_MAX_FAILURES_BEFORE_BACKOFF,
+          6,
+        );
+        const backoffMs = Math.min(
+          SESSION_AUTH_BASE_BACKOFF_MS * 2 ** exponent,
+          SESSION_AUTH_MAX_BACKOFF_MS,
+        );
+        sessionAuthLockedUntilMs = now + backoffMs;
+      }
+      c.header("Cache-Control", "no-store, private");
       return c.json(
         {
           error:
@@ -939,6 +976,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         401,
       );
     }
+    sessionAuthFailures = 0;
+    sessionAuthLockedUntilMs = 0;
     c.header("Set-Cookie", sessionCookie);
     c.header("Cache-Control", "no-store, private");
     return c.json({ ok: true });
@@ -1092,6 +1131,24 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         },
       ]);
     }
+  }
+
+  async function readJsonObjectBody(
+    req: Request,
+    maxBytes = MAX_JSON_HTTP_BYTES,
+    label = "JSON request body",
+  ): Promise<Record<string, unknown>> {
+    const parsed = await readJsonBody(req, maxBytes, label);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new ZodRealError([
+        {
+          code: "custom",
+          path: [],
+          message: "The request data must be a JSON object.",
+        },
+      ]);
+    }
+    return parsed as Record<string, unknown>;
   }
 
   // -------------------------------------------------------------------------
@@ -1804,7 +1861,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/modules/:moduleId", async (c) => {
     const moduleId = ModuleIdSchema.parse(c.req.param("moduleId"));
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const updated = commands.execute(
       "modules.set",
       { ...body, moduleId },
@@ -1961,7 +2018,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/spaces/:spaceId/lists", async (c) => {
     const spaceId = c.req.param("spaceId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const list = commands.execute(
       "lists.create",
       { ...body, spaceId },
@@ -1972,7 +2029,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/spaces/:spaceId/lists/reorder", async (c) => {
     const spaceId = c.req.param("spaceId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const result = commands.execute(
       "lists.reorder",
       { ...body, spaceId },
@@ -1983,7 +2040,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/lists/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const list = commands.execute(
       "lists.update",
       { ...body, id },
@@ -2009,7 +2066,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/spaces/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const space = commands.execute(
       "spaces.update",
       { ...body, id },
@@ -2042,7 +2099,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/spaces/:spaceId/item-templates", async (c) => {
     const spaceId = c.req.param("spaceId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const res = commands.execute(
       "spaces.create_item_template",
       { ...body, spaceId },
@@ -2054,7 +2111,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.patch("/api/spaces/:spaceId/item-templates/:templateId", async (c) => {
     const spaceId = c.req.param("spaceId");
     const templateId = c.req.param("templateId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const res = commands.execute(
       "spaces.update_item_template",
       { ...body, spaceId, templateId },
@@ -2077,7 +2134,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/spaces/:spaceId/item-templates/:templateId/run", async (c) => {
     const spaceId = c.req.param("spaceId");
     const templateId = c.req.param("templateId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const res = commands.execute(
       "items.instantiate_template",
       { ...body, spaceId, templateId },
@@ -2092,7 +2149,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/spaces/:spaceId/statuses", async (c) => {
     const spaceId = c.req.param("spaceId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const status = commands.execute(
       "statuses.create",
       { ...body, spaceId },
@@ -2103,7 +2160,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/spaces/:spaceId/statuses/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const status = commands.execute(
       "statuses.update",
       { ...body, id },
@@ -2137,7 +2194,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/spaces/:spaceId/archive-done", async (c) => {
     const spaceId = c.req.param("spaceId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const result = commands.execute(
       "items.archive_done",
       { ...body, spaceId },
@@ -2155,7 +2212,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/spaces/:spaceId/fields", async (c) => {
     const spaceId = c.req.param("spaceId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const field = commands.execute(
       "fields.create_definition",
       { ...body, spaceId },
@@ -2166,7 +2223,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/spaces/:spaceId/fields/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const field = commands.execute(
       "fields.update_definition",
       { ...body, id },
@@ -2220,7 +2277,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/spaces/:spaceId/cycles", async (c) => {
     const spaceId = c.req.param("spaceId");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const cycle = commands.execute(
       "cycles.create",
       { ...body, spaceId },
@@ -2231,7 +2288,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/spaces/:spaceId/cycles/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const cycle = commands.execute(
       "cycles.update",
       { ...body, id },
@@ -2241,7 +2298,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   });
 
   app.post("/api/spaces/:spaceId/cycles/:id/finish", async (c) => {
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const result = commands.execute(
       "cycles.finish",
       { ...body, id: c.req.param("id") },
@@ -2295,15 +2352,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   });
 
   app.post("/api/labels/:id/promote", async (c) => {
-    const raw = await readJsonBody(c.req.raw);
-    const input = PromoteLabelInputSchema.parse(raw ?? {});
+    const raw = await readJsonObjectBody(c.req.raw);
+    const input = PromoteLabelInputSchema.parse(raw);
     const result = core.promoteLabel(c.req.param("id"), input, resolveMutationOptions(c.req.raw));
     return c.json(result);
   });
 
   app.patch("/api/labels/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const label = commands.execute(
       "labels.update",
       { ...body, id },
@@ -2691,7 +2748,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/items/:id/comments", async (c) => {
     const itemId = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const comment = commands.execute(
       "items.add_comment",
       { ...body, itemId },
@@ -2701,7 +2758,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   });
 
   app.patch("/api/items/:id/comments/:commentId", async (c) => {
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const comment = commands.execute(
       "items.update_comment",
       { ...body, id: c.req.param("commentId"), itemId: c.req.param("id") },
@@ -2721,7 +2778,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/items/:id/reply", async (c) => {
     const itemId = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const result = commands.execute(
       "items.reply_and_handback",
       { ...body, itemId },
@@ -2751,7 +2808,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // Human-only: hand an item to an agent with instructions (1 atomic, undoable batch)
   app.post("/api/items/:id/handoff", async (c) => {
     const itemId = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const result = commands.execute(
       "items.handoff_to_agent",
       { ...body, itemId },
@@ -2763,7 +2820,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // Agents claim work here; `409 CONFLICT` on open blockers or an existing claim
   app.post("/api/items/:id/start-work", async (c) => {
     const itemId = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const result = commands.execute(
       "agents.start_work",
       { ...body, itemId },
@@ -2774,14 +2831,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/items/:id/duplicate", async (c) => {
     const id = c.req.param("id");
-    const parsedBody = await readJsonBody(c.req.raw);
-    if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-      return c.json(
-        { error: "The request data wasn't in the right format.", code: "INVALID_JSON" },
-        400,
-      );
-    }
-    const body = parsedBody as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const result = commands.execute(
       "items.duplicate",
       { ...body, id },
@@ -2792,14 +2842,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/items/:id/skip", async (c) => {
     const id = c.req.param("id");
-    const parsedBody = await readJsonBody(c.req.raw);
-    if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-      return c.json(
-        { error: "The request data wasn't in the right format.", code: "INVALID_JSON" },
-        400,
-      );
-    }
-    const body = parsedBody as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const item = commands.execute(
       "items.skip_occurrence",
       { ...body, id },
@@ -2876,7 +2919,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/items/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const itemEffects = createItemUpdateEffects();
     const item = commands.execute(
       "items.update",
@@ -3172,7 +3215,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/habits/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const habit = commands.execute(
       "habits.update",
       { ...body, id },
@@ -3219,7 +3262,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/habits/:id/log", async (c) => {
     const habitId = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const entry = commands.execute(
       "habits.log",
       { ...body, habitId },
@@ -3437,7 +3480,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/pages/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const opts = resolveMutationOptions(c.req.raw);
     if (body && typeof body === "object" && body.refactorWikiLinks) {
       const parsed = UpdatePageInputSchema.parse(body);
@@ -3481,10 +3524,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/page-templates/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw, 128 * 1024, "Page template update body")) as Record<
-      string,
-      unknown
-    >;
+    const body = await readJsonObjectBody(c.req.raw, 128 * 1024, "Page template update body");
     const template = commands.execute(
       "page_templates.update",
       { ...body, id },
@@ -3986,7 +4026,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/standing-orders/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const standingOrder = commands.execute(
       "standing_orders.update",
       { ...body, id },
@@ -4277,7 +4317,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/focus/:id/complete", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const session = commands.execute(
       "focus.complete",
       { ...body, id },
@@ -4294,7 +4334,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/focus/:id/extend", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const focusExtendEffects = { addedMinutes: 0 };
     const session = commands.execute(
       "focus.extend",
@@ -4306,7 +4346,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.patch("/api/focus/:id", async (c) => {
     const id = c.req.param("id");
-    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const body = await readJsonObjectBody(c.req.raw);
     const session = commands.execute(
       "focus.update",
       { ...body, id },
@@ -4625,11 +4665,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         "Folder picker is turned off in this copy. Enter the path directly.",
       );
     }
-    const rawBody = await readJsonBody(c.req.raw);
-    const mode =
-      rawBody && typeof rawBody === "object" && (rawBody as { mode?: unknown }).mode === "browse"
-        ? "browse"
-        : "copy";
+    const rawBody = await readJsonObjectBody(c.req.raw);
+    const mode = rawBody.mode === "browse" ? "browse" : "copy";
     const picked = options.pickBackupFolder
       ? await options.pickBackupFolder()
       : await defaultMacOsPickBackupFolder(mode);
@@ -5272,22 +5309,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       const mime = MIME_TYPES[extname(safePath)] ?? "application/octet-stream";
 
       // Auto-issue HttpOnly SameSite=Strict cookie ONLY on loopback-only daemon binds when
-      // "Ask for the key in a new browser" is off and the Host header is verified loopback.
+      // "Ask for the key in a new browser" is off, the Host header is verified loopback,
+      // and the request is not a cross-origin/same-site fetch from another port or site.
       const hostHeader = c.req.header("host");
       const hostname = hostHeader ? extractHostnameFromHostHeader(hostHeader) : null;
-      if (
+      const shouldSetAutoCookie =
         safePath === indexHtmlPath &&
         allowAutoCookie &&
         !readRequireBrowserTokenSafe() &&
-        hostname &&
-        isLoopbackHost(hostname)
-      ) {
+        hostname !== null &&
+        isLoopbackHost(hostname) &&
+        !isCrossOriginFetchSite(c.req.header("sec-fetch-site"));
+      if (shouldSetAutoCookie) {
         c.header("Set-Cookie", sessionCookie);
       }
 
       return c.body(content, 200, {
         "Content-Type": mime,
-        "Cache-Control": isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache",
+        "Cache-Control": shouldSetAutoCookie
+          ? "no-store, private"
+          : isHashedAsset
+            ? "public, max-age=31536000, immutable"
+            : "no-cache",
         // To the browser, a page on another local port is same-site: a frame there would be signed in
         "X-Frame-Options": "DENY",
         ...cspHeaderFor(safePath, content),
