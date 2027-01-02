@@ -163,7 +163,7 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
     expect(statusOf("codex")).toBe("other");
     const elsewhere = resolve("/Users/alex"); // With a drive on Windows
     await expect(connector().disconnect("codex")).rejects.toThrow(
-      `works with the B4Work in ${elsewhere}, not this one`,
+      `Codex and ChatGPT: connected to the B4Work in ${elsewhere}, not this one. B4Work left those settings as they were.`,
     );
     await connector({}, own).disconnect("codex");
     expect(read(".codex/config.toml")).toBe(`${before}${next}`);
@@ -243,10 +243,10 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
 
     // Fail closed on both connect and disconnect without replace: true
     await expect(dev.connect("cursor")).rejects.toThrow(
-      `Cursor works with the B4Work in ${join(home, ".b4work")}. B4Work left its settings as they were.`,
+      `Cursor: already connected to the B4Work in ${join(home, ".b4work")}. B4Work left those settings as they were.`,
     );
     await expect(dev.disconnect("cursor")).rejects.toThrow(
-      `Cursor works with the B4Work in ${join(home, ".b4work")}, not this one. B4Work left its settings as they were.`,
+      `Cursor: connected to the B4Work in ${join(home, ".b4work")}, not this one. B4Work left those settings as they were.`,
     );
     expect(JSON.parse(readFileSync(liveFile, "utf8"))).toEqual({ mcpServers: { b4work: server } });
 
@@ -302,8 +302,10 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
       status: "other",
       otherDataDir: join(home, ".b4work"),
     });
-    await expect(fromSource.connect("cursor")).rejects.toThrow(/left its settings as they were/);
-    await expect(fromSource.disconnect("cursor")).rejects.toThrow(/left its settings as they were/);
+    await expect(fromSource.connect("cursor")).rejects.toThrow(/left those settings as they were/);
+    await expect(fromSource.disconnect("cursor")).rejects.toThrow(
+      /left those settings as they were/,
+    );
     expect(JSON.parse(read(".cursor/mcp.json"))).toEqual({
       mcpServers: { b4work: installedServer },
     });
@@ -375,10 +377,10 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
       expect(JSON.parse(read(".claude.json")).mcpServers.b4work.args).toEqual(moved.args);
       // Another DB copy cannot silently remove or overwrite Claude Code's entry
       await expect(connector(place, server).connect("claude-code")).rejects.toThrow(
-        /left its settings as they were/,
+        /left those settings as they were/,
       );
       await expect(connector(place, server).disconnect("claude-code")).rejects.toThrow(
-        /left its settings as they were/,
+        /left those settings as they were/,
       );
       expect(JSON.parse(read(".claude.json")).mcpServers.b4work.args).toEqual(moved.args);
       await connector(place, moved).disconnect("claude-code");
@@ -416,14 +418,27 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
     expect(await run({})).toMatch(
       /^Agents on this computer\n(.*\n)* +cursor +Cursor +not connected\n/,
     );
-    expect(await run({ name: "cursor" })).toMatch(/^Cursor is connected\. Restart it, /);
+    expect(await run({ name: "cursor" })).toBe(
+      "Connected: Cursor. After a restart, ask for example: What needs me in B4Work?",
+    );
     expect(await run({})).toMatch(/ cursor +Cursor +connected\n/);
     expect(JSON.parse(await run({ json: true }))).toMatchObject({
       agents: expect.arrayContaining([expect.objectContaining({ id: "cursor" })]),
       server,
     });
-    expect(await run({ name: "cursor", disconnect: true })).toMatch(/^Once you restart Cursor, /);
+    expect(await run({ name: "cursor", disconnect: true })).toBe(
+      "Disconnected: Cursor. After a restart, B4Work won't be available there anymore.",
+    );
     expect(statusOf("cursor")).toBe("none");
+
+    // Compound agent names ("Codex and ChatGPT") read naturally with no singular/plural mismatch
+    write(".codex/config.toml", "");
+    expect(await run({ name: "codex" })).toBe(
+      "Connected: Codex and ChatGPT. After a restart, ask for example: What needs me in B4Work?",
+    );
+    expect(await run({ name: "codex", disconnect: true })).toBe(
+      "Disconnected: Codex and ChatGPT. After a restart, B4Work won't be available there anymore.",
+    );
 
     // Another B4Work in the CLI refuses without --replace, and works with --replace
     write(".cursor/mcp.json", JSON.stringify({ mcpServers: { b4work: server } }));
@@ -443,8 +458,8 @@ env = { B4WORK_DB_PATH = "/Users/alex/other.sqlite" }
     );
     await expect(runDev({ name: "cursor" })).rejects.toThrow(/--replace/);
     await expect(runDev({ name: "cursor", disconnect: true })).rejects.toThrow(/--replace/);
-    expect(await runDev({ name: "cursor", replace: true })).toMatch(/^Cursor is connected\./);
-    expect(await runDev({ name: "cursor", disconnect: true })).toMatch(/^Once you restart Cursor,/);
+    expect(await runDev({ name: "cursor", replace: true })).toMatch(/^Connected: Cursor\./);
+    expect(await runDev({ name: "cursor", disconnect: true })).toMatch(/^Disconnected: Cursor\./);
   });
 
   it("is up to the user, not to an agent", async () => {

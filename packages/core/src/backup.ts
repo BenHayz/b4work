@@ -803,7 +803,9 @@ export function deleteOlderLocalBackups(
     return false;
   });
 
-  const freshBackup = input.createFreshBackup ? createSqliteBackup(core) : null;
+  const freshBackup = input.createFreshBackup
+    ? createSqliteBackup(core, { dedupWindowMs: 0 })
+    : null;
 
   const deletedFilenames: string[] = [];
   for (const target of targets) {
@@ -1143,9 +1145,21 @@ export function findBackup(
   return null;
 }
 
+/** Window within which an unchanged DB returns the just-created backup instead of duplicating it. */
+export const BACKUP_DEDUP_WINDOW_MS = 5_000;
+
+interface RecentRegularBackup {
+  dir: string;
+  fingerprint: string;
+  createdAtMs: number;
+  backup: BackupInfo;
+}
+
+const lastRegularBackupByCore = new WeakMap<B4WorkCore, RecentRegularBackup>();
+
 export function createSqliteBackup(
   core: B4WorkCore,
-  options: { targetDir?: string; maxBackups?: number } = {},
+  options: { targetDir?: string; maxBackups?: number; dedupWindowMs?: number } = {},
 ): BackupInfo {
   const dir = options.targetDir ?? getBackupsDir(core.dbPath);
   if (!dir) {
@@ -1153,6 +1167,29 @@ export function createSqliteBackup(
   }
 
   const now = new Date(core.nowIso());
+  const nowMs = now.getTime();
+  const dedupWindowMs = options.dedupWindowMs ?? BACKUP_DEDUP_WINDOW_MS;
+  const fingerprint = core.conn.getChangeFingerprint();
+  if (dedupWindowMs > 0) {
+    const recent = lastRegularBackupByCore.get(core);
+    if (
+      recent &&
+      recent.dir === dir &&
+      recent.fingerprint === fingerprint &&
+      nowMs >= recent.createdAtMs &&
+      nowMs - recent.createdAtMs <= dedupWindowMs
+    ) {
+      const existingPath = join(dir, recent.backup.filename);
+      try {
+        const st = statSync(existingPath);
+        if (st.isFile() && st.size === recent.backup.sizeBytes && st.size > 0) {
+          return recent.backup;
+        }
+      } catch {
+        // Backup was removed or replaced; create a fresh one below.
+      }
+    }
+  }
   let partialPath: string | null = null;
   let fullPath = "";
   let filename = "";
@@ -1242,11 +1279,18 @@ export function createSqliteBackup(
   }
 
   const stat = statSync(fullPath);
-  return {
+  const created: BackupInfo = {
     filename,
     sizeBytes: stat.size,
     createdAt: (backupTime(filename) ?? stat.mtime).toISOString(),
   };
+  lastRegularBackupByCore.set(core, {
+    dir,
+    fingerprint,
+    createdAtMs: nowMs,
+    backup: created,
+  });
+  return created;
 }
 
 export function ensureDailyBackupWithStatus(

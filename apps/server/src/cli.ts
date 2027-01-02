@@ -58,6 +58,7 @@ import {
   snapshotLiveSqliteDatabaseSync,
   verifySqliteBackup,
 } from "@b4work/core";
+import { currentDisplayVersion } from "./buildInfo.ts";
 import { assertNotInstalledFromCheckout, InstalledTargetBlockedError } from "./checkoutGuard.ts";
 import { appCommands } from "./cli-app.ts";
 import {
@@ -517,7 +518,7 @@ async function main(): Promise<void> {
   }
 
   if (command === "version" || command === "--version" || command === "-v") {
-    console.log(`b4work ${B4WORK_VERSION}`);
+    console.log(`b4work ${currentDisplayVersion()}`);
     return;
   }
 

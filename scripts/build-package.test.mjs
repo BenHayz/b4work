@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -11,11 +12,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { normalizeGithubRepo } from "../packages/contracts/src/index.ts";
+import {
+  formatDisplayVersion,
+  isNewerVersion,
+  normalizeGithubRepo,
+  parseBuildInfo,
+  parseSemver,
+} from "../packages/contracts/src/index.ts";
 import {
   buildReleaseManifest,
   cleanWebDist,
   copyWebDist,
+  detectBuildInfo,
   findReachableWebAssets,
   isDirectRun,
 } from "./build-package.mjs";
@@ -143,5 +151,63 @@ describe("build-package web dist hygiene", () => {
     expect(withoutRepo.repository).toBeUndefined();
     expect(withoutRepo.homepage).toBeUndefined();
     expect(withoutRepo.bugs).toBeUndefined();
+    expect(withoutRepo.b4workBuild).toBeUndefined();
+
+    const devManifest = buildReleaseManifest({
+      version: "1.9.0",
+      engines: { node: ">=22.18.0" },
+      repository: "example/b4work",
+      build: { commit: "da8704c", date: "2026-12-25" },
+    });
+    expect(devManifest.version).toBe("1.9.0");
+    expect(devManifest.b4workBuild).toEqual({ commit: "da8704c", date: "2026-12-25" });
+    expect(formatDisplayVersion(devManifest.version, parseBuildInfo(devManifest.b4workBuild))).toBe(
+      "1.9.0 (da8704c, Dec 25)",
+    );
+    expect(formatDisplayVersion(devManifest.version, null)).toBe("1.9.0");
+    expect(parseSemver(devManifest.version)).toEqual({
+      major: 1,
+      minor: 9,
+      patch: 0,
+      prerelease: null,
+    });
+    expect(isNewerVersion("1.10.0", devManifest.version)).toBe(true);
+    expect(isNewerVersion("1.9.0", devManifest.version)).toBe(false);
+  });
+
+  it("detects commit & date for non-release commits and omits build metadata on clean release tags (#67)", () => {
+    const repo = makeTempDir();
+    const git = (args, env = {}) =>
+      execFileSync("git", args, {
+        cwd: repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Alex",
+          GIT_AUTHOR_EMAIL: "alex@example.com",
+          GIT_COMMITTER_NAME: "Alex",
+          GIT_COMMITTER_EMAIL: "alex@example.com",
+          GIT_AUTHOR_DATE: "2026-12-25T15:30:00Z",
+          GIT_COMMITTER_DATE: "2026-12-25T15:30:00Z",
+          ...env,
+        },
+      }).trim();
+
+    git(["init"]);
+    writeFileSync(join(repo, "README.md"), "hello\n");
+    git(["add", "README.md"]);
+    git(["commit", "-m", "Initial"]);
+    const sha = git(["rev-parse", "--short=7", "HEAD"]);
+
+    // Non-release commit -> includes short sha & ISO date
+    expect(detectBuildInfo(repo, "1.9.0")).toEqual({ commit: sha, date: "2026-12-25" });
+
+    // Clean tagged release matching v<version> -> null (clean release version)
+    git(["tag", "v1.9.0"]);
+    expect(detectBuildInfo(repo, "1.9.0")).toBeNull();
+
+    // Dirty working tree on a tagged commit -> still shows dev build metadata
+    writeFileSync(join(repo, "README.md"), "modified\n");
+    expect(detectBuildInfo(repo, "1.9.0")).toEqual({ commit: sha, date: "2026-12-25" });
   });
 });

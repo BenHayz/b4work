@@ -1072,8 +1072,14 @@ function itemOrderBy(
   }
   if (filter.openFirst) {
     return {
-      sql: `ORDER BY (i.completed_at IS NOT NULL OR COALESCE(st."group", '') IN ('done', 'canceled')),
-                i.completed_at DESC, i.position ASC, i.created_at DESC, i.rowid ASC`,
+      sql: `ORDER BY CASE
+                WHEN i.completed_at IS NOT NULL OR COALESCE(st."group", '') = 'done' THEN 1
+                WHEN COALESCE(st."group", '') = 'canceled' THEN 2
+                ELSE 0
+              END,
+              i.completed_at DESC,
+              CASE WHEN COALESCE(st."group", '') = 'canceled' THEN i.updated_at END DESC,
+              i.position ASC, i.created_at DESC, i.rowid ASC`,
       params: [],
     };
   }
@@ -1479,6 +1485,9 @@ function createItemInternal(
       { scheduledFor: parsedScheduledFor, waitingOn: input.waitingOn ?? null },
     );
 
+    if (input.parentId !== undefined && input.parentId !== null && input.parentId.trim() === "") {
+      throw new B4WorkError("VALIDATION", "Parent item ID cannot be empty.");
+    }
     let parentForSpace: Item | null = null;
     if (input.parentId) {
       parentForSpace = getItem(ctx, input.parentId);

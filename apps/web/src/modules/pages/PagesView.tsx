@@ -2,7 +2,7 @@ import type { EffectiveModuleState, Page, PinnedEntry, SpaceWithMeta } from "@b4
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Calendar, ChevronLeft, Network, Plus } from "lucide-react";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { type MouseEvent, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { lazyRetry } from "../../lib/lazyRetry.tsx";
@@ -86,26 +86,55 @@ export function PagesScreen(props: {
     void show(firstId, { replace: true });
   }, [openId, firstId, show]);
 
+  const startingRef = useRef(false);
+  const recentUntitledRef = useRef<{ id: string; at: number } | null>(null);
   const start = useMutation({
-    mutationFn: ({ make }: { from: string | undefined; make: () => Promise<{ page: Page }> }) =>
-      make(),
-    onSuccess: async ({ page }) => {
+    mutationFn: ({
+      make,
+    }: {
+      from: string | undefined;
+      isUntitled?: boolean;
+      make: () => Promise<{ page: Page }>;
+    }) => make(),
+    onSuccess: async ({ page }, vars) => {
+      if (vars.isUntitled) {
+        recentUntitledRef.current = { id: page.id, at: Date.now() };
+      }
       keepPage(queryClient, page);
       setFilter(({ spaceId, sort }) => ({ ...ALL_PAGES, spaceId, sort })); // The list has it too
       void queryClient.invalidateQueries({ queryKey: queryKeys.pagesListPrefix });
       await show(page.id);
     },
+    onSettled: () => {
+      startingRef.current = false;
+    },
   });
-  const startPage = () =>
+  const startPage = (event?: MouseEvent<HTMLButtonElement>) => {
+    if (startingRef.current || start.isPending) return;
+    if (event && event.detail > 1) return;
+    const recent = recentUntitledRef.current;
+    if (recent && Date.now() - recent.at < 800) {
+      const cached = queryClient.getQueryData<{ page: Page }>(queryKeys.page(recent.id))?.page;
+      if (cached && cached.title === UNTITLED && cached.contentMd === "") {
+        return;
+      }
+    }
+    startingRef.current = true;
     start.mutate({
       from: openId,
+      isUntitled: true,
       make: () => api.createPage({ title: UNTITLED, contentMd: "", spaceId: inSpace ?? null }),
     });
-  const startLog = () =>
+  };
+  const startLog = (event?: MouseEvent<HTMLButtonElement>) => {
+    if (startingRef.current || start.isPending) return;
+    if (event && event.detail > 1) return;
+    startingRef.current = true;
     start.mutate({
       from: openId,
       make: () => api.upsertDailyLog({ dateKey: todayKey, spaceId: inSpace ?? null }),
     });
+  };
 
   /** The next page takes the place of one that is gone, or the list does. */
   async function showNext(goneId: string) {

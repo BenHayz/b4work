@@ -1159,7 +1159,7 @@ export const CreateItemInputSchema = z.object({
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
-  parentId: z.string().nullable().optional(),
+  parentId: z.string().min(1).nullable().optional(),
   position: OrderKeySchema.optional(),
   siblingPosition: OrderKeySchema.nullable().optional(),
   fields: createSafeRecordSchema("fields").optional(),
@@ -1202,7 +1202,7 @@ export type PlanSubtaskInput = z.infer<typeof PlanSubtaskInputSchema>;
 export const PlanItemInputSchema = PlanSubtaskInputSchema.extend({
   spaceId: z.string().nullable().optional(),
   type: ItemTypeSchema.optional(),
-  parentId: z.string().nullable().optional(),
+  parentId: z.string().min(1).nullable().optional(),
   subtasks: z.array(PlanSubtaskInputSchema).max(MAX_PLAN_ITEMS).optional(),
 });
 export type PlanItemInput = z.infer<typeof PlanItemInputSchema>;
@@ -1302,7 +1302,7 @@ export const UpdateItemInputSchema = z.object({
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
-  parentId: z.string().nullable().optional(),
+  parentId: z.string().min(1).nullable().optional(),
   position: OrderKeySchema.optional(),
   siblingPosition: OrderKeySchema.nullable().optional(),
   /** Merged per-key into existing custom fields; setting a key to null removes it. */
@@ -1591,7 +1591,7 @@ export const CreatePageInputSchema = z.object({
   dateKey: DateKeySchema.nullable().optional(),
   title: z.string().trim().min(1).max(200),
   contentMd: z.string().optional(),
-  linkedItemId: z.string().nullable().optional(),
+  linkedItemId: z.string().min(1).nullable().optional(),
 });
 export type CreatePageInput = z.infer<typeof CreatePageInputSchema>;
 
@@ -1607,7 +1607,7 @@ export const UpdatePageInputSchema = z.object({
     .min(1, "Every page must belong to a Space.")
     .optional(),
   listId: z.string().nullable().optional(),
-  linkedItemId: z.string().nullable().optional(),
+  linkedItemId: z.string().min(1).nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
   refactorWikiLinks: z.boolean().optional(),
   /** Set by the editor while someone types: these saves share an entry in the page's history. */
@@ -2945,7 +2945,7 @@ export const ListItemsQuerySchema = z.object({
   /** Local day (YYYY-MM-DD) used for schedule/due windows and schedule group counts. */
   date: DateKeySchema.optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
-  offset: z.coerce.number().int().min(0).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
 });
 
 export const PageSortSchema = z.enum(["updated", "created", "title"]);
@@ -2964,7 +2964,7 @@ export const ListPagesQuerySchema = z.object({
   preferSpaceId: z.string().optional(),
   sort: PageSortSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
-  offset: z.coerce.number().int().min(0).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
 });
 
 export const OutgoingWikiLinkSchema = z.object({
@@ -4612,6 +4612,7 @@ export type RunSmartViewQuery = z.infer<typeof RunSmartViewQuerySchema>;
 
 export type {
   AboutPayload,
+  BuildInfo,
   ChangelogEntry,
   UpdateCheckState,
   UpdateInstallPhase,
@@ -4622,9 +4623,11 @@ export type {
 } from "./updates.ts";
 export {
   DEFAULT_UPDATE_SETTINGS,
+  formatDisplayVersion,
   IDLE_UPDATE_INSTALL_STATE,
   isNewerVersion,
   normalizeGithubRepo,
+  parseBuildInfo,
   parseChangelog,
   parseSemver,
 } from "./updates.ts";

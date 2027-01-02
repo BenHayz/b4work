@@ -2842,6 +2842,7 @@ export class SqliteConnection {
   private readonly rawExec: DatabaseSync["exec"];
   private readonly rawPrepare: DatabaseSync["prepare"];
   private closed = false;
+  private writeGeneration = 0;
   private scrubTimer: ReturnType<typeof setTimeout> | null = null;
   private scrubPendingVacuum = false;
   private scrubPendingCheckpoint = false;
@@ -2870,21 +2871,33 @@ export class SqliteConnection {
   }
 
   private installTransactionGuards(): void {
+    const MUTATING_EXEC_RE =
+      /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM(?!\s+INTO\b)|REINDEX|ATTACH|DETACH)\b/i;
+
     this.db.exec = ((sql: string) => {
       this.assertTransactionHealthy();
-      return this.rawExec(sql);
+      const res = this.rawExec(sql);
+      if (MUTATING_EXEC_RE.test(sql)) {
+        this.writeGeneration += 1;
+      }
+      return res;
     }) as DatabaseSync["exec"];
 
     this.db.prepare = ((sql: string) => {
       this.assertTransactionHealthy();
       const stmt = this.rawPrepare(sql);
+      const isMutatingSql = MUTATING_EXEC_RE.test(sql);
       const origRun = stmt.run.bind(stmt);
       const origGet = stmt.get.bind(stmt);
       const origAll = stmt.all.bind(stmt);
       const origIterate = stmt.iterate.bind(stmt);
       stmt.run = ((...args: Parameters<typeof stmt.run>) => {
         this.assertTransactionHealthy();
-        return origRun(...args);
+        const res = origRun(...args);
+        if (isMutatingSql || Number(res.changes) > 0) {
+          this.writeGeneration += 1;
+        }
+        return res;
       }) as typeof stmt.run;
       stmt.get = ((...args: Parameters<typeof stmt.get>) => {
         this.assertTransactionHealthy();
@@ -2900,6 +2913,23 @@ export class SqliteConnection {
       }) as typeof stmt.iterate;
       return stmt;
     }) as DatabaseSync["prepare"];
+  }
+
+  /**
+   * Monotonic fingerprint combining in-process writes and SQLite's cross-connection `data_version`
+   * so unchanged databases can safely deduplicate rapid back-to-back backups.
+   */
+  getChangeFingerprint(): string {
+    let dataVersion = 0;
+    try {
+      const row = this.rawPrepare("PRAGMA data_version;").get() as
+        | { data_version?: number }
+        | undefined;
+      dataVersion = Number(row?.data_version ?? 0);
+    } catch {
+      // Ignore pragma errors on exotic handles
+    }
+    return `${this.writeGeneration}:${dataVersion}`;
   }
 
   private isInSqliteTransaction(): boolean {

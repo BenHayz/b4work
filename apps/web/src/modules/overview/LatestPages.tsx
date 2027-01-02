@@ -2,6 +2,7 @@ import type { LinkedPageSummary, Space } from "@b4work/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Calendar, FileText, Plus } from "lucide-react";
+import { useRef } from "react";
 import { api } from "../../lib/api.ts";
 import { shortMoment } from "../../lib/date.ts";
 import { UNTITLED } from "../../lib/pages.ts";
@@ -26,12 +27,16 @@ export function LatestPages(props: {
     params: { slug: space.slug },
     search: { view: "pages", page: page.id },
   });
+  const startingRef = useRef(false);
   const start = useMutation({
     mutationFn: () => api.createPage({ title: UNTITLED, contentMd: "", spaceId: space.id }),
     onSuccess: ({ page }) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.pagesPrefix });
       void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
       void navigate(pageAt(page));
+    },
+    onError: () => {
+      startingRef.current = false;
     },
   });
   return (
@@ -42,7 +47,11 @@ export function LatestPages(props: {
         <button
           type="button"
           disabled={start.isPending}
-          onClick={() => start.mutate()}
+          onClick={(event) => {
+            if (event.detail > 1 || startingRef.current || start.isPending) return;
+            startingRef.current = true;
+            start.mutate();
+          }}
           className={QUIET_BUTTON}
         >
           <Plus className="h-3.5 w-3.5" />

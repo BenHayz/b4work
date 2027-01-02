@@ -195,7 +195,7 @@ export function agentConnections(server: AgentServer, place: AgentPlace = thisPl
       if (state.status === "other" && !options.replace) {
         throw new B4WorkError(
           "CONFLICT",
-          `${agent.name} works with the B4Work in ${state.otherDataDir}. B4Work left its settings as they were.`,
+          `${agent.name}: already connected to the B4Work in ${state.otherDataDir}. B4Work left those settings as they were.`,
           { otherDataDir: state.otherDataDir },
         );
       }
@@ -208,7 +208,7 @@ export function agentConnections(server: AgentServer, place: AgentPlace = thisPl
       if (state.status === "other" && !options.replace) {
         throw new B4WorkError(
           "CONFLICT",
-          `${agent.name} works with the B4Work in ${state.otherDataDir}, not this one. B4Work left its settings as they were.`,
+          `${agent.name}: connected to the B4Work in ${state.otherDataDir}, not this one. B4Work left those settings as they were.`,
           { otherDataDir: state.otherDataDir },
         );
       }

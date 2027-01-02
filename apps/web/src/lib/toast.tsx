@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { BidiSentence } from "../ui/BidiText.tsx";
@@ -55,14 +56,31 @@ export function useToast(): ToastBus {
 
 export function ToastProvider(props: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const hoveredIdsRef = useRef(new Set<string>());
+  const focusedIdsRef = useRef(new Set<string>());
+  const timersByIdRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
-  const dismiss = useCallback((id: string) => {
-    setToasts((prev) => {
-      const removed = prev.find((t) => t.id === id);
-      removed?.onDismiss?.();
-      return prev.filter((t) => t.id !== id);
-    });
+  const clearToastTracking = useCallback((id: string) => {
+    hoveredIdsRef.current.delete(id);
+    focusedIdsRef.current.delete(id);
+    const timer = timersByIdRef.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timersByIdRef.current.delete(id);
+    }
   }, []);
+
+  const dismiss = useCallback(
+    (id: string) => {
+      clearToastTracking(id);
+      setToasts((prev) => {
+        const removed = prev.find((t) => t.id === id);
+        removed?.onDismiss?.();
+        return prev.filter((t) => t.id !== id);
+      });
+    },
+    [clearToastTracking],
+  );
 
   const push = useCallback((toast: Omit<ToastItem, "id">) => {
     pushToast(toast);
@@ -73,29 +91,35 @@ export function ToastProvider(props: { children: ReactNode }) {
   const bus = useMemo<ToastBus>(() => ({ push }), [push]);
 
   useEffect(() => {
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-    /** Takes a message away once people could see it for this long. */
+    const timersById = timersByIdRef.current;
+    const isPaused = () =>
+      isCovered() || hoveredIdsRef.current.size > 0 || focusedIdsRef.current.size > 0;
+    /** Takes a message away once people could see it without hovering or focusing on it. */
     const countDown = (id: string, leftMs: number) => {
       const timer = setTimeout(() => {
-        timers.delete(timer);
-        const stillMs = isCovered() ? leftMs : leftMs - TICK_MS;
+        timersById.delete(id);
+        const stillMs = isPaused() ? leftMs : leftMs - TICK_MS;
         if (stillMs > 0) countDown(id, stillMs);
         else dismiss(id);
       }, TICK_MS);
-      timers.add(timer);
+      timersById.set(id, timer);
     };
     const handler = (toast: ToastItem) => {
       setToasts((prev) => {
         const kept: ToastItem[] = [];
         for (const existing of prev) {
           if (toast.topic && existing.topic === toast.topic) {
+            clearToastTracking(existing.id);
             existing.onDismiss?.();
           } else {
             kept.push(existing);
           }
         }
         const dropped = kept.length > 3 ? kept.slice(0, kept.length - 3) : [];
-        for (const old of dropped) old.onDismiss?.();
+        for (const old of dropped) {
+          clearToastTracking(old.id);
+          old.onDismiss?.();
+        }
         return [...kept.slice(-3), toast];
       });
       const shortestMs = toast.tone === "error" || toast.actionLabel ? 6000 : 4500;
@@ -104,10 +128,12 @@ export function ToastProvider(props: { children: ReactNode }) {
     listeners.add(handler);
     return () => {
       listeners.delete(handler);
-      for (const t of timers) clearTimeout(t);
-      timers.clear();
+      for (const t of timersById.values()) clearTimeout(t);
+      timersById.clear();
+      hoveredIdsRef.current.clear();
+      focusedIdsRef.current.clear();
     };
-  }, [dismiss]);
+  }, [dismiss, clearToastTracking]);
 
   return (
     <ToastContext.Provider value={bus}>
@@ -117,9 +143,30 @@ export function ToastProvider(props: { children: ReactNode }) {
         className="pointer-events-none fixed inset-x-3 bottom-4 z-50 flex flex-col gap-2 sm:inset-x-auto sm:right-4 sm:w-full sm:max-w-sm"
       >
         {toasts.map((toast) => (
+          // biome-ignore lint/a11y/noStaticElementInteractions: pauses auto-dismiss on hover/focus (WCAG 2.2.1); actions inside are native buttons
           <div
             key={toast.id}
             role={toast.tone === "error" ? "alert" : "status"}
+            onMouseEnter={() => {
+              hoveredIdsRef.current.add(toast.id);
+            }}
+            onMouseLeave={() => {
+              hoveredIdsRef.current.delete(toast.id);
+            }}
+            onPointerEnter={() => {
+              hoveredIdsRef.current.add(toast.id);
+            }}
+            onPointerLeave={() => {
+              hoveredIdsRef.current.delete(toast.id);
+            }}
+            onFocus={() => {
+              focusedIdsRef.current.add(toast.id);
+            }}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                focusedIdsRef.current.delete(toast.id);
+              }
+            }}
             className={`pointer-events-auto flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm shadow-lg ${
               toast.tone === "error"
                 ? "border-danger/50 bg-surface-card text-red-200"
