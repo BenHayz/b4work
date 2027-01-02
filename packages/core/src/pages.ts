@@ -74,7 +74,7 @@ export function isPagesEnabledForScope(ctx: CoreContext, spaceId: string | null)
   return isModuleEnabledForScope(ctx, "pages", spaceId);
 }
 
-function buildAgentSpaceScopeSql(
+export function buildAgentSpaceScopeSql(
   col: string,
   scope?: AgentSpaceScope | null,
 ): { sql: string; params: string[] } {
@@ -94,6 +94,67 @@ function buildAgentSpaceScopeSql(
     sql: `AND (${col} IS NULL OR ${col} IN (${placeholders}))`,
     params: [...allowedSpaceIds],
   };
+}
+
+/**
+ * Builds a SQL predicate restricting `column` (e.g. `p.space_id`) to Spaces where the `pages`
+ * module is effectively enabled (plus `IS NULL` when global mode is `"enabled"`).
+ */
+export function buildEnabledPagesSpaceSql(
+  ctx: CoreContext,
+  column: string,
+  options: { includeArchivedSpaces?: boolean } = {},
+): { empty: boolean; sql: string; params: string[] } {
+  const cfgRows = ctx.conn.db
+    .prepare("SELECT * FROM module_configs WHERE module_id = 'pages'")
+    .all() as unknown as ModuleConfigRow[];
+  const globalConfigs: ModuleConfigRecord[] = [];
+  const spaceConfigsById = new Map<string, ModuleConfigRecord[]>();
+  for (const row of cfgRows) {
+    const rec = mapModuleConfigRow(row);
+    if (rec.spaceId === null) globalConfigs.push(rec);
+    else {
+      const list = spaceConfigsById.get(rec.spaceId) ?? [];
+      list.push(rec);
+      spaceConfigsById.set(rec.spaceId, list);
+    }
+  }
+  const globalPagesState = resolveEffectiveModules(globalConfigs).find(
+    (m) => m.manifest.id === "pages",
+  );
+  const globalMode = globalPagesState?.globalMode ?? "disabled";
+  if (globalMode === "disabled") {
+    return { empty: true, sql: "AND 1 = 0", params: [] };
+  }
+  const includeGlobal = globalMode === "enabled";
+  const activeSpaces = ctx.conn.db
+    .prepare(
+      options.includeArchivedSpaces
+        ? "SELECT id, template FROM spaces WHERE deleted_at IS NULL"
+        : "SELECT id, template FROM spaces WHERE deleted_at IS NULL AND archived_at IS NULL",
+    )
+    .all() as Array<{ id: string; template: SpaceTemplate }>;
+  const enabledSpaceIds: string[] = [];
+  for (const sp of activeSpaces) {
+    const spEnabled = resolveEffectiveModules(globalConfigs, {
+      spaceTemplate: sp.template,
+      spaceConfigs: spaceConfigsById.get(sp.id) ?? [],
+    }).some((m) => m.manifest.id === "pages" && m.effectiveEnabled);
+    if (spEnabled) enabledSpaceIds.push(sp.id);
+  }
+  const scopeClauses: string[] = [];
+  const params: string[] = [];
+  if (includeGlobal) {
+    scopeClauses.push(`${column} IS NULL`);
+  }
+  if (enabledSpaceIds.length > 0) {
+    scopeClauses.push(`${column} IN (${enabledSpaceIds.map(() => "?").join(", ")})`);
+    params.push(...enabledSpaceIds);
+  }
+  if (scopeClauses.length === 0) {
+    return { empty: true, sql: "AND 1 = 0", params: [] };
+  }
+  return { empty: false, sql: `AND (${scopeClauses.join(" OR ")})`, params };
 }
 
 /**
@@ -214,61 +275,18 @@ function buildPageFilterClauses(
     }
   } else {
     // Push module visibility into SQL BEFORE LIMIT/OFFSET so total/hasMore are exact in O(1) queries!
-    const cfgRows = ctx.conn.db
-      .prepare("SELECT * FROM module_configs WHERE module_id = 'pages'")
-      .all() as unknown as ModuleConfigRow[];
-    const globalConfigs: ModuleConfigRecord[] = [];
-    const spaceConfigsById = new Map<string, ModuleConfigRecord[]>();
-    for (const row of cfgRows) {
-      const rec = mapModuleConfigRow(row);
-      if (rec.spaceId === null) globalConfigs.push(rec);
-      else {
-        const list = spaceConfigsById.get(rec.spaceId) ?? [];
-        list.push(rec);
-        spaceConfigsById.set(rec.spaceId, list);
-      }
-    }
-    const globalPagesState = resolveEffectiveModules(globalConfigs).find(
-      (m) => m.manifest.id === "pages",
-    );
-    const globalMode = globalPagesState?.globalMode ?? "disabled";
-    if (globalMode === "disabled") {
-      return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
-    }
-    const includeGlobal = globalMode === "enabled";
     const includeArchivedSpaces =
       filter.includeArchivedSpaces === true ||
       Boolean(filter.q?.trim()) ||
       filter.idPrefix !== undefined ||
       filter.linkedItemId !== undefined ||
       filter.titleExact !== undefined;
-    const activeSpaces = ctx.conn.db
-      .prepare(
-        includeArchivedSpaces
-          ? "SELECT id, template FROM spaces WHERE deleted_at IS NULL"
-          : "SELECT id, template FROM spaces WHERE deleted_at IS NULL AND archived_at IS NULL",
-      )
-      .all() as Array<{ id: string; template: SpaceTemplate }>;
-    const enabledSpaceIds: string[] = [];
-    for (const sp of activeSpaces) {
-      const spEnabled = resolveEffectiveModules(globalConfigs, {
-        spaceTemplate: sp.template,
-        spaceConfigs: spaceConfigsById.get(sp.id) ?? [],
-      }).some((m) => m.manifest.id === "pages" && m.effectiveEnabled);
-      if (spEnabled) enabledSpaceIds.push(sp.id);
-    }
-    const scopeClauses: string[] = [];
-    if (includeGlobal) {
-      scopeClauses.push("p.space_id IS NULL");
-    }
-    if (enabledSpaceIds.length > 0) {
-      scopeClauses.push(`p.space_id IN (${enabledSpaceIds.map(() => "?").join(", ")})`);
-      params.push(...enabledSpaceIds);
-    }
-    if (scopeClauses.length === 0) {
+    const enabledPages = buildEnabledPagesSpaceSql(ctx, "p.space_id", { includeArchivedSpaces });
+    if (enabledPages.empty) {
       return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
     }
-    clauses.push(`(${scopeClauses.join(" OR ")})`);
+    clauses.push(enabledPages.sql.slice(4));
+    params.push(...enabledPages.params);
   }
 
   if (filter.agentSpaceScope !== undefined) {
@@ -450,15 +468,95 @@ export function listPages(ctx: CoreContext, filter: ListPagesFilter = {}): Page[
 }
 
 /**
- * Extracts complete pure-ASCII alphanumeric tokens (len >= 2) after splitting on full Unicode
- * word boundaries so accented words like "café" NEVER produce truncated prefixes like "caf"
- * that would cause FTS5 false negatives! Falls back to LIKE scan when empty.
+ * Extracts complete pure-ASCII alphanumeric tokens (len >= 2) after NFC normalization and splitting
+ * on full Unicode word boundaries (including combining marks `\p{M}`) so accented words in either
+ * NFC ("café") or NFD ("Mu\u0308ller") NEVER produce truncated fragments like "caf", "mu", or
+ * "ller" that would cause FTS5 false negatives! Falls back to LIKE scan when empty.
  */
 function extractSafeFtsBacklinkTokens(targetNorm: string): string[] {
-  const words = targetNorm.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
+  const words = targetNorm
+    .normalize("NFC")
+    .split(/[^\p{L}\p{N}\p{M}]+/u)
+    .filter((w) => w.length >= 2);
   return Array.from(new Set(words.filter((w) => /^[a-z0-9]{2,}$/.test(w))))
     .sort((a, b) => b.length - a.length)
     .slice(0, 4);
+}
+
+/**
+ * Builds a sound FTS5 pre-filter query for `[[targetNorm]]` in `column`:
+ * - Pure-ASCII multi-word titles use an exact FTS5 phrase (`col : "w1 w2 ..."`), eliminating
+ *   coarse false positives where the words appear far apart in unrelated prose.
+ * - Single-word or mixed Unicode/ASCII titles fall back to complete safe ASCII token AND queries,
+ *   or `null` (triggering LIKE scan) when no safe ASCII tokens exist.
+ */
+function buildSafeFtsBacklinkQuery(column: string, targetNorm: string): string | null {
+  const nfc = targetNorm.normalize("NFC");
+  if (/^[\x20-\x7e]+$/.test(nfc)) {
+    const phraseWords = nfc.split(/[^a-z0-9]+/).filter(Boolean);
+    if (phraseWords.length >= 2) {
+      return `${column} : "${phraseWords.slice(0, 8).join(" ")}"`;
+    }
+  }
+  const tokens = extractSafeFtsBacklinkTokens(nfc);
+  if (tokens.length === 0) return null;
+  return tokens.map((t) => `${column} : "${t}"`).join(" AND ");
+}
+
+/**
+ * Pushes same-Space title-resolution disambiguation into SQL so candidate backlink queries skip
+ * Spaces whose `[[Title]]` resolves to a different page with the same title.
+ */
+function buildBacklinkTargetSpaceSql(
+  col: string,
+  pageId: string,
+  pageSpaceId: string | null,
+  targetCandidates: ReadonlyArray<{ id: string; spaceId: string | null; title: string }>,
+  resolveLinkTarget: (
+    sourceSpaceId: string | null,
+    normalizedTarget: string,
+  ) => { id: string; spaceId: string | null; title: string } | null,
+  targetNorm: string,
+): { empty: boolean; sql: string; params: string[] } {
+  if (targetCandidates.length === 0) {
+    return { empty: true, sql: "AND 1 = 0", params: [] };
+  }
+  const globalWinner = targetCandidates[0];
+  if (globalWinner && globalWinner.id !== pageId) {
+    if (resolveLinkTarget(pageSpaceId, targetNorm)?.id !== pageId) {
+      return { empty: true, sql: "AND 1 = 0", params: [] };
+    }
+    if (pageSpaceId === null) {
+      return { empty: false, sql: `AND ${col} IS NULL`, params: [] };
+    }
+    return { empty: false, sql: `AND ${col} = ?`, params: [pageSpaceId] };
+  }
+  const shadowedSpaceIds: string[] = [];
+  let shadowsNull = false;
+  const seenSpaces = new Set<string | null>();
+  for (const candidate of targetCandidates) {
+    if (seenSpaces.has(candidate.spaceId)) continue;
+    seenSpaces.add(candidate.spaceId);
+    if (resolveLinkTarget(candidate.spaceId, targetNorm)?.id !== pageId) {
+      if (candidate.spaceId === null) shadowsNull = true;
+      else shadowedSpaceIds.push(candidate.spaceId);
+    }
+  }
+  const clauses: string[] = [];
+  if (shadowsNull) {
+    clauses.push(`${col} IS NOT NULL`);
+  }
+  if (shadowedSpaceIds.length > 0) {
+    const ph = shadowedSpaceIds.map(() => "?").join(", ");
+    clauses.push(
+      shadowsNull ? `${col} NOT IN (${ph})` : `(${col} IS NULL OR ${col} NOT IN (${ph}))`,
+    );
+  }
+  return {
+    empty: false,
+    sql: clauses.length > 0 ? `AND ${clauses.join(" AND ")}` : "",
+    params: shadowedSpaceIds,
+  };
 }
 
 export function getPageBacklinks(
@@ -483,25 +581,31 @@ export function getPageBacklinks(
 
   const pageScopeSql = buildAgentSpaceScopeSql("p.space_id", options.agentSpaceScope);
   const itemScopeSql = buildAgentSpaceScopeSql("i.space_id", options.agentSpaceScope);
+  const enabledPagesSql = buildEnabledPagesSpaceSql(ctx, "p.space_id", {
+    includeArchivedSpaces: true,
+  });
 
   // Build active, module-enabled title resolution table (same Space wins first)
   // used for BOTH outgoing link resolution AND accurate cross-Space incoming backlink resolution!
-  const allPageTitles = ctx.conn.db
-    .prepare(
-      `SELECT p.id, p.space_id, p.title, p.updated_at
-       FROM pages p
-       LEFT JOIN spaces s ON s.id = p.space_id
-       WHERE p.deleted_at IS NULL
-         AND (p.space_id IS NULL OR s.deleted_at IS NULL)
-         ${pageScopeSql.sql}
-       ORDER BY CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC, p.updated_at DESC, p.id ASC`,
-    )
-    .all(...pageScopeSql.params) as Array<{
-    id: string;
-    space_id: string | null;
-    title: string;
-    updated_at: string;
-  }>;
+  const allPageTitles = enabledPagesSql.empty
+    ? []
+    : (ctx.conn.db
+        .prepare(
+          `SELECT p.id, p.space_id, p.title, p.updated_at
+           FROM pages p
+           LEFT JOIN spaces s ON s.id = p.space_id
+           WHERE p.deleted_at IS NULL
+             AND (p.space_id IS NULL OR s.deleted_at IS NULL)
+             ${enabledPagesSql.sql}
+             ${pageScopeSql.sql}
+           ORDER BY CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC, p.updated_at DESC, p.id ASC`,
+        )
+        .all(...enabledPagesSql.params, ...pageScopeSql.params) as Array<{
+        id: string;
+        space_id: string | null;
+        title: string;
+        updated_at: string;
+      }>);
 
   const byNormTitle = new Map<
     string,
@@ -539,11 +643,31 @@ export function getPageBacklinks(
   const targetNorm = normalizeWikiTarget(page.title);
   const backlinks: PageBacklink[] = [];
   const resolveItemTitle = createItemTitleResolver(ctx, options.agentSpaceScope);
+  const targetCandidates = byNormTitle.get(targetNorm) ?? [];
+  const pageTargetScopeSql = buildBacklinkTargetSpaceSql(
+    "p.space_id",
+    page.id,
+    page.spaceId,
+    targetCandidates,
+    resolveLinkTarget,
+    targetNorm,
+  );
+  const itemTargetScopeSql = buildBacklinkTargetSpaceSql(
+    "i.space_id",
+    page.id,
+    page.spaceId,
+    targetCandidates,
+    resolveLinkTarget,
+    targetNorm,
+  );
 
-  if (targetNorm.length > 0) {
-    // Fast FTS5 pre-filter when complete pure-ASCII tokens exist; automatic LIKE fallback for
-    // accented/CJK/symbol-only titles so zero valid backlinks are ever missed!
-    const ftsTokens = extractSafeFtsBacklinkTokens(targetNorm);
+  if (targetNorm.length > 0 && !pageTargetScopeSql.empty) {
+    // Fast FTS5 pre-filter (exact phrase for multi-word pure-ASCII titles, or complete safe ASCII
+    // tokens); automatic LIKE fallback for accented/NFD/CJK/symbol-only titles so zero valid
+    // backlinks are ever missed!
+    const pageFtsQuery = buildSafeFtsBacklinkQuery("content_md", targetNorm);
+    const itemFtsQuery = buildSafeFtsBacklinkQuery("description", targetNorm);
+    const commentFtsQuery = buildSafeFtsBacklinkQuery("body", targetNorm);
     const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
     const likeTerms = Array.from(
       new Set(
@@ -560,79 +684,91 @@ export function getPageBacklinks(
     const buildLikeSql = (col: string) =>
       likeTerms.map(() => `AND LOWER(${col}) LIKE ? ESCAPE '\\'`).join("\n           ");
 
-    const refPages = (
-      ftsTokens.length > 0
-        ? ctx.conn.db
-            .prepare(
-              `SELECT p.id, p.space_id, p.kind, p.date_key, p.title, p.content_md, p.updated_at
-               FROM pages p
-               JOIN pages_fts ON pages_fts.rowid = p.rowid
-               LEFT JOIN spaces s ON s.id = p.space_id
-               WHERE p.deleted_at IS NULL
-                 AND p.id != ?
-                 AND (p.space_id IS NULL OR s.deleted_at IS NULL)
-                 ${pageScopeSql.sql}
-                 AND pages_fts MATCH ?
-                 AND p.content_md LIKE '%[[%'
-               ORDER BY p.updated_at DESC
-               LIMIT 500`,
-            )
-            .all(
-              page.id,
-              ...pageScopeSql.params,
-              ftsTokens.map((t) => `content_md : "${t}"`).join(" AND "),
-            )
-        : ctx.conn.db
-            .prepare(
-              `SELECT p.id, p.space_id, p.kind, p.date_key, p.title, p.content_md, p.updated_at
-               FROM pages p
-               LEFT JOIN spaces s ON s.id = p.space_id
-               WHERE p.deleted_at IS NULL
-                 AND p.id != ?
-                 AND (p.space_id IS NULL OR s.deleted_at IS NULL)
-                 ${pageScopeSql.sql}
-                 AND p.content_md LIKE '%[[%'
-                 ${buildLikeSql("p.content_md")}
-               ORDER BY p.updated_at DESC
-               LIMIT 500`,
-            )
-            .all(page.id, ...pageScopeSql.params, ...likeTerms)
-    ) as Array<{
-      id: string;
-      space_id: string | null;
-      kind: string;
-      date_key: string | null;
-      title: string;
-      content_md: string;
-      updated_at: string;
-    }>;
+    if (!enabledPagesSql.empty) {
+      const refPages = (
+        pageFtsQuery
+          ? ctx.conn.db
+              .prepare(
+                `SELECT p.id, p.space_id, p.kind, p.date_key, p.title, p.content_md, p.updated_at
+                 FROM pages p
+                 JOIN pages_fts ON pages_fts.rowid = p.rowid
+                 LEFT JOIN spaces s ON s.id = p.space_id
+                 WHERE p.deleted_at IS NULL
+                   AND p.id != ?
+                   AND (p.space_id IS NULL OR s.deleted_at IS NULL)
+                   ${enabledPagesSql.sql}
+                   ${pageScopeSql.sql}
+                   ${pageTargetScopeSql.sql}
+                   AND pages_fts MATCH ?
+                   AND p.content_md LIKE '%[[%'
+                 ORDER BY p.updated_at DESC`,
+              )
+              .iterate(
+                page.id,
+                ...enabledPagesSql.params,
+                ...pageScopeSql.params,
+                ...pageTargetScopeSql.params,
+                pageFtsQuery,
+              )
+          : ctx.conn.db
+              .prepare(
+                `SELECT p.id, p.space_id, p.kind, p.date_key, p.title, p.content_md, p.updated_at
+                 FROM pages p
+                 LEFT JOIN spaces s ON s.id = p.space_id
+                 WHERE p.deleted_at IS NULL
+                   AND p.id != ?
+                   AND (p.space_id IS NULL OR s.deleted_at IS NULL)
+                   ${enabledPagesSql.sql}
+                   ${pageScopeSql.sql}
+                   ${pageTargetScopeSql.sql}
+                   AND p.content_md LIKE '%[[%'
+                   ${buildLikeSql("p.content_md")}
+                 ORDER BY p.updated_at DESC`,
+              )
+              .iterate(
+                page.id,
+                ...enabledPagesSql.params,
+                ...pageScopeSql.params,
+                ...pageTargetScopeSql.params,
+                ...likeTerms,
+              )
+      ) as Iterable<{
+        id: string;
+        space_id: string | null;
+        kind: string;
+        date_key: string | null;
+        title: string;
+        content_md: string;
+        updated_at: string;
+      }>;
 
-    for (const row of refPages) {
-      if (!isPagesEnabledForScope(ctx, row.space_id)) continue;
-      if (!isSpaceInScope(row.space_id)) continue;
-      const links = extractWikiLinks(row.content_md);
-      if (
-        links.some(
-          (l) =>
-            l.normalizedTarget === targetNorm &&
-            resolveLinkTarget(row.space_id, l.normalizedTarget)?.id === page.id,
-        )
-      ) {
-        backlinks.push({
-          entityType: "page",
-          id: row.id,
-          title: row.title,
-          spaceId: row.space_id,
-          kind: row.kind as PageKind,
-          dateKey: row.date_key,
-          snippet: excerptAroundLink(row.content_md, page.title, resolveItemTitle),
-          updatedAt: row.updated_at,
-        });
+      for (const row of refPages) {
+        if (!isPagesEnabledForScope(ctx, row.space_id)) continue;
+        if (!isSpaceInScope(row.space_id)) continue;
+        const links = extractWikiLinks(row.content_md);
+        if (
+          links.some(
+            (l) =>
+              l.normalizedTarget === targetNorm &&
+              resolveLinkTarget(row.space_id, l.normalizedTarget)?.id === page.id,
+          )
+        ) {
+          backlinks.push({
+            entityType: "page",
+            id: row.id,
+            title: row.title,
+            spaceId: row.space_id,
+            kind: row.kind as PageKind,
+            dateKey: row.date_key,
+            snippet: excerptAroundLink(row.content_md, page.title, resolveItemTitle),
+            updatedAt: row.updated_at,
+          });
+        }
       }
     }
 
     const refItems = (
-      ftsTokens.length > 0
+      itemFtsQuery
         ? ctx.conn.db
             .prepare(
               `SELECT i.id, i.space_id, i.title, i.description, i.completed_at, i.updated_at
@@ -643,12 +779,12 @@ export function getPageBacklinks(
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
                  ${itemScopeSql.sql}
+                 ${itemTargetScopeSql.sql}
                  AND items_fts MATCH ?
                  AND i.description LIKE '%[[%'
-               ORDER BY i.updated_at DESC
-               LIMIT 500`,
+               ORDER BY i.updated_at DESC`,
             )
-            .all(...itemScopeSql.params, ftsTokens.map((t) => `description : "${t}"`).join(" AND "))
+            .iterate(...itemScopeSql.params, ...itemTargetScopeSql.params, itemFtsQuery)
         : ctx.conn.db
             .prepare(
               `SELECT i.id, i.space_id, i.title, i.description, i.completed_at, i.updated_at
@@ -658,13 +794,13 @@ export function getPageBacklinks(
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
                  ${itemScopeSql.sql}
+                 ${itemTargetScopeSql.sql}
                  AND i.description LIKE '%[[%'
                  ${buildLikeSql("i.description")}
-               ORDER BY i.updated_at DESC
-               LIMIT 500`,
+               ORDER BY i.updated_at DESC`,
             )
-            .all(...itemScopeSql.params, ...likeTerms)
-    ) as Array<{
+            .iterate(...itemScopeSql.params, ...itemTargetScopeSql.params, ...likeTerms)
+    ) as Iterable<{
       id: string;
       space_id: string | null;
       title: string;
@@ -699,7 +835,7 @@ export function getPageBacklinks(
 
     // Also scan active thread comments on active non-archived items (deduplicating by parent item.id)
     const refComments = (
-      ftsTokens.length > 0
+      commentFtsQuery
         ? ctx.conn.db
             .prepare(
               `SELECT c.body, c.updated_at AS comment_updated_at,
@@ -713,12 +849,12 @@ export function getPageBacklinks(
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
                  ${itemScopeSql.sql}
+                 ${itemTargetScopeSql.sql}
                  AND item_comments_fts MATCH ?
                  AND c.body LIKE '%[[%'
-               ORDER BY c.created_at DESC
-               LIMIT 500`,
+               ORDER BY c.created_at DESC`,
             )
-            .all(...itemScopeSql.params, ftsTokens.map((t) => `body : "${t}"`).join(" AND "))
+            .iterate(...itemScopeSql.params, ...itemTargetScopeSql.params, commentFtsQuery)
         : ctx.conn.db
             .prepare(
               `SELECT c.body, c.updated_at AS comment_updated_at,
@@ -731,13 +867,13 @@ export function getPageBacklinks(
                  AND i.archived_at IS NULL
                  AND (i.space_id IS NULL OR s.deleted_at IS NULL)
                  ${itemScopeSql.sql}
+                 ${itemTargetScopeSql.sql}
                  AND c.body LIKE '%[[%'
                  ${buildLikeSql("c.body")}
-               ORDER BY c.created_at DESC
-               LIMIT 500`,
+               ORDER BY c.created_at DESC`,
             )
-            .all(...itemScopeSql.params, ...likeTerms)
-    ) as Array<{
+            .iterate(...itemScopeSql.params, ...itemTargetScopeSql.params, ...likeTerms)
+    ) as Iterable<{
       body: string;
       comment_updated_at: string;
       id: string;
@@ -1315,7 +1451,9 @@ export function updatePageWithRefactor(
     const skippedClosedSpaceLinks = 0;
 
     if (targetNorm.length > 0) {
-      const ftsTokens = extractSafeFtsBacklinkTokens(targetNorm);
+      const pageFtsQuery = buildSafeFtsBacklinkQuery("content_md", targetNorm);
+      const itemFtsQuery = buildSafeFtsBacklinkQuery("description", targetNorm);
+      const commentFtsQuery = buildSafeFtsBacklinkQuery("body", targetNorm);
       const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
       const likeTerms = Array.from(
         new Set(
@@ -1338,7 +1476,7 @@ export function updatePageWithRefactor(
       const itemDeletedClause = isAgent ? "AND i.deleted_at IS NULL" : "";
 
       const candidatePages = (
-        ftsTokens.length > 0
+        pageFtsQuery
           ? ctx.conn.db
               .prepare(
                 `SELECT p.id, p.title, p.space_id, p.content_md, p.deleted_at
@@ -1353,11 +1491,7 @@ export function updatePageWithRefactor(
                    AND p.content_md LIKE '%[[%'
                  ORDER BY p.updated_at DESC, p.id ASC`,
               )
-              .all(
-                existing.id,
-                ...agentPageScopeSql.params,
-                ftsTokens.map((t) => `content_md : "${t}"`).join(" AND "),
-              )
+              .all(existing.id, ...agentPageScopeSql.params, pageFtsQuery)
           : ctx.conn.db
               .prepare(
                 `SELECT p.id, p.title, p.space_id, p.content_md, p.deleted_at
@@ -1397,7 +1531,7 @@ export function updatePageWithRefactor(
 
       // Includes archived items (both humans & agents in active "change" Spaces) and trashed items (humans only)
       const candidateItems = (
-        ftsTokens.length > 0
+        itemFtsQuery
           ? ctx.conn.db
               .prepare(
                 `SELECT i.id, i.title, i.space_id, i.description, i.deleted_at
@@ -1411,10 +1545,7 @@ export function updatePageWithRefactor(
                    AND i.description LIKE '%[[%'
                  ORDER BY i.updated_at DESC, i.id ASC`,
               )
-              .all(
-                ...agentItemScopeSql.params,
-                ftsTokens.map((t) => `description : "${t}"`).join(" AND "),
-              )
+              .all(...agentItemScopeSql.params, itemFtsQuery)
           : ctx.conn.db
               .prepare(
                 `SELECT i.id, i.title, i.space_id, i.description, i.deleted_at
@@ -1452,7 +1583,7 @@ export function updatePageWithRefactor(
 
       // Includes comments on archived items (both humans & agents in active "change" Spaces) and trashed items (humans only)
       const candidateComments = (
-        ftsTokens.length > 0
+        commentFtsQuery
           ? ctx.conn.db
               .prepare(
                 `SELECT c.id, c.body, i.space_id, i.title AS item_title
@@ -1468,7 +1599,7 @@ export function updatePageWithRefactor(
                    AND c.body LIKE '%[[%'
                  ORDER BY c.created_at DESC, c.id ASC`,
               )
-              .all(...agentItemScopeSql.params, ftsTokens.map((t) => `body : "${t}"`).join(" AND "))
+              .all(...agentItemScopeSql.params, commentFtsQuery)
           : ctx.conn.db
               .prepare(
                 `SELECT c.id, c.body, i.space_id, i.title AS item_title

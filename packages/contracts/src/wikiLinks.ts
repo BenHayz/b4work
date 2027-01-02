@@ -40,7 +40,7 @@ export function wikiLinkAt(
 }
 
 export function normalizeWikiTarget(raw: string): string {
-  return raw.trim().replace(/\s+/g, " ").toLowerCase();
+  return raw.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase();
 }
 
 /** Splits `[[Page#Heading]]` into its page title and optional heading fragment. */
@@ -158,9 +158,390 @@ function scanBlockquotePrefixes(line: string): { count: number; end: number } {
   return { count, end: idx };
 }
 
+const LIST_ITEM_START_RE = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+/;
+const ATX_HEADING_START_RE = /^[ ]{0,3}#{1,6}(?:[ \t]|$)/;
+const THEMATIC_BREAK_LINE_RE = /^[ ]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const MARKDOWN_REF_LINK_DEF_RE =
+  /^[ ]{0,3}\[[^[\]\n]{1,200}\]:[ \t]*(?:<[^<>\n]*>|(?:[a-z][a-z0-9+.-]*:|\/|\.\.?\/|#)[^\s<>]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$/i;
+const AUTOLINK_START_RE = /^<(?:[a-z][a-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)>/i;
+
+function measureIndentWidth(ws: string): number {
+  let w = 0;
+  for (let i = 0; i < ws.length; i += 1) {
+    w += ws.charCodeAt(i) === 9 ? 4 - (w % 4) : 1;
+  }
+  return w;
+}
+
+function isAsciiPunctuation(code: number): boolean {
+  return (
+    (code >= 0x21 && code <= 0x2f) ||
+    (code >= 0x3a && code <= 0x40) ||
+    (code >= 0x5b && code <= 0x60) ||
+    (code >= 0x7b && code <= 0x7e)
+  );
+}
+
+function isEscapableNonPipePunctuation(code: number): boolean {
+  return (
+    (code >= 0x21 && code <= 0x2f) ||
+    (code >= 0x3a && code <= 0x40) ||
+    (code >= 0x5b && code <= 0x60) ||
+    code === 0x7b ||
+    code === 0x7d ||
+    code === 0x7e
+  );
+}
+
+function isAsciiControl(code: number): boolean {
+  return code <= 0x1f || code === 0x7f;
+}
+
+function findClosingBacktickRun(text: string, openIdx: number, tickLen: number): number {
+  const closeSeq = "`".repeat(tickLen);
+  let searchFrom = openIdx + tickLen;
+  while (searchFrom < text.length) {
+    const idx = text.indexOf(closeSeq, searchFrom);
+    if (idx === -1) return -1;
+    const beforeOk = idx === 0 || text[idx - 1] !== "`";
+    const afterOk = idx + tickLen >= text.length || text[idx + tickLen] !== "`";
+    if (beforeOk && afterOk) return idx;
+    searchFrom = idx + 1;
+  }
+  return -1;
+}
+
+function restoreProtectedTokens(text: string, tokens: readonly string[]): string {
+  if (tokens.length === 0 || !text.includes("\u0000")) return text;
+  let result = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = text.indexOf("\u0000", cursor);
+    if (start === -1) {
+      result += text.slice(cursor);
+      break;
+    }
+    const end = text.indexOf("\u0000", start + 1);
+    if (end === -1) {
+      result += text.slice(cursor);
+      break;
+    }
+    result += text.slice(cursor, start);
+    const idx = Number(text.slice(start + 1, end));
+    result += Number.isInteger(idx) ? (tokens[idx] ?? "") : "";
+    cursor = end + 1;
+  }
+  return result;
+}
+
+function maskSpanPreservingNewlines(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    out += ch === "\n" || ch === "\r" ? ch : " ";
+  }
+  return out;
+}
+
 /**
- * Strips CommonMark fenced code blocks (preserving exact 1-to-1 line count so callers like
- * `extractMarkdownHeadings` keep accurate line numbers and preserve inline code inside headings).
+ * Given `block[openParenIdx] === "("`, returns the index of the matching closing `)` of a
+ * CommonMark inline link/image destination `(dest "optional title")`, or `-1` if invalid.
+ */
+function scanMarkdownLinkDestination(
+  block: string,
+  openParenIdx: number,
+  lastParenIdx: number,
+): number {
+  if (openParenIdx >= lastParenIdx) return -1;
+  const maxEnd = Math.min(block.length, lastParenIdx + 1, openParenIdx + 2048);
+  let p = openParenIdx + 1;
+
+  const skipOptionalWs = () => {
+    while (p < maxEnd && (block[p] === " " || block[p] === "\t")) p += 1;
+    if (p < maxEnd && (block[p] === "\n" || block[p] === "\r")) {
+      if (block[p] === "\r" && block[p + 1] === "\n") p += 2;
+      else p += 1;
+      while (p < maxEnd && (block[p] === " " || block[p] === "\t")) p += 1;
+    }
+  };
+
+  skipOptionalWs();
+  if (p >= maxEnd) return -1;
+  if (block[p] === ")") return p;
+
+  let hadDestination = false;
+  if (block[p] === "<") {
+    p += 1;
+    while (p < maxEnd) {
+      const ch = block[p] ?? "";
+      if (ch === "\\" && p + 1 < maxEnd && isAsciiPunctuation(block.charCodeAt(p + 1))) {
+        p += 2;
+        continue;
+      }
+      if (ch === ">") {
+        p += 1;
+        hadDestination = true;
+        break;
+      }
+      if (ch === "<" || ch === "\n" || ch === "\r") return -1;
+      p += 1;
+    }
+    if (!hadDestination) return -1;
+  } else {
+    let parenDepth = 0;
+    const destStart = p;
+    while (p < maxEnd) {
+      const code = block.charCodeAt(p);
+      const ch = block[p] ?? "";
+      if (ch === "\\" && p + 1 < maxEnd && isAsciiPunctuation(block.charCodeAt(p + 1))) {
+        p += 2;
+        continue;
+      }
+      if (ch === " " || ch === "\t" || isAsciiControl(code)) break;
+      if (ch === "(") {
+        parenDepth += 1;
+        if (parenDepth > 32) return -1;
+      } else if (ch === ")") {
+        if (parenDepth === 0) return p;
+        parenDepth -= 1;
+      }
+      p += 1;
+    }
+    if (parenDepth !== 0 || p === destStart) return -1;
+    hadDestination = true;
+  }
+
+  const wsStart = p;
+  skipOptionalWs();
+  if (p >= maxEnd) return -1;
+  if (block[p] === ")") return p;
+
+  if (p === wsStart) return -1;
+  const openQuote = block[p];
+  if (openQuote === '"' || openQuote === "'" || openQuote === "(") {
+    const closeQuote = openQuote === "(" ? ")" : openQuote;
+    p += 1;
+    while (p < maxEnd) {
+      const ch = block[p] ?? "";
+      if (ch === "\\" && p + 1 < maxEnd && isAsciiPunctuation(block.charCodeAt(p + 1))) {
+        p += 2;
+        continue;
+      }
+      if (openQuote === "(" && ch === "(") return -1;
+      if (ch === closeQuote) {
+        p += 1;
+        skipOptionalWs();
+        return p < maxEnd && block[p] === ")" ? p : -1;
+      }
+      p += 1;
+    }
+  }
+
+  return -1;
+}
+
+/**
+ * Classifies Markdown lines into CommonMark block-code regions (top-level fences,
+ * blockquote-nested fences, list-indented fences, and 4-space indented code blocks) and
+ * inline-paragraph block boundaries so multi-line inline code spans never cross blank lines,
+ * headings, list items, or code blocks.
+ */
+function classifyMarkdownCodeLines(cleanLines: readonly string[]): {
+  isCode: boolean[];
+  startsNewBlock: boolean[];
+  isRefLinkDef: boolean[];
+  endedInFence: boolean;
+} {
+  const len = cleanLines.length;
+  const isCode = new Array<boolean>(len).fill(false);
+  const startsNewBlock = new Array<boolean>(len).fill(false);
+  const isRefLinkDef = new Array<boolean>(len).fill(false);
+
+  let activeFenceChar: "`" | "~" | null = null;
+  let activeFenceLen = 0;
+  let activeFenceBqCount = 0;
+  let activeFenceListIndent = 0;
+  const listContentIndents: number[] = [];
+  let prevBqCount = 0;
+  let prevWasBlank = true;
+  let inIndentedCode = false;
+  let prevWasSingleLineBlock = false;
+
+  for (let idx = 0; idx < len; idx += 1) {
+    const cleanLine = cleanLines[idx] ?? "";
+    const { count: bqCount, end: bqEnd } = scanBlockquotePrefixes(cleanLine);
+    const rest = bqEnd === 0 ? cleanLine : cleanLine.slice(bqEnd);
+
+    if (prevWasSingleLineBlock) {
+      startsNewBlock[idx] = true;
+      prevWasSingleLineBlock = false;
+    }
+
+    if (activeFenceChar !== null) {
+      if (bqCount < activeFenceBqCount) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+        activeFenceBqCount = 0;
+        activeFenceListIndent = 0;
+        listContentIndents.length = 0;
+        prevWasBlank = true;
+        inIndentedCode = false;
+        startsNewBlock[idx] = true;
+        // Fall through to classify this line normally outside the closed blockquote fence
+      } else {
+        const leadWs = /^([ \t]*)/.exec(rest)?.[1] ?? "";
+        const indentWidth = measureIndentWidth(leadWs);
+        const afterIndent = rest.slice(leadWs.length);
+        const closeMatch = /^(`{3,}|~{3,})[ \t]*$/.exec(afterIndent);
+        const isValidClosingIndent =
+          activeFenceListIndent === 0 ? indentWidth <= 3 : indentWidth <= activeFenceListIndent + 3;
+        if (
+          isValidClosingIndent &&
+          closeMatch?.[1] &&
+          closeMatch[1][0] === activeFenceChar &&
+          closeMatch[1].length >= activeFenceLen
+        ) {
+          activeFenceChar = null;
+          activeFenceLen = 0;
+          activeFenceBqCount = 0;
+          activeFenceListIndent = 0;
+          isCode[idx] = true;
+          prevBqCount = bqCount;
+          continue;
+        }
+        if (
+          activeFenceListIndent > 0 &&
+          afterIndent.length > 0 &&
+          indentWidth < activeFenceListIndent
+        ) {
+          activeFenceChar = null;
+          activeFenceLen = 0;
+          activeFenceBqCount = 0;
+          activeFenceListIndent = 0;
+          startsNewBlock[idx] = true;
+          // Fall through to classify this dedented line outside the list-indented fence
+        } else {
+          isCode[idx] = true;
+          prevBqCount = bqCount;
+          continue;
+        }
+      }
+    }
+
+    if (bqCount !== prevBqCount) {
+      listContentIndents.length = 0;
+      prevWasBlank = true;
+      inIndentedCode = false;
+      startsNewBlock[idx] = true;
+    }
+    prevBqCount = bqCount;
+
+    if (rest.trim().length === 0) {
+      prevWasBlank = true;
+      startsNewBlock[idx] = true;
+      prevWasSingleLineBlock = true;
+      continue;
+    }
+
+    const leadWs = /^([ \t]*)/.exec(rest)?.[1] ?? "";
+    const indentWidth = measureIndentWidth(leadWs);
+    while (
+      listContentIndents.length > 0 &&
+      indentWidth < (listContentIndents[listContentIndents.length - 1] ?? 0)
+    ) {
+      listContentIndents.pop();
+    }
+
+    const activeListIndent = listContentIndents[listContentIndents.length - 1] ?? 0;
+    const relativeIndent = indentWidth - activeListIndent;
+
+    if ((prevWasBlank || inIndentedCode) && relativeIndent >= 4) {
+      inIndentedCode = true;
+      prevWasBlank = false;
+      startsNewBlock[idx] = true;
+      isCode[idx] = true;
+      continue;
+    }
+    inIndentedCode = false;
+
+    const afterIndent = rest.slice(leadWs.length);
+    if (relativeIndent >= 0 && relativeIndent <= 3) {
+      const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(afterIndent);
+      if (openMatch?.[1]) {
+        const marker = openMatch[1];
+        const info = openMatch[2] ?? "";
+        const ch = marker[0] as "`" | "~";
+        if (ch === "~" || !info.includes("`")) {
+          activeFenceChar = ch;
+          activeFenceLen = marker.length;
+          activeFenceBqCount = bqCount;
+          activeFenceListIndent = activeListIndent;
+          prevWasBlank = false;
+          startsNewBlock[idx] = true;
+          isCode[idx] = true;
+          continue;
+        }
+      }
+    }
+
+    const listStart = relativeIndent < 4 ? LIST_ITEM_START_RE.exec(rest) : null;
+    if (listStart) {
+      const contentCol = measureIndentWidth(listStart[0]);
+      listContentIndents.push(contentCol);
+      startsNewBlock[idx] = true;
+      const afterMarker = rest.slice(listStart[0].length);
+      const afterMarkerWs = /^([ \t]*)/.exec(afterMarker)?.[1] ?? "";
+      if (measureIndentWidth(afterMarkerWs) <= 3) {
+        const markerOpen = /^(`{3,}|~{3,})(.*)$/.exec(afterMarker.slice(afterMarkerWs.length));
+        if (markerOpen?.[1]) {
+          const marker = markerOpen[1];
+          const info = markerOpen[2] ?? "";
+          const ch = marker[0] as "`" | "~";
+          if (ch === "~" || !info.includes("`")) {
+            activeFenceChar = ch;
+            activeFenceLen = marker.length;
+            activeFenceBqCount = bqCount;
+            activeFenceListIndent = contentCol;
+            prevWasBlank = false;
+            isCode[idx] = true;
+            continue;
+          }
+        }
+      }
+      prevWasBlank = false;
+      continue;
+    }
+
+    if (activeListIndent === 0) {
+      listContentIndents.length = 0;
+    }
+
+    if (
+      relativeIndent <= 3 &&
+      (ATX_HEADING_START_RE.test(afterIndent) || THEMATIC_BREAK_LINE_RE.test(afterIndent))
+    ) {
+      startsNewBlock[idx] = true;
+      prevWasSingleLineBlock = true;
+    } else if (relativeIndent <= 3 && MARKDOWN_REF_LINK_DEF_RE.test(rest)) {
+      startsNewBlock[idx] = true;
+      prevWasSingleLineBlock = true;
+      isRefLinkDef[idx] = true;
+    }
+
+    prevWasBlank = false;
+  }
+
+  return {
+    isCode,
+    startsNewBlock,
+    isRefLinkDef,
+    endedInFence: activeFenceChar !== null,
+  };
+}
+
+/**
+ * Strips CommonMark fenced code blocks (including list-indented and blockquote-nested fences),
+ * preserving exact 1-to-1 line count for callers such as trigger detection.
  */
 function stripFencedCodeBlocks(markdown: string): {
   lines: string[];
@@ -168,107 +549,166 @@ function stripFencedCodeBlocks(markdown: string): {
 } {
   const normalized = markdown.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   const lines = normalized.split("\n");
-  const outLines: string[] = [];
+  const { isCode, endedInFence } = classifyMarkdownCodeLines(lines);
+  return {
+    lines: lines.map((line, idx) => (isCode[idx] ? "" : line)),
+    endedInFence,
+  };
+}
 
-  let activeFenceChar: "`" | "~" | null = null;
-  let activeFenceLen = 0;
-  let activeBqPrefixCount = 0;
-
-  for (const line of lines) {
-    const { count: bqCount, end: bqEnd } = scanBlockquotePrefixes(line);
-    const rest = bqEnd === 0 ? line : line.slice(bqEnd);
-
-    if (activeFenceChar !== null) {
-      if (bqCount < activeBqPrefixCount) {
-        activeFenceChar = null;
-        activeFenceLen = 0;
-        activeBqPrefixCount = 0;
-        // Fall through so this line can immediately open a top-level fence (matching rewriteWikiLinks!)
-      } else {
-        const closeRe = new RegExp(`^[ ]{0,3}${activeFenceChar}{${activeFenceLen},}[ \\t]*$`);
-        if (closeRe.test(rest)) {
-          activeFenceChar = null;
-          activeFenceLen = 0;
-          activeBqPrefixCount = 0;
-        }
-        outLines.push("");
-        continue;
-      }
-    }
-
-    const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(rest);
-    if (openMatch) {
-      const marker = openMatch[1] ?? "";
-      const info = openMatch[2] ?? "";
-      const ch = marker[0] as "`" | "~";
-      if (ch === "~" || !info.includes("`")) {
-        activeFenceChar = ch;
-        activeFenceLen = marker.length;
-        activeBqPrefixCount = bqCount;
-        outLines.push("");
-        continue;
-      }
-    }
-
-    outLines.push(line);
+function stripInlineInBlock(block: string, maskLinkDestinations: boolean): string {
+  if (
+    !block.includes("`") &&
+    (!maskLinkDestinations || (!block.includes("](") && !block.includes("<")))
+  ) {
+    return block;
   }
-
-  return { lines: outLines, endedInFence: activeFenceChar !== null };
-}
-
-/**
- * Strips CommonMark fenced code blocks (including CRLF, up to 3-space indents,
- * blockquote-prefixed fences, and longer closing fences — while ignoring single-line
- * inline triple-backtick spans) and inline code spans so code examples never trigger
- * false `[[Wiki-Links]]`.
- */
-export function stripCodeRegions(markdown: string): string {
-  const { lines } = stripFencedCodeBlocks(markdown);
-  return lines.map((line) => stripInlineCodeFromLine(line)).join("\n");
-}
-
-function stripInlineCodeFromLine(line: string): string {
-  if (!line.includes("`")) return line;
+  const len = block.length;
+  const lastParenIdx = maskLinkDestinations ? block.lastIndexOf(")") : -1;
+  const bracketStack: number[] = [];
   let out = "";
   let i = 0;
-  while (i < line.length) {
-    if (line[i] === "`") {
+
+  while (i < len) {
+    const ch = block[i] ?? "";
+    if (ch === "\\" && i + 1 < len && isAsciiPunctuation(block.charCodeAt(i + 1))) {
+      out += block.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
+    if (ch === "`") {
       let tickLen = 0;
-      while (i + tickLen < line.length && line[i + tickLen] === "`") {
-        tickLen += 1;
-      }
-      const closeSeq = "`".repeat(tickLen);
-      let searchFrom = i + tickLen;
-      let closeIdx = -1;
-      while (searchFrom < line.length) {
-        const idx = line.indexOf(closeSeq, searchFrom);
-        if (idx === -1) break;
-        const prevIsTick = idx > 0 && line[idx - 1] === "`";
-        const nextIsTick = idx + tickLen < line.length && line[idx + tickLen] === "`";
-        if (!prevIsTick && !nextIsTick) {
-          closeIdx = idx;
-          break;
-        }
-        searchFrom = idx + 1;
-      }
+      while (i + tickLen < len && block[i + tickLen] === "`") tickLen += 1;
+      const closeIdx = findClosingBacktickRun(block, i, tickLen);
       if (closeIdx !== -1) {
-        out += " ".repeat(closeIdx + tickLen - i);
+        out += maskSpanPreservingNewlines(block.slice(i, closeIdx + tickLen));
         i = closeIdx + tickLen;
         continue;
       }
-      out += closeSeq;
+      out += "`".repeat(tickLen);
       i += tickLen;
       continue;
     }
-    out += line[i] ?? "";
+
+    if (maskLinkDestinations) {
+      if (ch === "<") {
+        const autolink = AUTOLINK_START_RE.exec(block.slice(i, Math.min(len, i + 2048)));
+        if (autolink?.[0]) {
+          out += maskSpanPreservingNewlines(autolink[0]);
+          i += autolink[0].length;
+          continue;
+        }
+      }
+
+      if (ch === "[" && block[i + 1] === "[") {
+        if (block[i + 2] === "[") {
+          bracketStack.push(i);
+          out += "[";
+          i += 1;
+          continue;
+        }
+        const scanEnd = Math.min(len, i + 422);
+        let closePos = -1;
+        for (let j = i + 2; j + 1 < scanEnd; j += 1) {
+          const c = block[j];
+          if (c === "[" || c === "\n" || c === "\r") break;
+          if (c === "]" && block[j + 1] === "]") {
+            closePos = j;
+            break;
+          }
+        }
+        if (closePos !== -1) {
+          out += block.slice(i, closePos + 2);
+          i = closePos + 2;
+          if (block[i] === "(") {
+            const closeParen = scanMarkdownLinkDestination(block, i, lastParenIdx);
+            if (closeParen !== -1) {
+              out += maskSpanPreservingNewlines(block.slice(i, closeParen + 1));
+              i = closeParen + 1;
+            }
+          }
+          continue;
+        }
+      }
+
+      if (ch === "[") {
+        bracketStack.push(i);
+      } else if (ch === "]" && bracketStack.length > 0) {
+        bracketStack.pop();
+        if (block[i + 1] === "(") {
+          const closeParen = scanMarkdownLinkDestination(block, i + 1, lastParenIdx);
+          if (closeParen !== -1) {
+            out += "]";
+            out += maskSpanPreservingNewlines(block.slice(i + 1, closeParen + 1));
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    out += ch;
     i += 1;
   }
+
   return out;
+}
+
+function stripProtectedRegions(markdown: string, maskLinkDestinations: boolean): string {
+  const normalized = markdown.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const lines = normalized.split("\n");
+  const { isCode, startsNewBlock, isRefLinkDef } = classifyMarkdownCodeLines(lines);
+  const outLines: string[] = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    if (isCode[i] || (maskLinkDestinations && isRefLinkDef[i])) {
+      outLines.push("");
+      i += 1;
+      continue;
+    }
+    let end = i + 1;
+    while (
+      end < lines.length &&
+      !isCode[end] &&
+      !startsNewBlock[end] &&
+      !(maskLinkDestinations && isRefLinkDef[end])
+    ) {
+      end += 1;
+    }
+    const block = lines.slice(i, end).join("\n");
+    outLines.push(stripInlineInBlock(block, maskLinkDestinations));
+    i = end;
+  }
+
+  return outLines.join("\n");
+}
+
+/**
+ * Strips CommonMark fenced code blocks (top-level, blockquote-nested, and list-indented),
+ * 4-space indented code blocks, and single- or multi-line inline code spans (preserving 1-to-1
+ * line count and column offsets) so code examples never trigger false `[[Wiki-Links]]`.
+ */
+export function stripCodeRegions(markdown: string): string {
+  return stripProtectedRegions(markdown, false);
+}
+
+/**
+ * Same as `stripCodeRegions`, plus masks Markdown link/image URL destinations, autolinks, and
+ * reference link URL definitions so URLs containing `[[Title]]` never match as wiki-links.
+ */
+export function stripNonWikiLinkRegions(markdown: string): string {
+  return stripProtectedRegions(markdown, true);
+}
+
+function stripInlineCodeFromLine(line: string): string {
+  return stripInlineInBlock(line, false);
 }
 
 export function extractWikiLinks(markdown: string): ExtractedWikiLink[] {
   if (!markdown?.includes("[[")) return [];
-  const clean = stripCodeRegions(markdown);
+  const clean = stripNonWikiLinkRegions(markdown);
   const seen = new Set<string>();
   const results: ExtractedWikiLink[] = [];
   WIKI_LINK_RE.lastIndex = 0;
@@ -315,31 +755,75 @@ const hideSign = (sign: string) => String.fromCharCode(HIDDEN_SIGNS + sign.charC
 export function inPlainWords(raw: string): string {
   // Collapse whitespace linearly first, then cap length before link/markdown stripping so
   // pathological 50k-bracket lines stay sub-millisecond while wide-spaced headings stay intact.
-  const collapsed = raw.replace(/[ \t]+/g, " ").trim();
+  const withoutNul = raw.includes("\u0000") ? raw.replaceAll("\u0000", "") : raw;
+  const collapsed = withoutNul.replace(/[ \t]+/g, " ").trim();
   const bounded = collapsed.length > 1000 ? collapsed.slice(0, 1000) : collapsed;
-  return (
-    bounded
-      // Not "\|", which can be a part of a link to a page
-      .replace(/\\([!-/:-@[-`{}~])/g, (_all, sign: string) => hideSign(sign))
-      .replace(WIKI_LINK_RE, (_all, target: string, alias?: string) =>
-        (alias ?? target).replace(/\\$/, "").trim(),
-      )
-      .replaceAll("\\|", hideSign("|"))
-      .replace(/<!--.*?(?:-->|$)/g, "")
-      .replace(/!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
-      .replace(/\[([^\]\n]+)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
-      .replace(/`+([^`]+)`+/g, "$1")
-      .replace(/<((?:https?|ftp):\/\/[^\s<>]+|[^\s<>@]+@[^\s<>]+)>/g, "$1")
-      .replace(/<\/?[a-z][^<>]*>/gi, " ")
-      .replace(/(?<=\S)\*+|\*+(?=\S)|~~/g, "")
-      .replace(/(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu, "")
-      .replace(/&([a-z]+|#39);/g, (all, name: string) =>
-        Object.hasOwn(ENTITIES, name) ? (ENTITIES[name] ?? all) : all,
-      )
-      .replace(/[\ue021-\ue07e]/g, (sign) => String.fromCharCode(sign.charCodeAt(0) - HIDDEN_SIGNS))
-      .replace(/\s+/g, " ")
-      .trim()
-  );
+
+  // Protect backslash-escaped punctuation (except `\|`, which can separate `[[Target\|Alias]]`)
+  // and inline backtick code spans BEFORE wiki-link, HTML-comment, link, HTML-tag, emphasis, and
+  // entity stripping so code like `` `<span>` ``, `` `[[Page]]` ``, `` `*bold*` ``, and `` `<!--` ``
+  // stays intact.
+  const codeSpans: string[] = [];
+  let scanned = "";
+  let i = 0;
+  const len = bounded.length;
+  while (i < len) {
+    const ch = bounded[i] ?? "";
+    if (ch === "\\" && i + 1 < len && isEscapableNonPipePunctuation(bounded.charCodeAt(i + 1))) {
+      scanned += hideSign(bounded[i + 1] ?? "");
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let tickLen = 0;
+      while (i + tickLen < len && bounded[i + tickLen] === "`") tickLen += 1;
+      const closeIdx = findClosingBacktickRun(bounded, i, tickLen);
+      if (closeIdx !== -1) {
+        const inner = bounded.slice(i + tickLen, closeIdx);
+        const unwrapped =
+          inner.length >= 2 &&
+          inner.startsWith(" ") &&
+          inner.endsWith(" ") &&
+          inner.trim().length > 0
+            ? inner.slice(1, -1)
+            : inner;
+        const tokenIdx = codeSpans.length;
+        codeSpans.push(unwrapped);
+        scanned += `\u0000${tokenIdx}\u0000`;
+        i = closeIdx + tickLen;
+        continue;
+      }
+      scanned += "`".repeat(tickLen);
+      i += tickLen;
+      continue;
+    }
+    if (bounded.startsWith("<!--", i)) {
+      const endIdx = bounded.indexOf("-->", i + 4);
+      i = endIdx === -1 ? len : endIdx + 3;
+      continue;
+    }
+    scanned += ch;
+    i += 1;
+  }
+
+  const stripped = scanned
+    .replace(WIKI_LINK_RE, (_all, target: string, alias?: string) =>
+      (alias ?? target).replace(/\\$/, "").trim(),
+    )
+    .replaceAll("\\|", hideSign("|"))
+    .replace(/<!--.*?(?:-->|$)/g, "")
+    .replace(/!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
+    .replace(/\[([^\]\n]+)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
+    .replace(/<((?:https?|ftp):\/\/[^\s<>]+|[^\s<>@]+@[^\s<>]+)>/g, "$1")
+    .replace(/<\/?[a-z][^<>]*>/gi, " ")
+    .replace(/(?<=\S)\*+|\*+(?=\S)|~~/g, "")
+    .replace(/(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu, "")
+    .replace(/&([a-z]+|#39);/g, (all, name: string) =>
+      Object.hasOwn(ENTITIES, name) ? (ENTITIES[name] ?? all) : all,
+    )
+    .replace(/[\ue021-\ue07e]/g, (sign) => String.fromCharCode(sign.charCodeAt(0) - HIDDEN_SIGNS));
+
+  return restoreProtectedTokens(stripped, codeSpans).replace(/\s+/g, " ").trim();
 }
 
 function slugifyHeading(text: string): string {
@@ -663,9 +1147,11 @@ export function findActiveSlashTrigger(textBeforeCursor: string): ActiveSlashTri
 }
 
 /**
- * Code-block-aware, inline-code-aware, strictly linear O(n) `[[Wiki-Link]]` rewriter.
+ * Code-block-aware, inline-code-aware, URL-aware, strictly linear O(n) `[[Wiki-Link]]` rewriter.
  * Preserves `#Heading`, `|Alias`, escaped `\|Alias` (GFM tables), and original `\r\n` vs `\n`
- * line endings while ignoring fenced code blocks and inline backtick spans.
+ * line endings while ignoring fenced code blocks (including blockquote-nested and list-indented
+ * fences), 4-space indented code blocks, single- and multi-line inline backtick spans, autolinks,
+ * and Markdown link/image URL destinations.
  */
 export function rewriteWikiLinks(
   markdown: string,
@@ -686,105 +1172,97 @@ export function rewriteWikiLinks(
 
   // Split preserving exact line endings so CRLF files stay CRLF
   const rawLines: string[] = [];
+  const cleanLines: string[] = [];
   let start = 0;
   for (let i = 0; i < markdown.length; i += 1) {
     if (markdown.charCodeAt(i) === 10) {
-      rawLines.push(markdown.slice(start, i + 1));
+      const rawLine = markdown.slice(start, i + 1);
+      rawLines.push(rawLine);
+      cleanLines.push(rawLine.endsWith("\r\n") ? rawLine.slice(0, -2) : rawLine.slice(0, -1));
       start = i + 1;
     }
   }
-  if (start < markdown.length) rawLines.push(markdown.slice(start));
+  if (start < markdown.length) {
+    const rawLine = markdown.slice(start);
+    rawLines.push(rawLine);
+    cleanLines.push(rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine);
+  }
 
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
-  let activeBqPrefixCount = 0;
+  const { isCode, startsNewBlock, isRefLinkDef } = classifyMarkdownCodeLines(cleanLines);
   let replacements = 0;
-  const outLines: string[] = [];
+  const outChunks: string[] = [];
 
-  for (const rawLine of rawLines) {
-    const cleanForFence = rawLine.endsWith("\r\n")
-      ? rawLine.slice(0, -2)
-      : rawLine.endsWith("\n")
-        ? rawLine.slice(0, -1)
-        : rawLine;
-    const { count: bqCount, end: bqEnd } = scanBlockquotePrefixes(cleanForFence);
-    const strippedForFence = bqEnd === 0 ? cleanForFence : cleanForFence.slice(bqEnd);
-
-    // Per CommonMark, a fenced code block opened inside a blockquote closes if the blockquote ends
-    if (inFence && activeBqPrefixCount > 0 && bqCount < activeBqPrefixCount) {
-      inFence = false;
-      fenceChar = "";
-      fenceLen = 0;
-      activeBqPrefixCount = 0;
-    }
-
-    if (!inFence) {
-      const open = /^[ ]{0,3}(`{3,}|~{3,})/.exec(strippedForFence);
-      if (open?.[1]) {
-        const marker = open[1];
-        const rest = strippedForFence.slice(open[0].length);
-        if (!(marker[0] === "`" && rest.includes("`"))) {
-          inFence = true;
-          fenceChar = marker[0] ?? "`";
-          fenceLen = marker.length;
-          activeBqPrefixCount = bqCount;
-          outLines.push(rawLine);
-          continue;
-        }
-      }
-    } else {
-      const close = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(strippedForFence);
-      if (close?.[1] && close[1][0] === fenceChar && close[1].length >= fenceLen) {
-        inFence = false;
-        fenceChar = "";
-        fenceLen = 0;
-        activeBqPrefixCount = 0;
-      }
-      outLines.push(rawLine);
+  let lineIdx = 0;
+  while (lineIdx < rawLines.length) {
+    if (isCode[lineIdx] || isRefLinkDef[lineIdx]) {
+      outChunks.push(rawLines[lineIdx] ?? "");
+      lineIdx += 1;
       continue;
     }
 
-    if (!rawLine.includes("[[")) {
-      outLines.push(rawLine);
+    let blockEnd = lineIdx + 1;
+    while (
+      blockEnd < rawLines.length &&
+      !isCode[blockEnd] &&
+      !startsNewBlock[blockEnd] &&
+      !isRefLinkDef[blockEnd]
+    ) {
+      blockEnd += 1;
+    }
+
+    const block = rawLines.slice(lineIdx, blockEnd).join("");
+    lineIdx = blockEnd;
+
+    if (!block.includes("[[")) {
+      outChunks.push(block);
       continue;
     }
 
+    const lastParenIdx = block.lastIndexOf(")");
+    const bracketStack: number[] = [];
     let out = "";
     let i = 0;
-    const len = rawLine.length;
+    const len = block.length;
+
     while (i < len) {
-      // Preserve inline code spans verbatim
-      if (rawLine[i] === "`") {
+      const ch = block[i] ?? "";
+
+      // Preserve backslash-escaped ASCII punctuation verbatim
+      if (ch === "\\" && i + 1 < len && isAsciiPunctuation(block.charCodeAt(i + 1))) {
+        out += block.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+
+      // Preserve inline code spans (including multi-line spans across soft line breaks) verbatim
+      if (ch === "`") {
         let tickLen = 0;
-        while (i + tickLen < len && rawLine[i + tickLen] === "`") tickLen += 1;
-        const closeSeq = "`".repeat(tickLen);
-        let searchFrom = i + tickLen;
-        let closeIdx = -1;
-        while (searchFrom < len) {
-          const idx = rawLine.indexOf(closeSeq, searchFrom);
-          if (idx === -1) break;
-          const beforeOk = idx === 0 || rawLine[idx - 1] !== "`";
-          const afterOk = idx + tickLen >= len || rawLine[idx + tickLen] !== "`";
-          if (beforeOk && afterOk) {
-            closeIdx = idx;
-            break;
-          }
-          searchFrom = idx + 1;
-        }
+        while (i + tickLen < len && block[i + tickLen] === "`") tickLen += 1;
+        const closeIdx = findClosingBacktickRun(block, i, tickLen);
         if (closeIdx !== -1) {
-          out += rawLine.slice(i, closeIdx + tickLen);
+          out += block.slice(i, closeIdx + tickLen);
           i = closeIdx + tickLen;
           continue;
         }
-        out += closeSeq;
+        out += "`".repeat(tickLen);
         i += tickLen;
         continue;
       }
 
+      // Preserve angle-bracket autolinks verbatim
+      if (ch === "<") {
+        const autolink = AUTOLINK_START_RE.exec(block.slice(i, Math.min(len, i + 2048)));
+        if (autolink?.[0]) {
+          out += autolink[0];
+          i += autolink[0].length;
+          continue;
+        }
+      }
+
       // Match [[...]] skipping redundant leading '[' in [[[
-      if (rawLine[i] === "[" && rawLine[i + 1] === "[") {
-        if (rawLine[i + 2] === "[") {
+      if (ch === "[" && block[i + 1] === "[") {
+        if (block[i + 2] === "[") {
+          bracketStack.push(i);
           out += "[";
           i += 1;
           continue;
@@ -792,15 +1270,15 @@ export function rewriteWikiLinks(
         const scanEnd = Math.min(len, i + 422);
         let closePos = -1;
         for (let j = i + 2; j + 1 < scanEnd; j += 1) {
-          const ch = rawLine[j];
-          if (ch === "[" || ch === "\n" || ch === "\r") break;
-          if (ch === "]" && rawLine[j + 1] === "]") {
+          const c = block[j];
+          if (c === "[" || c === "\n" || c === "\r") break;
+          if (c === "]" && block[j + 1] === "]") {
             closePos = j;
             break;
           }
         }
         if (closePos !== -1) {
-          const inner = rawLine.slice(i + 2, closePos);
+          const inner = block.slice(i + 2, closePos);
           // Find first '#' or first '|' (including escaped '\|' in GFM tables)
           let suffixIdx = inner.length;
           for (let k = 0; k < inner.length; k += 1) {
@@ -831,22 +1309,44 @@ export function rewriteWikiLinks(
             const trailingWs = rawTarget.slice(rawTarget.trimEnd().length);
             out += `[[${leadingWs}${newTrimmed}${trailingWs}${suffix}]]`;
             replacements += 1;
-            i = closePos + 2;
-            continue;
+          } else {
+            out += block.slice(i, closePos + 2);
           }
-          out += rawLine.slice(i, closePos + 2);
           i = closePos + 2;
+          if (block[i] === "(") {
+            const closeParen = scanMarkdownLinkDestination(block, i, lastParenIdx);
+            if (closeParen !== -1) {
+              out += block.slice(i, closeParen + 1);
+              i = closeParen + 1;
+            }
+          }
           continue;
         }
       }
 
-      out += rawLine[i] ?? "";
+      // Preserve Markdown link/image URL destinations `[text](url)` / `![alt](url)` verbatim
+      if (ch === "[") {
+        bracketStack.push(i);
+      } else if (ch === "]" && bracketStack.length > 0) {
+        bracketStack.pop();
+        if (block[i + 1] === "(") {
+          const closeParen = scanMarkdownLinkDestination(block, i + 1, lastParenIdx);
+          if (closeParen !== -1) {
+            out += block.slice(i, closeParen + 1);
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+
+      out += ch;
       i += 1;
     }
-    outLines.push(out);
+
+    outChunks.push(out);
   }
 
-  return { content: replacements > 0 ? outLines.join("") : markdown, replacements };
+  return { content: replacements > 0 ? outChunks.join("") : markdown, replacements };
 }
 
 export interface MarkdownChecklistItem {
@@ -860,15 +1360,6 @@ export interface MarkdownChecklistItem {
 
 const CHECKLIST_LINE_RE = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\][ \t]+(\S.*)$/;
 const CHECKED_CHECKLIST_LINE_RE = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\[[xX]\](?:[ \t]+.*|[ \t]*)$/;
-const LIST_ITEM_START_RE = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+/;
-
-function measureIndentWidth(ws: string): number {
-  let w = 0;
-  for (let i = 0; i < ws.length; i += 1) {
-    w += ws.charCodeAt(i) === 9 ? 4 - (w % 4) : 1;
-  }
-  return w;
-}
 
 /**
  * Walks CommonMark/GFM list-item lines outside fenced code blocks (including list-indented and

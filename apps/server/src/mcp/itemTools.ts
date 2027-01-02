@@ -345,6 +345,7 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
       const searchRes = await api.get<{
         results: SearchResult[];
         total?: number;
+        hasMore?: boolean;
         inTrash?: number;
       }>("/api/search", {
         q: query,
@@ -377,11 +378,12 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
 
       const total = searchRes.total ?? results.length;
       const next = offset + results.length;
+      const hasMore = searchRes.hasMore ?? (results.length > 0 && next < total);
       const inTrash = searchRes.inTrash ?? 0;
       return {
         found: total,
         results,
-        nextOffset: next < total ? next : undefined,
+        nextOffset: hasMore ? next : undefined,
         ...(total === 0 && inTrash > 0 ? { inTrash } : {}),
       };
     },

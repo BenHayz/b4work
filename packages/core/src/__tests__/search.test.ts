@@ -1,6 +1,10 @@
 import type { SearchResult } from "@b4work/contracts";
+import { searchWords } from "@b4work/contracts/searchWords";
+import { inPlainWords } from "@b4work/contracts/wikiLinks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { excerptAroundLink, excerptAroundWords } from "../excerpts.ts";
 import { B4WorkCore } from "../index.ts";
+import { toMarkdown } from "../plainText.ts";
 
 let core: B4WorkCore;
 let now: Date;
@@ -628,5 +632,429 @@ describe("search scaling, pagination bounds, comment CTE filtering, and updated_
 
     expect(plan).toContain("idx_items_updated_id");
     expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+  });
+
+  it("places active items and pages before bulk-archived records in filter-only searchWithTotal with archivedLast (#284 c752a8a7)", () => {
+    const { space: activeSpace } = core.createSpace({ name: "Active", template: "project" });
+    const { space: archivedSpace } = core.createSpace({ name: "Archived", template: "project" });
+    core.setModuleConfig("pages", { globalMode: "enabled" });
+
+    // Create 10 older open items and 60 newer archived items in Active space
+    const openItemIds: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      openItemIds.push(add(`Open task ${i}`, { spaceId: activeSpace.id }).id);
+    }
+    const oldPage = write("Active space note", "Body", activeSpace.id);
+
+    // Create 60 done items and bulk-archive them later so their updated_at is strictly newer
+    const archivedItemIds: string[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      const itm = add(`Done task ${i}`, { spaceId: activeSpace.id });
+      finish(itm.id);
+      archivedItemIds.push(itm.id);
+    }
+    later();
+    for (const id of archivedItemIds) {
+      archive(id);
+    }
+
+    // Create 60 newer pages in an archived Space
+    for (let i = 0; i < 60; i += 1) {
+      write(`Archived space note ${i}`, "Body", archivedSpace.id);
+    }
+    core.updateSpace(archivedSpace.id, { archivedAt: now.toISOString() });
+
+    // Filter-only item search with archivedLast: true must surface all 10 active items FIRST
+    const itemPage = core.searchWithTotal("", {
+      spaceId: activeSpace.id,
+      entityType: "item",
+      includeArchived: true,
+      archivedLast: true,
+      limit: 20,
+      offset: 0,
+    });
+    expect(itemPage.total).toBe(70);
+    expect(itemPage.hasMore).toBe(true);
+    expect(itemPage.results).toHaveLength(20);
+    expect(
+      itemPage.results
+        .slice(0, 10)
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual(openItemIds.sort());
+    expect(itemPage.results.slice(0, 10).every((r) => !r.archived)).toBe(true);
+    expect(itemPage.results.slice(10).every((r) => r.archived === true)).toBe(true);
+
+    // Paginating past offset+limit >= 50 in filter-only mode keeps hasMore accurate until total
+    const midPage = core.searchWithTotal("", {
+      spaceId: activeSpace.id,
+      entityType: "item",
+      includeArchived: true,
+      archivedLast: true,
+      limit: 20,
+      offset: 40,
+    });
+    expect(midPage.results).toHaveLength(20);
+    expect(midPage.hasMore).toBe(true);
+    const tailPage = core.searchWithTotal("", {
+      spaceId: activeSpace.id,
+      entityType: "item",
+      includeArchived: true,
+      archivedLast: true,
+      limit: 20,
+      offset: 60,
+    });
+    expect(tailPage.results).toHaveLength(10);
+    expect(tailPage.hasMore).toBe(false);
+
+    // Filter-only page search with archivedLast: true must surface active-Space page before archived-Space pages
+    const pageSearch = core.searchWithTotal("", {
+      entityType: "page",
+      includeArchived: true,
+      archivedLast: true,
+      limit: 10,
+      offset: 0,
+    });
+    expect(pageSearch.results[0]?.id).toBe(oldPage.id);
+    expect(pageSearch.results[0]?.spaceArchived).toBeUndefined();
+    expect(pageSearch.results.slice(1).every((r) => r.spaceArchived === true)).toBe(true);
+  });
+
+  it("enforces item-only filters on page/habit entityType and excludes closed/archived items from due:overdue (#284 a26f1355)", () => {
+    const kitchen = core.createSpace({ name: "Kitchen", template: "project" });
+    const archivedSp = core.createSpace({ name: "Old Garage", template: "project" });
+    core.setModuleConfig("habits", { spaceId: kitchen.space.id, enabled: true });
+    const doneStatusId = kitchen.statuses.find((s) => s.group === "done")?.id;
+    const canceledStatusId = kitchen.statuses.find((s) => s.group === "canceled")?.id;
+    const label = core.createLabel({ spaceId: null, name: "UrgentTag" });
+
+    write("Kitchen guide", "Paint tips", kitchen.space.id);
+    const activeHabit = core.createHabit({
+      spaceId: kitchen.space.id,
+      title: "Morning stretch",
+      targetPerWeek: 5,
+    });
+    const trashedHabit = core.createHabit({
+      spaceId: kitchen.space.id,
+      title: "Evening stretch",
+      targetPerWeek: 5,
+    });
+    const trashedPage = write("Trashed kitchen page", "Paint tips", kitchen.space.id);
+    core.deletePage(trashedPage.id);
+    core.deleteHabit(trashedHabit.id);
+    expect(activeHabit.id).toBeTruthy();
+
+    // Item-only filters with entityType: "page" or "habit" must return 0 matches (never unfiltered pages/habits!)
+    expect(core.searchWithTotal("", { entityType: "page", priority: "high" })).toEqual({
+      results: [],
+      total: 0,
+      hasMore: false,
+    });
+    expect(core.searchWithTotal("Kitchen", { entityType: "page", status: "open" })).toEqual({
+      results: [],
+      total: 0,
+      hasMore: false,
+    });
+    expect(
+      core.searchWithTotal("", {
+        entityType: "page",
+        dueWindows: ["overdue"],
+        dateKey: "2026-12-22",
+      }),
+    ).toEqual({ results: [], total: 0, hasMore: false });
+    expect(core.searchWithTotal("", { entityType: "habit", labelId: label.id })).toEqual({
+      results: [],
+      total: 0,
+      hasMore: false,
+    });
+    expect(core.countTrashSearchMatches("Kitchen", { entityType: "page", priority: "high" })).toBe(
+      0,
+    );
+    expect(
+      core.countTrashSearchMatches("Stretch", {
+        entityType: "habit",
+        status: "open",
+        includeHabits: true,
+      }),
+    ).toBe(0);
+
+    // due:overdue must exclude completed, done-status, canceled-status, archived, and archived-Space items
+    const yesterday = "2026-12-21T23:59:59.000Z";
+    const openOverdue = add("Open overdue", { spaceId: kitchen.space.id, dueAt: yesterday });
+    const completedOverdue = add("Completed overdue", {
+      spaceId: kitchen.space.id,
+      dueAt: yesterday,
+    });
+    finish(completedOverdue.id);
+    const doneStatusOverdue = add("Done status overdue", {
+      spaceId: kitchen.space.id,
+      dueAt: yesterday,
+      statusId: doneStatusId,
+    });
+    // Ensure done-status row without completedAt is also excluded
+    core.conn.db
+      .prepare("UPDATE items SET completed_at = NULL WHERE id = ?")
+      .run(doneStatusOverdue.id);
+    add("Canceled overdue", {
+      spaceId: kitchen.space.id,
+      dueAt: yesterday,
+      statusId: canceledStatusId,
+    });
+    const archivedOverdue = add("Archived overdue", {
+      spaceId: kitchen.space.id,
+      dueAt: yesterday,
+    });
+    archive(archivedOverdue.id);
+    add("Archived-space overdue", { spaceId: archivedSp.space.id, dueAt: yesterday });
+    core.updateSpace(archivedSp.space.id, { archivedAt: now.toISOString() });
+    add("Due today", { spaceId: kitchen.space.id, dueAt: "2026-12-22T23:59:59.000Z" });
+
+    const overdueDefault = core.searchWithTotal("", {
+      dueWindows: ["overdue"],
+      dateKey: "2026-12-22",
+    });
+    expect(overdueDefault.results.map((r) => r.id)).toEqual([openOverdue.id]);
+    expect(overdueDefault.total).toBe(1);
+
+    const overdueWithArchived = core.searchWithTotal("", {
+      dueWindows: ["overdue"],
+      dateKey: "2026-12-22",
+      includeArchived: true,
+    });
+    expect(overdueWithArchived.results.map((r) => r.id)).toEqual([openOverdue.id]);
+    expect(overdueWithArchived.total).toBe(1);
+  });
+
+  it("paginates ID-prefix matches past 10 and eliminates cross-page rank drift past 500 matches (#284 d0f6bfa8)", () => {
+    const { space } = core.createSpace({ name: "Pagination", template: "project" });
+    const defaultList = core.listLists(space.id)[0];
+    if (!defaultList) throw new Error("Expected default list");
+
+    // 1. 25 items sharing the same 6-char hex ID prefix must all be reachable (not capped at 10)
+    core.runInTransaction(() => {
+      const stmt = core.conn.db.prepare(
+        `INSERT INTO items
+          (id, space_id, list_id, type, title, description, priority, position, version, created_at, updated_at)
+         VALUES (?, ?, ?, 'task', ?, '', 'none', 'a0', 1, ?, ?)`,
+      );
+      for (let i = 0; i < 25; i += 1) {
+        const id = `abcdef00-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const ts = new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+        stmt.run(id, space.id, defaultList.id, `Prefix match ${i}`, ts, ts);
+      }
+    });
+
+    const p1 = core.searchWithTotal("abcdef", { offset: 0, limit: 10 });
+    const p2 = core.searchWithTotal("abcdef", { offset: 10, limit: 10 });
+    const p3 = core.searchWithTotal("abcdef", { offset: 20, limit: 10 });
+    expect(p1.total).toBe(25);
+    expect(p1.results).toHaveLength(10);
+    expect(p1.hasMore).toBe(true);
+    expect(p2.results).toHaveLength(10);
+    expect(p2.hasMore).toBe(true);
+    expect(p3.results).toHaveLength(5);
+    expect(p3.hasMore).toBe(false);
+    expect(new Set([...p1.results, ...p2.results, ...p3.results].map((r) => r.id)).size).toBe(25);
+
+    // 2. 550 FTS matches where an exact-title match has a long body pushing its BM25 below #500:
+    // page 1 must already rank it #1 and walking all pages must have zero duplicates or drops.
+    core.runInTransaction(() => {
+      const stmt = core.conn.db.prepare(
+        `INSERT INTO items
+          (id, space_id, list_id, type, title, description, priority, position, version, created_at, updated_at)
+         VALUES (?, ?, ?, 'task', ?, ?, 'none', 'a0', 1, ?, ?)`,
+      );
+      for (let i = 0; i < 549; i += 1) {
+        const id = `11111111-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const ts = new Date(Date.UTC(2026, 1, 1, 0, 0, i)).toISOString();
+        stmt.run(id, space.id, defaultList.id, `Quartz quartz entry ${i}`, "quartz quartz", ts, ts);
+      }
+      // Exact title "Quartz" with a very long non-matching description so raw BM25 is worse than the 549 above
+      stmt.run(
+        "11111111-0000-4000-8000-999999999999",
+        space.id,
+        defaultList.id,
+        "Quartz",
+        "filler ".repeat(400),
+        "2025-01-01T00:00:00.000Z",
+        "2025-01-01T00:00:00.000Z",
+      );
+    });
+
+    const first = core.searchWithTotal("quartz", { offset: 0, limit: 100 });
+    expect(first.total).toBe(550);
+    expect(first.results[0]?.id).toBe("11111111-0000-4000-8000-999999999999");
+
+    const seen = new Set<string>();
+    let offset = 0;
+    let more = true;
+    while (more) {
+      const page = core.searchWithTotal("quartz", { offset, limit: 100 });
+      for (const r of page.results) {
+        expect(seen.has(r.id)).toBe(false);
+        seen.add(r.id);
+      }
+      more = page.hasMore;
+      offset += page.results.length;
+    }
+    expect(seen.size).toBe(550);
+  });
+});
+
+describe("backlinks candidate filtering, NFD combining marks, and excerpt fidelity (#284)", () => {
+  it("does not drop older page or item backlinks behind >500 coarse candidates, disabled Spaces, or shadowed Spaces (#284 bc84d8ab)", () => {
+    const spaceA = core.createSpace({ name: "Alpha", template: "project" }).space;
+    const spaceB = core.createSpace({ name: "Beta", template: "project" }).space;
+    const disabledSpace = core.createSpace({ name: "NoPages", template: "project" }).space;
+    core.setModuleConfig("pages", { globalMode: "enabled" });
+    core.setModuleConfig("pages", { spaceId: disabledSpace.id, enabled: false });
+
+    const targetPage = write("Project Plan", "Target doc", spaceA.id);
+    const oldRealBacklink = write("Old Alpha Note", "See [[Project Plan]] for details.", spaceA.id);
+    const otherTarget = write("Project Plan", "Beta's own plan", spaceB.id);
+    const targetItem = add("Roof Quote", { spaceId: spaceA.id });
+    const oldItemBacklinkPage = write(
+      "Old Item Mention",
+      `Follow [Roof Quote](b4work://item/${targetItem.id}) carefully.`,
+      spaceA.id,
+    );
+
+    const listA = core.listLists(spaceA.id)[0];
+    if (!listA) throw new Error("Expected default list for Alpha");
+
+    // Seed 550 newer coarse false-positive pages:
+    // - 200 in Alpha with "project" and "plan" far apart + an unrelated [[Other]] link (filtered by phrase & parser)
+    // - 200 in Beta linking to Beta's shadowed [[Project Plan]] (filtered by Space disambiguation in SQL)
+    // - 150 in NoPages (pages disabled) linking to [[Project Plan]] (filtered by module scope in SQL)
+    // Plus 550 newer coarse false-positive pages with the item prefix in prose + unrelated b4work://item/ link
+    const prefix6 = targetItem.id.slice(0, 6);
+    core.runInTransaction(() => {
+      const insPage = core.conn.db.prepare(
+        `INSERT INTO pages (id, space_id, kind, title, content_md, version, created_at, updated_at)
+         VALUES (?, ?, 'doc', ?, ?, 1, ?, ?)`,
+      );
+      for (let i = 0; i < 550; i += 1) {
+        const ts = new Date(Date.UTC(2027, 0, 1, 0, 0, i)).toISOString();
+        const sid = i < 200 ? spaceA.id : i < 400 ? spaceB.id : disabledSpace.id;
+        const body =
+          i < 200
+            ? `This project has unrelated prose before the word plan and [[Other]] plus ${prefix6} and [x](b4work://item/deadbeef)`
+            : `Shadowed or disabled [[Project Plan]] mentioning ${prefix6} and [x](b4work://item/deadbeef)`;
+        insPage.run(
+          `22222222-0000-4000-8000-${String(i).padStart(12, "0")}`,
+          sid,
+          `Noise page ${i}`,
+          body,
+          ts,
+          ts,
+        );
+      }
+      // Also seed 550 newer coarse false-positive items mentioning prefix6 in code/other links + 1 old real item backlink
+      const insItem = core.conn.db.prepare(
+        `INSERT INTO items
+          (id, space_id, list_id, type, title, description, priority, position, version, created_at, updated_at)
+         VALUES (?, ?, ?, 'task', ?, ?, 'none', 'a0', 1, ?, ?)`,
+      );
+      insItem.run(
+        "33333333-0000-4000-8000-000000000000",
+        spaceA.id,
+        listA.id,
+        "Old real item mention",
+        `Real mention \`task:${targetItem.id.slice(0, 8)}\``,
+        "2025-01-01T00:00:00.000Z",
+        "2025-01-01T00:00:00.000Z",
+      );
+      for (let i = 1; i <= 550; i += 1) {
+        const ts = new Date(Date.UTC(2027, 0, 2, 0, 0, i)).toISOString();
+        insItem.run(
+          `33333333-0000-4000-8000-${String(i).padStart(12, "0")}`,
+          spaceA.id,
+          listA.id,
+          `Noise item ${i}`,
+          `\`\`\`\n[Fake](b4work://item/${targetItem.id})\n\`\`\` and ${prefix6}`,
+          ts,
+          ts,
+        );
+      }
+    });
+
+    const pageGraph = core.getPageBacklinks(targetPage.id);
+    expect(pageGraph.backlinks.map((b) => b.id)).toEqual([oldRealBacklink.id]);
+    expect(core.getPageBacklinks(otherTarget.id).backlinks).toHaveLength(200);
+
+    const itemGraph = core.getItemBacklinks(targetItem.id);
+    expect(itemGraph.backlinks.map((b) => b.id).sort()).toEqual(
+      [oldItemBacklinkPage.id, "33333333-0000-4000-8000-000000000000"].sort(),
+    );
+
+    // Closed-Space scope pushed into SQL in getItemBacklinks never drops open-Space backlinks or leaks closed ones
+    core.setModuleConfig("agents", { spaceId: spaceB.id, enabled: false });
+    const closedMention = write(
+      "Closed mention",
+      `Secret [Roof Quote](b4work://item/${targetItem.id})`,
+      spaceB.id,
+    );
+    const scopedItemGraph = core.getItemBacklinks(targetItem.id, {
+      agentSpaceScope: core.getAgentAccess().scope,
+    });
+    expect(scopedItemGraph.backlinks.some((b) => b.id === closedMention.id)).toBe(false);
+    expect(scopedItemGraph.backlinks.some((b) => b.id === oldItemBacklinkPage.id)).toBe(true);
+  });
+
+  it("finds backlinks and refactors wiki-links for NFD-decomposed and combining-mark titles (#284 56ad0b10)", () => {
+    const space = core.createSpace({ name: "Unicode", template: "project" }).space;
+    const nfdTitle = "Mu\u0308ller";
+    const nfcTitle = "M\u00fcller";
+    const combinedTitle = "So\u0300\u0301lo";
+
+    const nfdPage = write(nfdTitle, "Bio", space.id);
+    const citingNfd = write("Ref NFD", `See [[${nfdTitle}]] for notes.`, space.id);
+    const citingNfc = write("Ref NFC", `Also see [[${nfcTitle}]] here.`, space.id);
+    const mixedPage = write("Cafe\u0301 Report", "Notes", space.id);
+    const citingMixed = write("Ref Mixed", "Check [[Cafe\u0301 Report]] soon.", space.id);
+    const multiMarkPage = write(combinedTitle, "Notes", space.id);
+    const citingMultiMark = write("Ref Multi", `Read [[${combinedTitle}]].`, space.id);
+
+    expect(
+      core
+        .getPageBacklinks(nfdPage.id)
+        .backlinks.map((b) => b.id)
+        .sort(),
+    ).toEqual([citingNfd.id, citingNfc.id].sort());
+    expect(core.getPageBacklinks(mixedPage.id).backlinks.map((b) => b.id)).toEqual([
+      citingMixed.id,
+    ]);
+    expect(core.getPageBacklinks(multiMarkPage.id).backlinks.map((b) => b.id)).toEqual([
+      citingMultiMark.id,
+    ]);
+
+    // Rename NFD title with wiki-link refactoring updates both NFD and NFC references
+    const refRes = core.updatePageWithRefactor(nfdPage.id, {
+      title: "Miller",
+      refactorWikiLinks: true,
+    });
+    expect(refRes.refactoredPages).toBe(2);
+    expect(core.getPage(citingNfd.id)?.contentMd).toBe("See [[Miller]] for notes.");
+    expect(core.getPage(citingNfc.id)?.contentMd).toBe("Also see [[Miller]] here.");
+  });
+
+  it("preserves inline code spans in excerpts and ignores wiki-links in Markdown URLs (#284 bb858e90, bc765d5c)", () => {
+    expect(excerptAroundWords("Use `<span>` for inline layout", searchWords("span"))).toBe(
+      "Use <span> for inline layout",
+    );
+    expect(excerptAroundLink("Use `<span>` with [[Plan]]", "Plan")).toBe("Use <span> with Plan");
+    expect(excerptAroundLink("See [docs](https://example.com/[[Plan]]) and [[Plan]]", "Plan")).toBe(
+      "See docs and Plan",
+    );
+    expect(excerptAroundLink("[docs](https://example.com/[[Plan]])", "Plan")).toBe("");
+    // Round-trip sanity with toMarkdown -> inPlainWords
+    for (const sample of [
+      "`<span>`",
+      "<!-- `a` -->",
+      "[[Plan]] | *bold* _italic_",
+      "a\\|b `code` &amp;",
+    ]) {
+      expect(inPlainWords(toMarkdown(sample))).toBe(sample);
+    }
   });
 });

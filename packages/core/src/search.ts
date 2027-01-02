@@ -203,22 +203,26 @@ export function searchWithTotal(
   options: SearchOptions = {},
 ): SearchPageResult {
   const query = buildSafeFtsQuery(typed);
+  const itemOnly = hasItemOnlyFilters(options);
   const isFiltered =
-    resolveSpaceIds(options) !== undefined ||
-    (options.entityType ?? "all") !== "all" ||
-    asksForItems(options);
+    resolveSpaceIds(options) !== undefined || (options.entityType ?? "all") !== "all" || itemOnly;
   if (!query && !isFiltered) return { results: [], total: 0, hasMore: false };
 
   const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
+  const archivedLast = Boolean(options.archivedLast);
   const itemFilter =
     options.entityType === "page" || options.entityType === "habit"
       ? null
       : whereItems(ctx, options);
   const pageFilter =
-    asksForItems(options) || options.entityType === "habit" ? null : wherePages(ctx, options);
+    options.entityType === "item" || options.entityType === "habit" || itemOnly
+      ? null
+      : wherePages(ctx, options);
   const habitFilter =
-    asksForItems(options) || options.entityType === "page" ? null : whereHabits(ctx, options);
+    options.entityType === "item" || options.entityType === "page" || itemOnly
+      ? null
+      : whereHabits(ctx, options);
   const words = searchWords(typed);
   const toResult = resultReader(ctx);
 
@@ -228,17 +232,19 @@ export function searchWithTotal(
     const habitTotal = habitFilter ? countHabitsMatching(ctx, habitFilter) : 0;
     const total = itemTotal + pageTotal + habitTotal;
     if (total === 0 || offset >= total) return { results: [], total, hasMore: false };
-    const fetchWindow = Math.min(total, Math.max(offset + limit, 50));
-    const items = itemFilter ? listItems(ctx, itemFilter, fetchWindow) : [];
-    const pages = pageFilter ? listPages(ctx, pageFilter, fetchWindow) : [];
-    const habits = habitFilter ? listHabitsForSearch(ctx, habitFilter, fetchWindow) : [];
+    const fetchWindow = Math.min(total, Math.max(offset + limit + 1, 50));
+    const items = itemFilter ? listItems(ctx, itemFilter, fetchWindow, archivedLast) : [];
+    const pages = pageFilter ? listPages(ctx, pageFilter, fetchWindow, archivedLast) : [];
+    const habits = habitFilter
+      ? listHabitsForSearch(ctx, habitFilter, fetchWindow, archivedLast)
+      : [];
     const combined = [
       ...items.map((row) => toResult.item(row)),
       ...pages.map((row) => toResult.page(row)),
       ...habits.map((row) => toResult.habit(row)),
     ].sort(
       (a, b) =>
-        (options.archivedLast
+        (archivedLast
           ? Number(Boolean(a.archived || a.spaceArchived)) -
             Number(Boolean(b.archived || b.spaceArchived))
           : 0) ||
@@ -255,7 +261,16 @@ export function searchWithTotal(
 
   const idStart = typed.trim().toLowerCase();
   const idRange = /^[0-9a-f]{6,8}(?:-[0-9a-f-]{0,27})?$/.test(idStart) ? toIdRange(idStart) : null;
-  const byId = findByIdStart(ctx, typed, itemFilter, pageFilter, habitFilter, toResult);
+  const byId = findByIdStart(
+    ctx,
+    typed,
+    itemFilter,
+    pageFilter,
+    habitFilter,
+    toResult,
+    MAX_TEXT_SEARCH_WINDOW,
+    archivedLast,
+  );
   const habits = habitFilter ? findHabits(ctx, habitFilter, words, MAX_TEXT_SEARCH_WINDOW) : [];
   const habitMatchIds = new Set([
     ...habits.map((habit) => habit.row.id),
@@ -266,16 +281,13 @@ export function searchWithTotal(
   const total = itemTotal + pageTotal + habitMatchIds.size;
   if (total === 0 || offset >= total) return { results: [], total, hasMore: false };
 
-  // Fetch lightweight metadata for a stable window covering up to 500 matches (or offset + limit + 1
-  // when deeper, capped at 2,000), rank and slice first, then hydrate bodies & excerpts ONLY for the
-  // final sliced page.
-  const most = Math.min(
-    Math.max(offset + limit + 1, Math.min(total, 500), 50),
-    MAX_TEXT_SEARCH_WINDOW,
-  );
-  const items = itemFilter ? findItems(ctx, itemFilter, query, most) : [];
-  const comments = itemFilter ? findComments(ctx, itemFilter, query, most) : [];
-  const pages = pageFilter ? findPages(ctx, pageFilter, query, most) : [];
+  // Fetch lightweight metadata for a fixed deterministic window (capped at 2,000) so ranking and
+  // entity interleaving stay identical across pages (no cross-page rank drift), while hydrating
+  // bodies & excerpts ONLY for the final sliced page.
+  const most = Math.min(total, MAX_TEXT_SEARCH_WINDOW);
+  const items = itemFilter ? findItems(ctx, itemFilter, query, most, archivedLast) : [];
+  const comments = itemFilter ? findComments(ctx, itemFilter, query, most, archivedLast) : [];
+  const pages = pageFilter ? findPages(ctx, pageFilter, query, most, archivedLast) : [];
   const itemIds = new Set(items.map((item) => item.id));
   const found: SearchCandidate[] = [
     ...items.map(
@@ -368,12 +380,13 @@ export function countTrashSearchMatches(
   const words = searchWords(typed);
   if (!query && !idRange && words.length === 0) return 0;
 
+  const itemOnly = hasItemOnlyFilters(options);
   let total = 0;
   if (options.entityType !== "page" && options.entityType !== "habit") {
     const itemFilter = whereItems(ctx, options, "trashed");
     if (itemFilter) total += countTrashedItems(ctx, itemFilter, query, idRange);
   }
-  if (!asksForItems(options)) {
+  if (!itemOnly && options.entityType !== "item") {
     if (options.entityType !== "habit") {
       const pageFilter = wherePages(ctx, options, "trashed");
       if (pageFilter) total += countTrashedPages(ctx, pageFilter, query, idRange);
@@ -385,11 +398,9 @@ export function countTrashSearchMatches(
   return total;
 }
 
-/** Pages and habits have no status, priority, label, schedule, due date, estimate, or waiting-on state. */
-function asksForItems(options: SearchOptions): boolean {
-  if (options.entityType === "page" || options.entityType === "habit") return false;
+/** Filters that only apply to items (not pages or habits), independent of `entityType`. */
+function hasItemOnlyFilters(options: SearchOptions): boolean {
   return (
-    options.entityType === "item" ||
     (options.status ?? "all") !== "all" ||
     (options.statusGroups?.length ?? 0) > 0 ||
     resolvePriorities(options).length > 0 ||
@@ -685,14 +696,22 @@ function countFtsPages(
   return row.cnt;
 }
 
-function listItems(ctx: CoreContext, filter: Condition, limit: number): ItemMetaRow[] {
+function listItems(
+  ctx: CoreContext,
+  filter: Condition,
+  limit: number,
+  archivedLast = false,
+): ItemMetaRow[] {
+  const archivedOrder = archivedLast
+    ? "(i.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, "
+    : "";
   return ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS}
        FROM items i
        ${ITEM_JOINS}
        WHERE ${filter.sql}
-       ORDER BY i.updated_at DESC, i.id ASC
+       ORDER BY ${archivedOrder}i.updated_at DESC, i.id ASC
        LIMIT ?`,
     )
     .all(...filter.values, limit) as unknown as ItemMetaRow[];
@@ -703,7 +722,11 @@ function findItems(
   filter: Condition,
   query: string,
   limit: number,
+  archivedLast = false,
 ): ItemMetaRow[] {
+  const archivedOrder = archivedLast
+    ? "(i.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, "
+    : "";
   return ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS}
@@ -711,7 +734,7 @@ function findItems(
        JOIN items i ON i.rowid = items_fts.rowid
        ${ITEM_JOINS}
        WHERE items_fts MATCH ? AND ${filter.sql}
-       ORDER BY ${ITEM_RANK}, i.updated_at DESC, i.id ASC
+       ORDER BY ${archivedOrder}${ITEM_RANK}, i.updated_at DESC, i.id ASC
        LIMIT ?`,
     )
     .all(query, ...filter.values, limit) as unknown as ItemMetaRow[];
@@ -723,7 +746,11 @@ function findComments(
   filter: Condition,
   query: string,
   limit: number,
+  archivedLast = false,
 ): CommentMetaRow[] {
+  const archivedOrder = archivedLast
+    ? "(i.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, "
+    : "";
   return ctx.conn.db
     .prepare(
       `WITH found AS MATERIALIZED (
@@ -746,20 +773,26 @@ function findComments(
        JOIN items i ON i.id = best.item_id
        ${ITEM_JOINS}
        WHERE best.place = 1
-       ORDER BY best.rank, best.created_at DESC, i.id ASC
+       ORDER BY ${archivedOrder}best.rank, best.created_at DESC, i.id ASC
        LIMIT ?`,
     )
     .all(query, ...filter.values, limit) as unknown as CommentMetaRow[];
 }
 
-function listPages(ctx: CoreContext, filter: Condition, limit: number): PageMetaRow[] {
+function listPages(
+  ctx: CoreContext,
+  filter: Condition,
+  limit: number,
+  archivedLast = false,
+): PageMetaRow[] {
+  const archivedOrder = archivedLast ? "(s.archived_at IS NOT NULL) ASC, " : "";
   return ctx.conn.db
     .prepare(
       `SELECT p.id, p.space_id, s.archived_at AS space_archived_at, p.title, p.kind, p.updated_at
        FROM pages p
        LEFT JOIN spaces s ON s.id = p.space_id
        WHERE ${filter.sql}
-       ORDER BY p.updated_at DESC, p.id ASC
+       ORDER BY ${archivedOrder}p.updated_at DESC, p.id ASC
        LIMIT ?`,
     )
     .all(...filter.values, limit) as unknown as PageMetaRow[];
@@ -770,7 +803,9 @@ function findPages(
   filter: Condition,
   query: string,
   limit: number,
+  archivedLast = false,
 ): PageMetaRow[] {
+  const archivedOrder = archivedLast ? "(s.archived_at IS NOT NULL) ASC, " : "";
   return ctx.conn.db
     .prepare(
       `SELECT p.id, p.space_id, s.archived_at AS space_archived_at, p.title, p.kind, p.updated_at
@@ -778,20 +813,28 @@ function findPages(
        JOIN pages p ON p.rowid = pages_fts.rowid
        LEFT JOIN spaces s ON s.id = p.space_id
        WHERE pages_fts MATCH ? AND ${filter.sql}
-       ORDER BY bm25(pages_fts, 10, 1) * CASE WHEN s.archived_at IS NOT NULL THEN 0.25 ELSE 1 END, p.updated_at DESC, p.id ASC
+       ORDER BY ${archivedOrder}bm25(pages_fts, 10, 1) * CASE WHEN s.archived_at IS NOT NULL THEN 0.25 ELSE 1 END, p.updated_at DESC, p.id ASC
        LIMIT ?`,
     )
     .all(query, ...filter.values, limit) as unknown as PageMetaRow[];
 }
 
-function listHabitsForSearch(ctx: CoreContext, filter: Condition, limit: number): HabitSearchRow[] {
+function listHabitsForSearch(
+  ctx: CoreContext,
+  filter: Condition,
+  limit: number,
+  archivedLast = false,
+): HabitSearchRow[] {
+  const archivedOrder = archivedLast
+    ? "(h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, "
+    : "";
   return ctx.conn.db
     .prepare(
       `SELECT h.id, h.space_id, s.archived_at AS space_archived_at, h.title, h.description, h.unit, h.archived_at, h.updated_at
        FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE ${filter.sql}
-       ORDER BY (h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, h.updated_at DESC
+       ORDER BY ${archivedOrder}h.updated_at DESC, h.id ASC
        LIMIT ?`,
     )
     .all(...filter.values, limit) as unknown as HabitSearchRow[];
@@ -889,7 +932,7 @@ function findHabits(
        FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE ${filter.sql}
-       ORDER BY (h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, h.updated_at DESC`,
+       ORDER BY (h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, h.updated_at DESC, h.id ASC`,
     )
     .all(...filter.values) as unknown as HabitSearchRow[];
   if (habits.length === 0) return [];
@@ -924,28 +967,49 @@ function findByIdStart(
   pageFilter: Condition | null,
   habitFilter: Condition | null,
   toResult: ReturnType<typeof resultReader>,
+  limit: number,
+  archivedLast = false,
 ): SearchResult[] {
   const start = typed.trim().toLowerCase();
   if (!/^[0-9a-f]{6,8}(?:-[0-9a-f-]{0,27})?$/.test(start)) return [];
   const range = toIdRange(start);
   const items = itemFilter
-    ? listItems(ctx, all([itemFilter, { sql: "i.id >= ? AND i.id < ?", values: range }]), 10)
+    ? listItems(
+        ctx,
+        all([itemFilter, { sql: "i.id >= ? AND i.id < ?", values: range }]),
+        limit,
+        archivedLast,
+      )
     : [];
   const pages = pageFilter
-    ? listPages(ctx, all([pageFilter, { sql: "p.id >= ? AND p.id < ?", values: range }]), 10)
+    ? listPages(
+        ctx,
+        all([pageFilter, { sql: "p.id >= ? AND p.id < ?", values: range }]),
+        limit,
+        archivedLast,
+      )
     : [];
   const habits = habitFilter
     ? listHabitsForSearch(
         ctx,
         all([habitFilter, { sql: "h.id >= ? AND h.id < ?", values: range }]),
-        10,
+        limit,
+        archivedLast,
       )
     : [];
-  return [
+  const combined = [
     ...items.map((row) => toResult.item(row)),
     ...pages.map((row) => toResult.page(row)),
     ...habits.map((row) => toResult.habit(row)),
   ].map((result) => ({ ...result, snippet: "" }));
+  if (archivedLast) {
+    combined.sort(
+      (a, b) =>
+        Number(Boolean(a.archived || a.spaceArchived)) -
+        Number(Boolean(b.archived || b.spaceArchived)),
+    );
+  }
+  return combined;
 }
 
 function countTrashedItems(
@@ -1262,7 +1326,15 @@ function whereItems(
     for (const w of dueWindows) {
       if (w === "none") parts.push("i.due_at IS NULL");
       else if (w === "has_due") parts.push("i.due_at IS NOT NULL");
-      else {
+      else if (w === "overdue") {
+        const { dueBefore } = dueDatesOf(w, todayKey);
+        if (dueBefore) {
+          parts.push(
+            `(${IS_OPEN_SQL} AND i.archived_at IS NULL AND (i.space_id IS NULL OR s.archived_at IS NULL) AND i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) <= ?)`,
+          );
+          vals.push(dueBefore);
+        }
+      } else {
         const { dueAfter, dueBefore } = dueDatesOf(w, todayKey);
         if (dueAfter && dueBefore) {
           parts.push(
