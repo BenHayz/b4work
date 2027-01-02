@@ -226,6 +226,37 @@ describe("the calendar", () => {
     fireEvent.change(places, { target: { value: personalOption?.value ?? "" } });
     await waitFor(() => expect(on(TODAY)).toEqual(["Alone"]));
   });
+
+  it("remembers the picked Space in the address and across visits (#127)", async () => {
+    const work = (await api.createSpace({ name: "Work", template: "project" })).space;
+    await add("Paint", { scheduledFor: TODAY });
+    await add("Meeting", { scheduledFor: TODAY, spaceId: work.id });
+
+    const first = await open();
+    const places = screen.getByLabelText<HTMLSelectElement>("Show items from");
+    fireEvent.change(places, { target: { value: work.id } });
+    await waitFor(() => expect(on(TODAY)).toEqual(["Meeting"]));
+    await waitFor(() => expect(first.where()).toContain("space=work"));
+
+    // Leaving Calendar and coming back to bare /calendar restores Work and updates the address
+    cleanup();
+    const returned = await open("/calendar");
+    await waitFor(() => expect(on(TODAY)).toEqual(["Meeting"]));
+    expect(screen.getByLabelText<HTMLSelectElement>("Show items from").value).toBe(work.id);
+    await waitFor(() => expect(returned.where()).toContain("space=work"));
+
+    // Switching back to All Spaces clears both the address and remembered Space
+    fireEvent.change(screen.getByLabelText("Show items from"), { target: { value: "all" } });
+    await waitFor(() => expect(on(TODAY).sort()).toEqual(["Meeting", "Paint"]));
+    await waitFor(() => expect(returned.where()).not.toContain("space="));
+
+    // Reloading a direct /calendar?space=house link picks House even with empty storage
+    cleanup();
+    localStorage.clear();
+    await open("/calendar?space=house");
+    await waitFor(() => expect(on(TODAY)).toEqual(["Paint"]));
+    expect(screen.getByLabelText<HTMLSelectElement>("Show items from").value).toBe(houseId);
+  });
 });
 
 describe("a day", () => {

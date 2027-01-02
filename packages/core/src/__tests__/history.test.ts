@@ -262,7 +262,7 @@ describe("The history", () => {
       summaries.filter(
         (summary) =>
           !summary.endsWith("to Intake") &&
-          !summary.startsWith('Created the Space "Personal"') &&
+          !summary.startsWith('Added Space "Personal"') &&
           !summary.startsWith('Created list "General"') &&
           !summary.startsWith('Created list "Inbox"') &&
           !summary.startsWith('Added list "General"') &&
@@ -485,8 +485,8 @@ describe("The history", () => {
           'Moved "Order bags" to Shop',
           'Archived "Clean the coffee machine"',
           'Renamed "Paint the shelf in the hall"',
-          'Created task "Buy a brush"',
-          'Created task "Measure the shelf"',
+          'Added "Buy a brush"',
+          'Added "Measure the shelf"',
           'Finished "Count the stock"',
           'Commented on "Return the wrong lamp": Receipt is in the drawer.',
           'Planned "Birthday present for Robin" for Tue, Jan 5, 2027',
@@ -568,7 +568,43 @@ describe("The history", () => {
         expect(fixedCore.listHistory({ threadId: "chat-thread-9", limit: 50 })).toHaveLength(9);
         expect(
           fixedCore.listHistory({ batchId: "other-batch", limit: 50 }).map((e) => e.summary),
-        ).toEqual(['Created task "Unrelated item"']);
+        ).toEqual(['Added "Unrelated item"']);
+
+        // Legacy stored rows ("Created task ..." / "Created the Space ...") normalize on display
+        fixedCore.conn.db
+          .prepare(
+            `INSERT INTO event_log (id, batch_id, actor_type, actor_id, action, entity_type, entity_id, summary, patch_before_json, patch_after_json, schema_version, created_at)
+             VALUES (?, ?, 'user', 'local', ?, ?, ?, ?, NULL, NULL, 1, ?)`,
+          )
+          .run(
+            "legacy-item-ev",
+            "legacy-batch-1",
+            "item.created",
+            "item",
+            "legacy-item-id",
+            'Created task "Leaking roof"',
+            "2026-12-22T10:02:00.000Z",
+          );
+        fixedCore.conn.db
+          .prepare(
+            `INSERT INTO event_log (id, batch_id, actor_type, actor_id, action, entity_type, entity_id, summary, patch_before_json, patch_after_json, schema_version, created_at)
+             VALUES (?, ?, 'user', 'local', ?, ?, ?, ?, NULL, NULL, 1, ?)`,
+          )
+          .run(
+            "legacy-space-ev",
+            "legacy-batch-2",
+            "space.created",
+            "space",
+            "legacy-space-id",
+            'Created the Space "House"',
+            "2026-12-22T10:03:00.000Z",
+          );
+        expect(
+          fixedCore.listHistory({ batchId: "legacy-batch-1", limit: 5 }).map((e) => e.summary),
+        ).toEqual(['Added "Leaking roof"']);
+        expect(
+          fixedCore.listHistory({ batchId: "legacy-batch-2", limit: 5 }).map((e) => e.summary),
+        ).toEqual(['Added Space "House"']);
 
         // Space isolation in listBatches (#236): Space B's agent batch never leaks into Space A
         const { space: garden } = fixedCore.createSpace({ name: "Garden", template: "project" });

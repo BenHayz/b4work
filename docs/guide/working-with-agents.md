@@ -11,6 +11,8 @@ B4Work lets AI coding agents — such as Claude Code, Codex, Cursor, Gemini CLI,
 2. Click **Connect** next to any agent installed on your computer. B4Work adds itself to that agent's MCP server list without changing anything else in its settings.
 3. Restart the agent, then ask it something like: *"What needs me in B4Work?"*
 
+Connected agents also include ready-made commands — **Daily briefing**, **Sort Intake**, **Plan a cycle**, **Weekly review**, **Work on an item**, and **Set up B4Work** — and let you attach the briefing, a Space, an item, or a page directly to a chat.
+
 From a terminal, `b4work connect` lists installed agents and connects them (`b4work connect claude-code`). To connect any other MCP agent, expand **Connect another agent** under *Settings → Connections* and copy the server snippet.
 
 **Starting agents straight from an item (optional):** If you use [T3 Code](https://t3.codes), turn it on under *Settings → Connections*. Items then show a **Work on it** button that starts an agent in the background, and replies you write on the item go straight to its chat.

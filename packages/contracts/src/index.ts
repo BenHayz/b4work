@@ -5,6 +5,7 @@ import {
   isValidCalendarDateKey,
   isValidIanaTimeZone,
   MAX_DATE_KEY_YEAR,
+  MAX_ESTIMATED_MINUTES,
   MIN_DATE_KEY_YEAR,
   normalizeDueAtToDayIso,
 } from "./date.ts";
@@ -61,6 +62,7 @@ export {
   isValidIanaTimeZone,
   MAX_DATE_KEY,
   MAX_DATE_KEY_YEAR,
+  MAX_ESTIMATED_MINUTES,
   MIN_DATE_KEY,
   MIN_DATE_KEY_YEAR,
   type MultiDaySpan,
@@ -73,6 +75,8 @@ export {
   recentDateKeys,
   shiftDateKey,
   shiftDateKeyMonths,
+  WORK_DAY_MINUTES,
+  WORK_WEEK_MINUTES,
 } from "./date.ts";
 export {
   DEFAULT_EMAIL_SETTINGS,
@@ -1092,7 +1096,7 @@ export const ScheduledForInputSchema = z
     "Use a date such as 2026-12-30, or a date and time such as 2026-12-30T14:30",
   );
 
-export const EstimatedMinutesSchema = z.number().int().min(1).max(480);
+export const EstimatedMinutesSchema = z.number().int().min(1).max(MAX_ESTIMATED_MINUTES);
 
 export const ItemSchema = z.object({
   id: z.string(),
@@ -3117,6 +3121,11 @@ export const TogglePinInputSchema = z.object({
   id: z.string().min(1),
 });
 export type TogglePinInput = z.infer<typeof TogglePinInputSchema>;
+
+export const ReorderPinsInputSchema = z.object({
+  pins: z.array(TogglePinInputSchema).min(1).max(200),
+});
+export type ReorderPinsInput = z.infer<typeof ReorderPinsInputSchema>;
 
 export const PinnedEntrySchema = z.discriminatedUnion("entityType", [
   z.object({

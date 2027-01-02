@@ -1,7 +1,7 @@
 import type { BootstrapPayload, Item, SpaceWithMeta } from "@b4work/contracts";
 import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   CalendarCheck,
   CalendarSync,
@@ -31,7 +31,7 @@ import {
 } from "../../lib/shortcutState.ts";
 import { matchesShortcut } from "../../lib/shortcuts.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
-import { useStoredState } from "../../lib/useStoredState.ts";
+import { readStored, useStoredState, writeStored } from "../../lib/useStoredState.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { DateField } from "../../ui/DateField.tsx";
@@ -58,6 +58,12 @@ const readRange = (stored: unknown): Range => (stored === "week" ? "week" : "mon
 
 const EVERYWHERE = "all";
 const NO_SPACE = "none";
+const CALENDAR_SPACE_STORAGE_KEY = "b4work-calendar-space";
+
+function resolvePlaceId(places: readonly SpaceWithMeta[], value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0 || value === EVERYWHERE) return undefined;
+  return places.find((each) => each.space.id === value || each.space.slug === value)?.space.id;
+}
 
 /** What the rest of the page needs above and below the table, in pixels. */
 const AROUND = { page: 168, space: 292 };
@@ -91,7 +97,7 @@ export function Calendar(props: {
   const [hidesDone, setHidesDone] = useStoredState("b4work-calendar-hide-done", Boolean);
   const [hidesRepeats, setHidesRepeats] = useStoredState("b4work-calendar-hide-repeats", Boolean);
   const [isListOpen, setIsListOpen] = useStoredState("b4work-calendar-list", Boolean);
-  const [placeId, setPlaceId] = useState(EVERYWHERE);
+  const { space: urlSpace } = useSearch({ strict: false }) as { space?: string };
   const [draft, setDraft] = useState<Draft | null>(null);
   const [isAppDialogOpen, setIsAppDialogOpen] = useState(false);
   const period = useMemo(() => periodOf(range, dateKey), [range, dateKey]);
@@ -105,7 +111,77 @@ export function Calendar(props: {
       new Set(spaces.filter((each) => !isModuleOn(each, "calendar")).map((each) => each.space.id)),
     [spaces],
   );
+  const [placeId, setPlaceId] = useState<string>(() => {
+    if (space) return space.space.id;
+    return (
+      resolvePlaceId(places, urlSpace) ??
+      resolvePlaceId(places, readStored(CALENDAR_SPACE_STORAGE_KEY)) ??
+      EVERYWHERE
+    );
+  });
+  const lastWrittenUrlSpaceRef = useRef<string | undefined>(urlSpace);
+  const prevUrlSpaceRef = useRef<string | undefined>(urlSpace);
+
   const picked = space ?? places.find((each) => each.space.id === placeId);
+
+  // Sync URL ?space= into state & storage (on mount and external URL changes)
+  useEffect(() => {
+    if (space) return;
+    if (urlSpace === prevUrlSpaceRef.current) {
+      if (urlSpace) {
+        const matched = resolvePlaceId(places, urlSpace);
+        if (matched) writeStored(CALENDAR_SPACE_STORAGE_KEY, matched);
+      }
+      return;
+    }
+    prevUrlSpaceRef.current = urlSpace;
+    if (urlSpace === lastWrittenUrlSpaceRef.current) return;
+    lastWrittenUrlSpaceRef.current = urlSpace;
+    if (!urlSpace) {
+      setPlaceId(EVERYWHERE);
+      writeStored(CALENDAR_SPACE_STORAGE_KEY, null);
+      return;
+    }
+    const matched = resolvePlaceId(places, urlSpace);
+    if (matched) {
+      setPlaceId(matched);
+      writeStored(CALENDAR_SPACE_STORAGE_KEY, matched);
+    }
+  }, [space, urlSpace, places]);
+
+  // When returning to /calendar with a remembered Space, reflect it in the address too
+  useEffect(() => {
+    if (space || urlSpace || !picked) return;
+    const slug = picked.space.slug;
+    if (lastWrittenUrlSpaceRef.current === slug) return;
+    lastWrittenUrlSpaceRef.current = slug;
+    void navigate({
+      to: ".",
+      replace: true,
+      search: (prev: Record<string, unknown>) => ({ ...prev, space: slug }),
+    });
+  }, [space, urlSpace, picked, navigate]);
+
+  const handleSelectPlace = (nextValue: string) => {
+    setPlaceId(nextValue);
+    if (space) return;
+    const nextPicked =
+      nextValue === EVERYWHERE ? undefined : places.find((each) => each.space.id === nextValue);
+    const nextSlug = nextPicked?.space.slug;
+    writeStored(CALENDAR_SPACE_STORAGE_KEY, nextPicked ? nextPicked.space.id : null);
+    lastWrittenUrlSpaceRef.current = nextSlug;
+    void navigate({
+      to: ".",
+      replace: true,
+      search: (prev: Record<string, unknown>) => {
+        if (!nextSlug) {
+          const { space: _removed, ...rest } = prev;
+          return rest;
+        }
+        return { ...prev, space: nextSlug };
+      },
+    });
+  };
   const shownSpaceId = picked ? picked.space.id : placeId === NO_SPACE ? null : undefined;
   const placeIds = useMemo(() => new Set(places.map((each) => each.space.id)), [places]);
   const shows = useCallback(
@@ -278,7 +354,7 @@ export function Calendar(props: {
         <select
           aria-label="Show items from"
           value={shownSpaceId === null ? NO_SPACE : (shownSpaceId ?? EVERYWHERE)}
-          onChange={(e) => setPlaceId(e.target.value)}
+          onChange={(e) => handleSelectPlace(e.target.value)}
           className="max-w-48 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary focus-visible:outline-hidden focus-visible:border-accent"
         >
           <option value={EVERYWHERE}>All Spaces</option>

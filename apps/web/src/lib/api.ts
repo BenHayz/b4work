@@ -121,6 +121,7 @@ import type {
   ReorderHabitsInput,
   ReorderItemsInput,
   ReorderListsInput,
+  ReorderPinsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
@@ -947,7 +948,7 @@ export const api = {
       comments?: ItemComment[];
       linkedPages?: LinkedPageSummary[];
       hasT3Chat?: boolean;
-    }>(`/api/items/${id}`),
+    }>(`/api/items/${encodeURIComponent(id)}`),
 
   getItemTimeline: (
     id: string,
@@ -1417,6 +1418,7 @@ export const api = {
     listId?: string | null;
     kind?: PageKind;
     dateKey?: string;
+    idPrefix?: string;
     linkedItemId?: string;
     q?: string;
     titleExact?: string;
@@ -1428,6 +1430,7 @@ export const api = {
     includeContent?: boolean;
   }) => {
     const qs = new URLSearchParams();
+    if (params?.idPrefix) qs.set("idPrefix", params.idPrefix);
     if (params?.spaceId !== undefined) {
       qs.set("spaceId", params.spaceId === null ? "null" : params.spaceId);
     }
@@ -1455,7 +1458,7 @@ export const api = {
     return apiFetch<{ pages: Page[]; total?: number; hasMore?: boolean }>(`/api/pages${suffix}`);
   },
 
-  getPage: (id: string) => apiFetch<{ page: Page }>(`/api/pages/${id}`),
+  getPage: (id: string) => apiFetch<{ page: Page }>(`/api/pages/${encodeURIComponent(id)}`),
 
   getPageBacklinks: (pageId: string) =>
     apiFetch<PageBacklinksResponse>(`/api/pages/${encodeURIComponent(pageId)}/backlinks`),
@@ -1837,6 +1840,13 @@ export const api = {
   togglePin: (input: TogglePinInput) =>
     apiFetch<{ pinned: boolean; pins: PinnedEntry[] }>("/api/pins/toggle", {
       method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  reorderPins: (input: ReorderPinsInput, options?: { batchId?: string }) =>
+    apiFetch<{ pins: PinnedEntry[] }>("/api/pins/reorder", {
+      method: "POST",
+      headers: batchHeaders(options),
       body: JSON.stringify(input),
     }),
 

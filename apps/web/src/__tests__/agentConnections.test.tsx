@@ -144,4 +144,16 @@ describe("connecting agents", () => {
       "B4Work didn't find an agent on this computer. It looks for Gemini CLI and Antigravity.",
     );
   });
+
+  it("mentions ready-made commands when connecting an agent, and omits them when disconnectOnly", async () => {
+    show(<AgentConnections />);
+    await screen.findByText(
+      /Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item/,
+    );
+
+    cleanup();
+    show(<AgentConnections disconnectOnly />);
+    await screen.findByText("Claude Code");
+    expect(screen.queryByText(/ready-made commands/i)).toBeNull();
+  });
 });

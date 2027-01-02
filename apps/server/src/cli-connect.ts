@@ -46,7 +46,7 @@ export async function runConnectCommand(
   print(
     disconnect
       ? `Once you restart ${agent.name}, it can't use B4Work anymore.`
-      : `${agent.name} is connected. Restart it, and then ask it for example: What needs me in B4Work?`,
+      : `${agent.name} is connected. Restart it, and then ask it for example: What needs me in B4Work? You can also pick ready-made commands (Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item) or attach a Space, item, or page to a chat.`,
   );
 }
 
@@ -74,6 +74,7 @@ function describe(agents: AgentConnection[], server: AgentServer): string {
     rows.length > 0 ? `Agents on this computer\n${rows.join("\n")}` : "No agents found here.",
     rows.length > 0 && `Use the short name to change one, as in: b4work ${command}`,
     others.length > 0 && `B4Work also knows ${others.join(", ")}.`,
+    "Connected agents include ready-made commands: Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item, and Set up B4Work.",
     `For any other agent, add this to its MCP servers:\n\n${JSON.stringify({ mcpServers: { b4work: server } }, null, 2)}`,
   ]
     .filter(Boolean)

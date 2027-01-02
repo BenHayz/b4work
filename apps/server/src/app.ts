@@ -42,6 +42,7 @@ import {
   type ProposalDiffSummary,
   ProposalStatusSchema,
   PurgeTrashInputSchema,
+  ReorderPinsInputSchema,
   type ReplyToItemResult,
   RestoreBackupInputSchema,
   RunSmartViewQuerySchema,
@@ -4276,6 +4277,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const body = await readJsonBody(c.req.raw);
     const parsed = TogglePinInputSchema.parse(body);
     const result = core.togglePin(parsed, resolveMutationOptions(c.req.raw));
+    return c.json(result);
+  });
+
+  app.post("/api/pins/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = ReorderPinsInputSchema.parse(body);
+    const result = core.reorderPins(parsed, resolveMutationOptions(c.req.raw));
     return c.json(result);
   });
 

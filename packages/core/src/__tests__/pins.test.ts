@@ -43,9 +43,11 @@ describe("Sidebar pins visibility and cap consistency", () => {
     }
     expect(core.listPinnedEntries()).toHaveLength(MAX_PINNED_ENTRIES);
 
-    // 13th visible item is still rejected by the 12-pin cap
+    // 13th visible item is still rejected with plain-English sidebar wording
     const extra = core.createItem({ spaceId: space.id, title: "Overflow item" });
-    expect(() => core.togglePin({ entityType: "item", id: extra.id })).toThrow(B4WorkError);
+    expect(() => core.togglePin({ entityType: "item", id: extra.id })).toThrow(
+      `You can keep up to ${MAX_PINNED_ENTRIES} things in the sidebar. Remove one first.`,
+    );
 
     // Unpinning and undoing works cleanly while hidden pages remain stored
     core.togglePin({ entityType: "item", id: items[0]?.id ?? "" });
@@ -134,5 +136,67 @@ describe("Sidebar pins visibility and cap consistency", () => {
     expect(unpinned.pins).toHaveLength(MAX_PINNED_ENTRIES);
     expect(isPinnedRaw("item", lastB?.id ?? "")).toBe(false);
     expect(unpinned.pins.some((p) => p.id === lastB?.id)).toBe(false);
+  });
+
+  it("reorders sidebar pins (human-only), preserves hidden module-disabled pins, and supports Undo/Redo (#127)", () => {
+    const space = core.createSpace({ name: "Workshop", template: "project" }).space;
+    const itemA = core.createItem({ spaceId: space.id, title: "Item A" });
+    const hiddenPage = core.createPage({
+      spaceId: space.id,
+      title: "Hidden page",
+      contentMd: "Notes",
+    });
+    const itemB = core.createItem({ spaceId: space.id, title: "Item B" });
+    const itemC = core.createItem({ spaceId: space.id, title: "Item C" });
+
+    core.togglePin({ entityType: "item", id: itemA.id });
+    core.togglePin({ entityType: "page", id: hiddenPage.id });
+    core.togglePin({ entityType: "item", id: itemB.id });
+    core.togglePin({ entityType: "item", id: itemC.id });
+
+    // Hide pages so only [itemA, itemB, itemC] are visible
+    core.setModuleConfig("pages", { globalMode: "disabled" });
+    expect(core.listPinnedEntries().map((p) => p.id)).toEqual([itemA.id, itemB.id, itemC.id]);
+
+    // Agents cannot reorder sidebar pins
+    expect(() =>
+      core.reorderPins(
+        {
+          pins: [
+            { entityType: "item", id: itemC.id },
+            { entityType: "item", id: itemA.id },
+            { entityType: "item", id: itemB.id },
+          ],
+        },
+        { actor: { type: "agent", id: "codex" } },
+      ),
+    ).toThrow(B4WorkError);
+
+    // Reorder visible pins to [C, A, B]
+    const reordered = core.reorderPins({
+      pins: [
+        { entityType: "item", id: itemC.id },
+        { entityType: "item", id: itemA.id },
+        { entityType: "item", id: itemB.id },
+      ],
+    });
+    expect(reordered.pins.map((p) => p.id)).toEqual([itemC.id, itemA.id, itemB.id]);
+
+    // Undo restores [A, B, C]; Redo puts back [C, A, B]
+    core.undoLatestUserAction();
+    expect(core.listPinnedEntries().map((p) => p.id)).toEqual([itemA.id, itemB.id, itemC.id]);
+    const undoEvent = core.listHistory({ limit: 1 })[0];
+    expect(undoEvent?.action).toBe("event.undone");
+    core.undoChange(undoEvent?.id ?? "");
+    expect(core.listPinnedEntries().map((p) => p.id)).toEqual([itemC.id, itemA.id, itemB.id]);
+
+    // Re-enabling Pages preserves the hidden page in its slot without losing it
+    core.setModuleConfig("pages", { globalMode: "enabled" });
+    expect(core.listPinnedEntries().map((p) => p.id)).toEqual([
+      itemC.id,
+      hiddenPage.id,
+      itemA.id,
+      itemB.id,
+    ]);
   });
 });

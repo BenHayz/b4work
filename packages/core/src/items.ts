@@ -1796,9 +1796,7 @@ function createItemInternal(
       action: "item.created",
       entityType: "item",
       entityId: id,
-      summary: createdInIntake
-        ? `Added "${item.title}" to Intake`
-        : `Created ${type} "${item.title}"`,
+      summary: createdInIntake ? `Added "${item.title}" to Intake` : `Added "${item.title}"`,
       patchBefore: null,
       patchAfter: item as unknown as Record<string, unknown>,
     });

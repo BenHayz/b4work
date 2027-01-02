@@ -29,11 +29,14 @@ export function formatDay(moment: Date): string {
   return formatHumanDateKey(dateKey);
 }
 
-/** "Dec 22", where nobody needs the weekday. */
-export function formatMonthDay(dateKey: string): string {
+/** "Dec 22", or "Dec 22, 2025" when `todayKey` is given and in another year. */
+export function formatMonthDay(dateKey: string, todayKey?: string): string {
+  const year = Number(dateKey.slice(0, 4));
+  const currentYear = todayKey ? Number(todayKey.slice(0, 4)) : 0;
   return new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
+    ...(year && currentYear && year !== currentYear ? { year: "numeric" } : {}),
   });
 }
 

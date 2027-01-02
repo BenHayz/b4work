@@ -83,6 +83,17 @@ describe("the sidebar", () => {
     fireEvent.click(sidebar().getByRole("button", { name: 'Unpin "Plan"' }));
     await waitFor(() => expect(sidebar().queryByText("Plan")).toBeNull());
     sidebar().getByText("Draw a logo");
+
+    // Remaining pinned entries expose drag handles and persist reordering
+    expect(sidebar().getByRole("button", { name: 'Drag "Draw a logo"' })).toBeTruthy();
+    expect(sidebar().getByRole("button", { name: 'Drag "Due soon"' })).toBeTruthy();
+    const reordered = await api.reorderPins({
+      pins: [
+        { entityType: "smart_view", id: smartView.id },
+        { entityType: "item", id: item.id },
+      ],
+    });
+    expect(reordered.pins.map((p) => p.title)).toEqual(["Due soon", "Draw a logo"]);
   });
 
   it("explains Spaces to someone without any, and makes one", async () => {

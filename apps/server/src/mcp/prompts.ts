@@ -1,19 +1,95 @@
-import { getLocalDateKey, type ModuleId } from "@b4work/contracts";
+import { cleanLine, getLocalDateKey, type Item, type ModuleId } from "@b4work/contracts";
 import { daysOfWeek, weeklyPageTitle, weekToReview } from "@b4work/contracts/weeklyReview";
+import { completable } from "@modelcontextprotocol/sdk/server/completable.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
+import type { AgentApi } from "./api.ts";
+import { shortId, uniqueShortIds } from "./ids.ts";
+import { isOn as isSpaceModuleOn, Names } from "./names.ts";
 
 // Commands that people can pick in their agent. They say which tools to use, and leave the reading
 // to those: what they answer is up to date and marked as information.
+
+const ID_PREFIX_RE = /^[0-9a-f-]{6,36}$/i;
 
 function say(...lines: Array<string | false>) {
   const text = lines.filter((line) => line !== false).join("\n");
   return { messages: [{ role: "user" as const, content: { type: "text" as const, text } }] };
 }
 
+async function completeCycleSpaceNames(api: AgentApi, start: string): Promise<string[]> {
+  const wanted = start.trim().toLowerCase();
+  const names = await Names.load(api);
+  const candidates = names.spaces
+    .filter((entry) => !entry.space.archivedAt && isSpaceModuleOn(entry, "cycles"))
+    .map(({ space }) => cleanLine(names.spaceName(space.id) ?? space.name));
+  if (!wanted) return candidates;
+  const starts = candidates.filter((name) => name.toLowerCase().startsWith(wanted));
+  const contains = candidates.filter(
+    (name) => !name.toLowerCase().startsWith(wanted) && name.toLowerCase().includes(wanted),
+  );
+  return [...starts, ...contains];
+}
+
+async function completeOpenItemIds(api: AgentApi, start: string): Promise<string[]> {
+  const query = start.trim();
+  const byTitle = (
+    await api.get<{ items: Item[] }>("/api/items", {
+      ...(query ? { titleContains: query } : {}),
+      includeCompleted: false,
+      includeArchived: false,
+      limit: 50,
+    })
+  ).items;
+  const byId = ID_PREFIX_RE.test(query)
+    ? (
+        await api.get<{ items: Item[] }>("/api/items", {
+          idPrefix: query.toLowerCase(),
+          includeCompleted: false,
+          includeArchived: false,
+          limit: 50,
+        })
+      ).items
+    : [];
+  const wanted = query.toLowerCase();
+  const rankedByTitle = wanted
+    ? [...byTitle].sort((a, b) => {
+        const aLower = a.title.trim().toLowerCase();
+        const bLower = b.title.trim().toLowerCase();
+        const aRank = aLower === wanted ? 0 : aLower.startsWith(wanted) ? 1 : 2;
+        const bRank = bLower === wanted ? 0 : bLower.startsWith(wanted) ? 1 : 2;
+        return aRank - bRank;
+      })
+    : byTitle;
+  const seen = new Set<string>();
+  const combined: Item[] = [];
+  for (const item of [...byId, ...rankedByTitle]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    combined.push(item);
+  }
+  return uniqueShortIds(combined);
+}
+
+/** Resolves an open item title to its safe short ID when unique, without leaking DB text into the prompt. */
+async function resolveOpenItemIdFromTitle(api: AgentApi, query: string): Promise<string | null> {
+  const { items } = await api.get<{ items: Item[] }>("/api/items", {
+    titleContains: query,
+    includeCompleted: false,
+    includeArchived: false,
+    limit: 5,
+  });
+  const wanted = query.toLowerCase();
+  const exact = items.filter((item) => item.title.trim().toLowerCase() === wanted);
+  if (exact.length === 1 && exact[0]) return shortId(exact[0].id);
+  if (items.length === 1 && items[0]) return shortId(items[0].id);
+  return null;
+}
+
 export function registerPrompts(
   server: McpServer,
+  api: AgentApi,
   isOn: (moduleId: ModuleId) => boolean,
   timezoneSync: TimezoneSync = getDefaultTimezoneSync(),
   clock: () => Date = () => new Date(),
@@ -59,17 +135,28 @@ export function registerPrompts(
   }
 
   if (isOn("cycles")) {
+    const completeSpace = async (start = "") => {
+      timezoneSync.syncIfDue();
+      return completeCycleSpaceNames(api, start);
+    };
     server.registerPrompt(
       "plan_cycle",
       {
         title: "Plan a cycle",
         description: "Choose what to get done in a Space in the next week or two",
-        argsSchema: { space: z.string().trim().optional().describe("Name of the Space") },
+        argsSchema: {
+          // Attach completion on both inner and outer optional schemas for SDK discovery & handling
+          space: completable(
+            completable(z.string().trim(), completeSpace).optional().describe("Name of the Space"),
+            completeSpace,
+          ),
+        },
       },
       ({ space }) => {
         timezoneSync.syncIfDue();
+        const spaceName = space ? cleanLine(space) : "";
         return say(
-          `Help me plan the next cycle${space ? ` for my Space "${space}"` : ". If I have several Spaces, ask me which one it is for"}. Read b4work_get_space_context first.`,
+          `Help me plan the next cycle${spaceName ? ` for my Space "${spaceName}"` : ". If I have several Spaces, ask me which one it is for"}. Read b4work_get_space_context first.`,
           "",
           "- What to finish or take along from the current cycle.",
           "- Three to seven results that fit in one or two weeks.",
@@ -154,14 +241,41 @@ export function registerPrompts(
       {
         title: "Work on an item",
         description: "Take on an item, and work on it until you can check the result",
-        argsSchema: { itemId: z.string().trim().min(6).describe("ID of the item") },
+        argsSchema: {
+          itemId: completable(
+            z.string().trim().min(1).describe("ID or title of the item"),
+            async (start) => {
+              timezoneSync.syncIfDue();
+              return completeOpenItemIds(api, start);
+            },
+          ),
+        },
       },
-      ({ itemId }) => {
+      async ({ itemId }) => {
         timezoneSync.syncIfDue();
-        return say(...workOnItem(itemId));
+        const cleaned = cleanLine(itemId);
+        if (ID_PREFIX_RE.test(cleaned)) {
+          return say(...workOnItem(cleaned));
+        }
+        const resolvedId = await resolveOpenItemIdFromTitle(api, cleaned).catch(() => null);
+        if (resolvedId) {
+          return say(...workOnItem(resolvedId));
+        }
+        return say(...workOnItemByTitle(cleaned));
       },
     );
   }
+}
+
+function workOnItemByTitle(title: string): string[] {
+  return [
+    `Work on the B4Work item "${title}" until I can check the result.`,
+    "",
+    "- Find it first with b4work_search, then call b4work_start_work before you change anything. It answers with the item and with my instructions for its Space: follow them. If other items come first or another agent has it, stop and tell me.",
+    "- Read the pages and items that belong to it as far as you need them.",
+    "- Log what you find and decide with b4work_add_comment. If you need a decision from me, call b4work_ask_human and stop.",
+    "- Hand it in with b4work_finish_work: what changed, how you checked it, and links. If there is a pull request, pass needsReview: false, because I check it there.",
+  ];
 }
 
 /** What the user asks for when an agent should do an item. */

@@ -8,6 +8,25 @@ export function shortId(id: string): string {
   return UUID.test(id) ? id.slice(0, 8) : id;
 }
 
+/** Short IDs for completion values, falling back to full IDs only if two entries share a prefix. */
+export function uniqueShortIds(entries: ReadonlyArray<{ id: string }>): string[] {
+  const counts = new Map<string, number>();
+  for (const { id } of entries) {
+    const short = shortId(id);
+    counts.set(short, (counts.get(short) ?? 0) + 1);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const { id } of entries) {
+    const short = shortId(id);
+    const value = (counts.get(short) ?? 0) > 1 ? id : short;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
 /** Whether an agent means this ID. It may leave out the end, but has to give 6 characters. */
 export function isId(id: string, given: string): boolean {
   const start = given.trim().toLowerCase();

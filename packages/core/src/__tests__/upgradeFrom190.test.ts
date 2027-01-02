@@ -1,10 +1,17 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { B4WorkCore, buildWorkspaceJsonExport, listBackups } from "../index.ts";
+import {
+  B4WorkCore,
+  buildWorkspaceJsonExport,
+  listBackups,
+  OLDER_SCHEMA_ERROR_MESSAGE,
+  verifySqliteBackup,
+} from "../index.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_SQL_PATH = resolve(__dirname, "../../../../tests/fixtures/release-1.9.0.sql");
@@ -283,17 +290,53 @@ describe("Opening and upgrading from the real v1.9.0 release fixture", () => {
     }
   });
 
-  it("opens a current v1.9.0 database cleanly without needing allowMigrate or creating a pre-upgrade backup", () => {
+  it("refuses opening without allowMigrate when a pending migration exists, backs up before upgrading, and allows estimates above 8 hours", () => {
     const dir = makeTempDir();
     const dbPath = load190FixtureDb(dir);
 
-    const core = new B4WorkCore(dbPath);
+    const hashBefore = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
+    expect(() => new B4WorkCore(dbPath)).toThrow(OLDER_SCHEMA_ERROR_MESSAGE);
+    expect(createHash("sha256").update(readFileSync(dbPath)).digest("hex")).toBe(hashBefore);
+    expect(listBackups(dbPath)).toEqual([]);
+
+    const clock = () => new Date(2027, 0, 1, 13, 30, 0);
+    const core = new B4WorkCore(dbPath, { allowMigrate: true, clock });
     try {
-      expect(core.conn.preUpgradeBackupPath).toBeNull();
-      expect(listBackups(dbPath)).toEqual([]);
+      const backupPath = must(core.conn.preUpgradeBackupPath, "preUpgradeBackupPath");
+      expect(verifySqliteBackup(backupPath).ok).toBe(true);
+
+      const liveMigs = (
+        core.conn.db.prepare("SELECT COUNT(*) AS cnt FROM schema_migrations").get() as {
+          cnt: number;
+        }
+      ).cnt;
+      expect(liveMigs).toBe(44);
       expect(core.listSpaces().length).toBeGreaterThanOrEqual(3);
+
+      // core:34 widens estimated_minutes above 480m (e.g. 10h = 600m, 2d = 960m, 1w = 2400m)
+      const studio = must(
+        core.listSpaces().find((s) => s.name === "Studio"),
+        "Studio space",
+      );
+      const longItem = core.createItem({
+        spaceId: studio.id,
+        title: "Multi-day renovation",
+        estimatedMinutes: 2400,
+      });
+      expect(longItem.estimatedMinutes).toBe(2400);
     } finally {
       core.close();
+    }
+
+    // Reopening after upgrade succeeds without allowMigrate and creates no second backup
+    const reopened = new B4WorkCore(dbPath);
+    try {
+      expect(reopened.conn.preUpgradeBackupPath).toBeNull();
+      expect(
+        reopened.listItems({ titleContains: "Multi-day renovation" })[0]?.estimatedMinutes,
+      ).toBe(2400);
+    } finally {
+      reopened.close();
     }
   });
 });
