@@ -3,6 +3,7 @@ import { normalizeStartTime } from "@b4work/contracts/schedule";
 import { capitalize } from "@b4work/contracts/words";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { dayInWords } from "../lib/date.ts";
+import { isItemOpen } from "../lib/items.ts";
 import { canSkip } from "../lib/requests.ts";
 import {
   isCalendarEvent,
@@ -31,7 +32,7 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
   const { item, place, parts, actions, save } = props;
   const { todayKey } = actions;
   const { scheduledFor, estimatedMinutes } = item;
-  const isOpen = !item.completedAt && !item.archivedAt;
+  const isOpen = isItemOpen(item, place.entry);
   const dueOn = item.dueAt?.slice(0, 10) ?? "";
   const isOverdue = isOpen && dueOn !== "" && dueOn < todayKey;
   const estimates = [...new Set([...ESTIMATES, estimatedMinutes ?? 5])].sort((a, b) => a - b);

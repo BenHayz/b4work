@@ -1,6 +1,7 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { scrollIntoHorizontalView } from "../lib/scroll.ts";
 import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
 import { HELP_TOPIC_MARKDOWN } from "./content.ts";
 import { findHelpTopic, HELP_TOPICS, type HelpTopicId } from "./sections.ts";
@@ -39,10 +40,10 @@ export function HelpView(props: { topicId: HelpTopicId }) {
   // Keep active topic pill visible on narrow screens where the nav scrolls horizontally.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another link is active after switching topic
   useEffect(() => {
-    activeLinkRef.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
+    scrollIntoHorizontalView(activeLinkRef.current);
   }, [topicId]);
 
-  // Assign heading IDs and scroll to the requested anchor (or top of the article).
+  // Assign heading IDs and scroll to the requested anchor.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when markdown/topic/hash changes
   useEffect(() => {
     const article = articleRef.current;
@@ -53,10 +54,8 @@ export function HelpView(props: { topicId: HelpTopicId }) {
       const target = document.getElementById(targetId);
       if (target) {
         target.scrollIntoView?.({ block: "start" });
-        return;
       }
     }
-    article.closest("main")?.scrollTo?.({ top: 0 });
   }, [topicId, hash, markdown]);
 
   // Turn cross-links between `docs/guide/*.md` pages and same-page `#anchors` into in-app navigation.

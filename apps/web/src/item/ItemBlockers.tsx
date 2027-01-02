@@ -1,5 +1,6 @@
 import type { Item } from "@b4work/contracts";
 import { Plus, X } from "lucide-react";
+import { isItemOpen } from "../lib/items.ts";
 import { Bidi } from "../ui/BidiText.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { Badge, ParentBadge } from "../ui/ItemBadges.tsx";
@@ -31,11 +32,7 @@ export function ItemBlockers(
     <ul aria-label={label} className={LIST_CARD}>
       {items.map((other) => {
         const entry = bootstrap.spaces.find(({ space }) => space.id === other.spaceId);
-        const group = entry?.statuses.find(({ id }) => id === other.statusId)?.group;
-        const isDone =
-          Boolean(other.completedAt ?? other.archivedAt) ||
-          group === "done" ||
-          group === "canceled";
+        const isDone = !isItemOpen(other, entry);
         return (
           <li key={other.id} className="flex items-center gap-2 py-1 pr-1.5 pl-3 text-xs">
             <button
