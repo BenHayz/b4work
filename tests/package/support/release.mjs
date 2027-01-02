@@ -4,14 +4,41 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+function formatBuildDate(date) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date ?? "").trim());
+  if (!match) return null;
+  const monthLabel = SHORT_MONTHS[Number(match[2]) - 1];
+  const day = Number(match[3]);
+  if (!monthLabel || !Number.isInteger(day) || day < 1 || day > 31) return null;
+  return `${monthLabel} ${day}`;
+}
+
 /** What `pnpm package` made. */
 export const release = join(import.meta.dirname, "../../../dist/b4work");
 const releasePkg = JSON.parse(readFileSync(join(release, "package.json"), "utf8"));
 export const { version } = releasePkg;
-export const displayVersion =
-  releasePkg.b4workBuild?.commit && releasePkg.b4workBuild?.date
-    ? `${version} (${releasePkg.b4workBuild.commit}, ${releasePkg.b4workBuild.date})`
-    : version;
+const buildCommit = releasePkg.b4workBuild?.commit;
+const buildDateLabel = formatBuildDate(releasePkg.b4workBuild?.date);
+export const displayVersion = buildCommit
+  ? buildDateLabel
+    ? `${version} (${buildCommit}, ${buildDateLabel})`
+    : `${version} (${buildCommit})`
+  : version;
 
 /** Installs the release with npm in a folder of its own, the way people do. */
 export function installWithNpm() {
