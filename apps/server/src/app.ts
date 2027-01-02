@@ -428,6 +428,19 @@ function describeAgentCommandProposalTitle(
       const suffix = days > 1 ? ` for ${countOf(days, "day")}` : "";
       return clipTitle(habit ? `${verb} "${habit.title}"${suffix}` : `${verb} habit${suffix}`);
     }
+    case "agents.ask_human": {
+      if (typeof payload.itemId === "string" && payload.itemId.length > 0) {
+        const item = core.getItem(payload.itemId);
+        return clipTitle(item ? `Ask about "${item.title}"` : "Ask about item");
+      }
+      const title =
+        typeof payload.title === "string" && payload.title.trim().length > 0
+          ? payload.title.trim()
+          : typeof payload.question === "string"
+            ? payload.question.trim()
+            : "";
+      return clipTitle(title ? `Ask: "${title}"` : "Ask a question");
+    }
     case "agents.finish_work": {
       const item = typeof payload.itemId === "string" ? core.getItem(payload.itemId) : null;
       return clipTitle(item ? `Finish "${item.title}"` : "Finish item");

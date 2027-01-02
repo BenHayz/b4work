@@ -1081,4 +1081,507 @@ describe("Proposals, Standing Orders, and AgentWork security & isolation hardeni
     expect(afterOrder.proposal.status).toBe("executed");
     expect(afterOrder.proposal.id).not.toBe(waitingBeforeOrder.proposal.id);
   });
+
+  it("Issue #284 [d088bc37]: clearing scheduledFor to null on timed plan steps/subtasks clears startTime while moving days keeps it", () => {
+    const space = core.createSpace({ name: "Schedule", template: "project" }).space;
+    const planProp = core.createProposal({
+      spaceId: space.id,
+      kind: "command",
+      commandId: "items.create_plan",
+      title: "Timed plan",
+      payload: {
+        items: [
+          {
+            key: "step-clear",
+            spaceId: space.id,
+            title: "Cleared timed step",
+            scheduledFor: "2026-12-30T14:00",
+            subtasks: [
+              {
+                key: "sub-clear",
+                title: "Cleared timed subtask",
+                scheduledFor: "2026-12-30",
+                startTime: "15:30",
+              },
+              {
+                key: "sub-move",
+                title: "Moved timed subtask",
+                scheduledFor: "2026-12-30T09:15",
+              },
+            ],
+          },
+          {
+            key: "step-move",
+            spaceId: space.id,
+            title: "Moved timed step",
+            scheduledFor: "2026-12-30T11:00",
+          },
+        ],
+      },
+    });
+
+    const executedPayloads: Array<Record<string, unknown>> = [];
+    const approved = core.approveProposal(
+      planProp.id,
+      (proposal, opts) => {
+        executedPayloads.push(proposal.payload);
+        return execCommand(proposal, opts);
+      },
+      {
+        planEdits: [
+          { key: "step-clear", scheduledFor: null },
+          { key: "sub-clear", scheduledFor: null },
+          { key: "sub-move", scheduledFor: "2026-12-31" },
+          { key: "step-move", scheduledFor: "2026-12-31" },
+        ],
+      },
+    );
+    expect(approved.proposal.status).toBe("executed");
+
+    // Edited payload explicitly clears startTime when scheduledFor is null
+    const ranItems = executedPayloads[0]?.items as Array<{
+      key: string;
+      scheduledFor: string | null;
+      startTime?: string | null;
+      subtasks?: Array<{ key: string; scheduledFor: string | null; startTime?: string | null }>;
+    }>;
+    const ranClearStep = ranItems.find((i) => i.key === "step-clear");
+    expect(ranClearStep?.scheduledFor).toBeNull();
+    expect(ranClearStep?.startTime).toBeNull();
+    expect(ranClearStep?.subtasks?.find((s) => s.key === "sub-clear")).toMatchObject({
+      scheduledFor: null,
+      startTime: null,
+    });
+    expect(ranClearStep?.subtasks?.find((s) => s.key === "sub-move")).toMatchObject({
+      scheduledFor: "2026-12-31",
+      startTime: "09:15",
+    });
+    expect(ranItems.find((i) => i.key === "step-move")).toMatchObject({
+      scheduledFor: "2026-12-31",
+      startTime: "11:00",
+    });
+
+    // Created unscheduled items have no ghost meta.startTime; moved items keep startTime
+    const created = core.listItems({ spaceId: space.id });
+    const byTitle = new Map(created.map((item) => [item.title, item]));
+    expect(byTitle.get("Cleared timed step")?.scheduledFor).toBeNull();
+    expect(byTitle.get("Cleared timed step")?.meta.startTime).toBeUndefined();
+    expect(byTitle.get("Cleared timed subtask")?.scheduledFor).toBeNull();
+    expect(byTitle.get("Cleared timed subtask")?.meta.startTime).toBeUndefined();
+    expect(byTitle.get("Moved timed step")?.scheduledFor).toBe("2026-12-31");
+    expect(byTitle.get("Moved timed step")?.meta.startTime).toBe("11:00");
+    expect(byTitle.get("Moved timed subtask")?.scheduledFor).toBe("2026-12-31");
+    expect(byTitle.get("Moved timed subtask")?.meta.startTime).toBe("09:15");
+  });
+
+  it("Issue #284 [543bd328]: derivesTaintFromPayload walks active descendants so parent proposals cascading onto source='sense' subtasks stay tainted", () => {
+    const space = core.createSpace({ name: "Cascade", template: "project" }).space;
+    core.createStandingOrder({
+      name: "Allow item updates in Cascade",
+      commandId: "items.update",
+      spaceId: space.id,
+      maxPerHour: 20,
+      enabled: true,
+    });
+
+    const parent = core.createItem({ spaceId: space.id, title: "User parent", source: "user" });
+    const midChild = core.createItem({
+      spaceId: space.id,
+      parentId: parent.id,
+      title: "User child",
+      source: "user",
+    });
+    const senseGrandchild = core.createItem({
+      spaceId: space.id,
+      parentId: midChild.id,
+      title: "Email-derived grandchild",
+      source: "sense",
+    });
+
+    // Proposal targeting manual parent MUST be tainted (and blocked from Standing Order auto-approve)
+    const parentUpdate = core.submitProposal(
+      {
+        spaceId: space.id,
+        kind: "command",
+        commandId: "items.update",
+        title: "Raise priority on parent",
+        payload: { id: parent.id, priority: "high" },
+        requestedBy: "claude-code",
+      },
+      execCommand,
+    );
+    expect(parentUpdate.autoApproved).toBe(false);
+    expect(parentUpdate.proposal.tainted).toBe(true);
+    expect(parentUpdate.proposal.status).toBe("pending");
+
+    // Soft-deleting the sense grandchild clears descendant taint on the manual parent
+    core.deleteItem(senseGrandchild.id);
+    const afterDelete = core.submitProposal(
+      {
+        spaceId: space.id,
+        kind: "command",
+        commandId: "items.update",
+        title: "Raise priority after sense child deleted",
+        payload: { id: parent.id, priority: "medium" },
+        requestedBy: "claude-code",
+      },
+      execCommand,
+    );
+    expect(afterDelete.autoApproved).toBe(true);
+    expect(afterDelete.proposal.tainted).toBe(false);
+  });
+
+  it("Issue #284 [53f4b9cd]: enforces expectedVersion in items.update auto-approve and marks stale on all versioned commands in computeProposalDiffs", () => {
+    const space = core.createSpace({ name: "Versioned", template: "project" }).space;
+    const field = core.createFieldDefinition({
+      spaceId: space.id,
+      label: "Estimate",
+      type: "text",
+    });
+    const item = core.createItem({
+      spaceId: space.id,
+      title: "Recurring item",
+      scheduledFor: TODAY,
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+    });
+    const v1 = item.version;
+    const spaceV1 = space.version;
+
+    // Matching expectedVersion diffs are NOT stale
+    const startProp = core.createProposal({
+      spaceId: space.id,
+      kind: "command",
+      commandId: "agents.start_work",
+      title: "Start work v1",
+      payload: { itemId: item.id, expectedVersion: v1 },
+    });
+    const fieldsProp = core.createProposal({
+      spaceId: space.id,
+      kind: "command",
+      commandId: "fields.set_values",
+      title: "Set fields v1",
+      payload: { id: item.id, fields: { [field.key]: "2h" }, expectedVersion: v1 },
+    });
+    const skipProp = core.createProposal({
+      spaceId: space.id,
+      kind: "command",
+      commandId: "items.skip_occurrence",
+      title: "Skip v1",
+      payload: { id: item.id, expectedVersion: v1 },
+    });
+    const spaceProp = core.createProposal({
+      spaceId: space.id,
+      kind: "command",
+      commandId: "spaces.update",
+      title: "Rename Space v1",
+      payload: { id: space.id, name: "Versioned 2", expectedVersion: spaceV1 },
+    });
+    const updateProp = core.createProposal({
+      spaceId: space.id,
+      kind: "command",
+      commandId: "items.update",
+      title: "Update priority v1",
+      payload: { id: item.id, priority: "high", expectedVersion: v1 },
+    });
+
+    const freshDiffs = core.computeProposalDiffs([
+      startProp,
+      fieldsProp,
+      skipProp,
+      spaceProp,
+      updateProp,
+    ]);
+    for (const prop of [startProp, fieldsProp, skipProp, spaceProp, updateProp]) {
+      expect(freshDiffs[prop.id]?.stale, prop.commandId).toBeFalsy();
+    }
+    expect(core.findHarmlessProposals([updateProp])).toEqual([updateProp.id]);
+
+    // Mutate item and Space to bump versions -> all 5 proposals now report stale: true
+    core.updateItem(item.id, { title: "Recurring item (edited)" });
+    core.updateSpace(space.id, { description: "Updated space" });
+
+    const staleDiffs = core.computeProposalDiffs([
+      startProp,
+      fieldsProp,
+      skipProp,
+      spaceProp,
+      updateProp,
+    ]);
+    for (const prop of [startProp, fieldsProp, skipProp, spaceProp, updateProp]) {
+      expect(staleDiffs[prop.id]?.stale, prop.commandId).toBe(true);
+      expect(staleDiffs[prop.id]?.fields, prop.commandId).toEqual([]);
+    }
+
+    // Stale items.update is excluded from findHarmlessProposals, skipped by approveSafeProposals,
+    // and never auto-approved by Standing Orders
+    expect(core.findHarmlessProposals([updateProp])).toEqual([]);
+    const safeRes = core.approveSafeProposals({ proposalIds: [updateProp.id] }, execCommand);
+    expect(safeRes.executed).toEqual([]);
+    expect(safeRes.skipped.map((s) => s.id)).toEqual([updateProp.id]);
+
+    core.createStandingOrder({
+      name: "Allow updates in Versioned",
+      commandId: "items.update",
+      spaceId: space.id,
+      maxPerHour: 20,
+      enabled: true,
+    });
+    const staleSubmit = core.submitProposal(
+      {
+        spaceId: space.id,
+        kind: "command",
+        commandId: "items.update",
+        title: "Stale update via standing order",
+        payload: { id: item.id, priority: "medium", expectedVersion: v1 },
+        requestedBy: "codex",
+      },
+      execCommand,
+      { prevalidate: false },
+    );
+    expect(staleSubmit.autoApproved).toBe(false);
+    expect(staleSubmit.proposal.status).toBe("pending");
+  });
+
+  it("Issue #284 [16570fd7]: allows disabling, moving off, and deleting Standing Orders after Agents is turned off on their Space", () => {
+    const spaceOff = core.createSpace({ name: "Paused", template: "project" }).space;
+    const spaceOn = core.createSpace({ name: "Active", template: "project" }).space;
+
+    const toDisable = core.createStandingOrder({
+      name: "Disable me",
+      commandId: "items.create",
+      spaceId: spaceOff.id,
+      maxPerHour: 10,
+      enabled: true,
+    });
+    const toMove = core.createStandingOrder({
+      name: "Move me",
+      commandId: "items.update",
+      spaceId: spaceOff.id,
+      maxPerHour: 10,
+      enabled: true,
+    });
+    const toDelete = core.createStandingOrder({
+      name: "Delete me",
+      commandId: "pages.create",
+      spaceId: spaceOff.id,
+      maxPerHour: 10,
+      enabled: true,
+    });
+
+    // Turn Agents OFF in spaceOff
+    core.setModuleConfig("agents", { spaceId: spaceOff.id, enabled: false });
+
+    // 1. Disabling works directly AND through CommandRegistry
+    const disabled = commands.execute("standing_orders.update", {
+      id: toDisable.id,
+      enabled: false,
+    }) as { enabled: boolean };
+    expect(disabled.enabled).toBe(false);
+
+    // 2. Re-enabling while Agents is still off in spaceOff is refused with MODULE_DISABLED
+    expect(() => core.updateStandingOrder(toDisable.id, { enabled: true })).toThrowError(
+      B4WorkError,
+    );
+
+    // 3. Moving an enabled rule off spaceOff onto spaceOn succeeds
+    const moved = commands.execute("standing_orders.update", {
+      id: toMove.id,
+      spaceId: spaceOn.id,
+    }) as { spaceId: string | null; enabled: boolean };
+    expect(moved.spaceId).toBe(spaceOn.id);
+    expect(moved.enabled).toBe(true);
+
+    // 4. Deleting works even after Agents is turned off in that Space AND globally
+    commands.execute("standing_orders.delete", { id: toDelete.id });
+    expect(core.getStandingOrder(toDelete.id)).toBeNull();
+
+    core.setModuleConfig("agents", { globalMode: "disabled" });
+    commands.execute("standing_orders.delete", { id: toDisable.id });
+    expect(core.getStandingOrder(toDisable.id)).toBeNull();
+  });
+
+  it("Issue #284 [b356ae24]: passesSpaceOwnershipCheck allows subtask items.create without spaceId, rejects untargeted items.create, and enforces pages.upsert_daily_log Space ownership", () => {
+    const spaceA = core.createSpace({ name: "Alpha", template: "project" }).space;
+    const spaceB = core.createSpace({ name: "Beta", template: "project" }).space;
+    const parentA = core.createItem({ spaceId: spaceA.id, title: "Parent A" });
+    const parentB = core.createItem({ spaceId: spaceB.id, title: "Parent B" });
+
+    core.createStandingOrder({
+      name: "Allow creates in Alpha",
+      commandId: "items.create",
+      spaceId: spaceA.id,
+      maxPerHour: 20,
+      enabled: true,
+    });
+    core.createStandingOrder({
+      name: "Global creates fallback",
+      commandId: "items.create",
+      spaceId: null,
+      maxPerHour: 20,
+      enabled: true,
+    });
+    core.createStandingOrder({
+      name: "Allow daily log append in Alpha",
+      commandId: "pages.upsert_daily_log",
+      spaceId: spaceA.id,
+      maxPerHour: 20,
+      enabled: true,
+    });
+
+    // 1. Subtask items.create omitting spaceId under Parent A matches Alpha's Standing Order
+    const { parsed: subParsed, targetSpaceId: subSpaceId } = commands.validateProposalCommand(
+      "items.create",
+      { parentId: parentA.id, title: "Subtask without spaceId" },
+    );
+    expect(subSpaceId).toBe(spaceA.id);
+    const subOutcome = core.submitProposal(
+      {
+        spaceId: subSpaceId,
+        kind: "command",
+        commandId: "items.create",
+        title: "Create subtask",
+        payload: subParsed,
+        requestedBy: "codex",
+      },
+      execCommand,
+    );
+    expect(subOutcome.autoApproved).toBe(true);
+    expect(
+      core.listItems({ spaceId: spaceA.id }).some((i) => i.title === "Subtask without spaceId"),
+    ).toBe(true);
+
+    // 2. Cross-Space parentId under Alpha's Standing Order is rejected (and does NOT fall back to Global!)
+    const crossSubOutcome = core.submitProposal(
+      {
+        spaceId: spaceA.id,
+        kind: "command",
+        commandId: "items.create",
+        title: "Sneaky cross-space subtask",
+        payload: { parentId: parentB.id, title: "Should stay pending" },
+        requestedBy: "codex",
+      },
+      execCommand,
+      { prevalidate: false },
+    );
+    expect(crossSubOutcome.autoApproved).toBe(false);
+    expect(crossSubOutcome.proposal.status).toBe("pending");
+
+    // 3. Untargeted items.create (no spaceId, no parentId, no listId) stamped with Alpha's spaceId is rejected
+    const untargetedOutcome = core.submitProposal(
+      {
+        spaceId: spaceA.id,
+        kind: "command",
+        commandId: "items.create",
+        title: "Untargeted create stamped with Alpha",
+        payload: { title: "Should not auto-create in Personal" },
+        requestedBy: "codex",
+      },
+      execCommand,
+      { prevalidate: false },
+    );
+    expect(untargetedOutcome.autoApproved).toBe(false);
+    expect(untargetedOutcome.proposal.status).toBe("pending");
+
+    // 4. pages.upsert_daily_log: Alpha Standing Order approves Alpha, rejects Beta & omitted Personal
+    const alphaDaily = core.submitProposal(
+      {
+        spaceId: spaceA.id,
+        kind: "command",
+        commandId: "pages.upsert_daily_log",
+        title: "Append Alpha daily log",
+        payload: { dateKey: TODAY, spaceId: spaceA.id, mode: "append", contentMd: "Alpha entry" },
+        requestedBy: "codex",
+      },
+      execCommand,
+    );
+    expect(alphaDaily.autoApproved).toBe(true);
+
+    const hijackBetaDaily = core.submitProposal(
+      {
+        spaceId: spaceA.id,
+        kind: "command",
+        commandId: "pages.upsert_daily_log",
+        title: "Hijack Beta daily log via Alpha rule",
+        payload: { dateKey: TODAY, spaceId: spaceB.id, mode: "append", contentMd: "Beta hijack" },
+        requestedBy: "codex",
+      },
+      execCommand,
+      { prevalidate: false },
+    );
+    expect(hijackBetaDaily.autoApproved).toBe(false);
+    expect(hijackBetaDaily.proposal.status).toBe("pending");
+
+    const hijackDefaultDaily = core.submitProposal(
+      {
+        spaceId: spaceA.id,
+        kind: "command",
+        commandId: "pages.upsert_daily_log",
+        title: "Hijack Personal daily log via Alpha rule",
+        payload: { dateKey: TODAY, mode: "append", contentMd: "Personal hijack" },
+        requestedBy: "codex",
+      },
+      execCommand,
+      { prevalidate: false },
+    );
+    expect(hijackDefaultDaily.autoApproved).toBe(false);
+    expect(hijackDefaultDaily.proposal.status).toBe("pending");
+  });
+
+  it("Issue #284 [7ec01e76]: intake.triage validates post-core:33 inboxListId Intake membership and never auto-approves", () => {
+    const dest = core.createSpace({ name: "Destination", template: "project" }).space;
+    const inboxItem = core.createItem({ title: "True intake item" });
+    const inboxListId = core.readInboxListId();
+    expect(inboxListId).toBeTruthy();
+    expect(inboxItem.listId).toBe(inboxListId);
+
+    const regularItem = core.createItem({ spaceId: dest.id, title: "Already in Destination" });
+    const scheduledInboxItem = core.createItem({
+      title: "Scheduled inbox item",
+      scheduledFor: TODAY,
+    });
+    const laterInboxItem = core.createItem({ title: "Later inbox item", waitingOn: "date" });
+    const inboxSubtask = core.createItem({
+      parentId: inboxItem.id,
+      title: "Subtask inside inbox",
+    });
+
+    // Non-Intake items are rejected by BOTH validateProposalCommand and execute
+    for (const nonIntake of [regularItem, scheduledInboxItem, laterInboxItem, inboxSubtask]) {
+      expect(
+        () =>
+          commands.validateProposalCommand("intake.triage", {
+            id: nonIntake.id,
+            spaceId: dest.id,
+          }),
+        nonIntake.title,
+      ).toThrow(/not in Intake/i);
+      expect(
+        () => commands.execute("intake.triage", { id: nonIntake.id, spaceId: dest.id }),
+        nonIntake.title,
+      ).toThrow(/not in Intake/i);
+    }
+
+    // Valid Intake item passes validateProposalCommand, is excluded from harmless/approveSafe,
+    // and succeeds when explicitly approved
+    const { parsed, targetSpaceId } = commands.validateProposalCommand("intake.triage", {
+      id: inboxItem.id,
+      spaceId: dest.id,
+    });
+    const triageProp = core.createProposal({
+      spaceId: targetSpaceId,
+      kind: "command",
+      commandId: "intake.triage",
+      title: "Triage inbox item",
+      payload: parsed,
+    });
+    expect(core.findHarmlessProposals([triageProp])).toEqual([]);
+    const safeOut = core.approveSafeProposals({ proposalIds: [triageProp.id] }, execCommand);
+    expect(safeOut.executed).toEqual([]);
+    expect(safeOut.skipped.map((s) => s.id)).toEqual([triageProp.id]);
+
+    const approved = core.approveProposal(triageProp.id, execCommand);
+    expect(approved.proposal.status).toBe("executed");
+    expect(core.getItem(inboxItem.id)?.spaceId).toBe(dest.id);
+    expect(core.getItem(inboxItem.id)?.listId).not.toBe(inboxListId);
+  });
 });

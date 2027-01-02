@@ -2163,6 +2163,21 @@ export class B4WorkCore {
     return inboxDomain.getInboxList(this.ctx);
   }
 
+  isItemInIntake(
+    item: Pick<
+      Item,
+      | "listId"
+      | "parentId"
+      | "scheduledFor"
+      | "waitingOn"
+      | "archivedAt"
+      | "completedAt"
+      | "statusId"
+    >,
+  ): boolean {
+    return inboxDomain.isItemInIntake(this.ctx, item);
+  }
+
   peekDefaultSpaceId(moduleId?: ModuleId): string | null {
     return inboxDomain.peekDefaultSpaceId(this.ctx, moduleId);
   }

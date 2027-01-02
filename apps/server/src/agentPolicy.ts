@@ -62,6 +62,10 @@ export const AGENT_COMMAND_IDS: ReadonlySet<string> = new Set([
   "lists.update",
 ]);
 
+function hasNonEmptyLinks(parsed: Record<string, unknown>): boolean {
+  return Array.isArray(parsed.addLinks) && parsed.addLinks.length > 0;
+}
+
 /**
  * Commands that remain directly executable even when a Space (or global scope) is set to
  * "Look, and ask before changing" (`access: "ask"`). Everything else transparently becomes a
@@ -70,13 +74,22 @@ export const AGENT_COMMAND_IDS: ReadonlySet<string> = new Set([
 export function isAgentAskFreeCommand(commandId: string, parsed: Record<string, unknown>): boolean {
   switch (commandId) {
     case "agents.start_work":
-    case "agents.ask_human":
     case "items.add_comment":
     case "events.undo_batch":
       return true;
+    case "agents.ask_human":
+      // Asking a question on an existing item stays free; creating a new item, changing priority,
+      // or attaching links asks first.
+      return (
+        typeof parsed.itemId === "string" &&
+        parsed.itemId.trim().length > 0 &&
+        parsed.priority === undefined &&
+        !hasNonEmptyLinks(parsed)
+      );
     case "agents.finish_work":
-      // Handing work in for human review stays free; closing directly (`needsReview: false`) asks first
-      return parsed.needsReview !== false;
+      // Handing work in for human review stays free; closing directly (`needsReview: false`) or
+      // attaching links asks first.
+      return parsed.needsReview !== false && !hasNonEmptyLinks(parsed);
     default:
       return false;
   }
