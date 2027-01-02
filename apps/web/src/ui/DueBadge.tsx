@@ -1,15 +1,17 @@
 import { shiftDateKey } from "@b4work/contracts/date";
 import { Calendar } from "lucide-react";
 
-function formatShortMonthDay(dateKey: string): string {
+function formatShortMonthDay(dateKey: string, todayKey: string): string {
   const parts = dateKey.split("-").map(Number);
   const year = parts[0];
   const month = parts[1];
   const day = parts[2];
   if (!year || !month || !day) return dateKey;
+  const currentYear = Number(todayKey.slice(0, 4));
   return new Date(year, month - 1, day).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
+    ...(currentYear && year !== currentYear ? { year: "numeric" } : {}),
   });
 }
 
@@ -20,7 +22,7 @@ function formatDueBadge(
   if (!dueAt) return null;
   const dueKey = dueAt.slice(0, 10);
   if (dueKey < todayKey) {
-    return { label: `Overdue · ${formatShortMonthDay(dueKey)}`, isOverdue: true };
+    return { label: `Overdue · ${formatShortMonthDay(dueKey, todayKey)}`, isOverdue: true };
   }
   if (dueKey === todayKey) {
     return { label: "Due today", isOverdue: false };
@@ -28,7 +30,7 @@ function formatDueBadge(
   if (dueKey === shiftDateKey(todayKey, 1)) {
     return { label: "Due tomorrow", isOverdue: false };
   }
-  return { label: `Due ${formatShortMonthDay(dueKey)}`, isOverdue: false };
+  return { label: `Due ${formatShortMonthDay(dueKey, todayKey)}`, isOverdue: false };
 }
 
 export function DueBadge(props: { dueAt: string | null; todayKey: string }) {

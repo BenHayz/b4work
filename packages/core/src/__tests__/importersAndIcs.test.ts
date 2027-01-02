@@ -45,7 +45,7 @@ describe("Todoist CSV importer (#53)", () => {
         "task,Clean filters,,4,1,,,every 2 weeks,,,45,minutes,",
         "task,Backup photos,,4,1,,,every day,,,20,minute,",
         "task,Renew lease,,2,1,,,every year,,,,",
-        "task,Water orchids,,4,1,,,every 3rd Friday,,,600,minute,not-a-deadline",
+        "task,Water orchids,,4,1,,,every 3rd Friday,,,30000,minute,not-a-deadline",
         "task,Angebot schreiben @büro,,4,1,,,2027-01-08 09:30,,,,",
         "task,Réserver la table @café @soir,,4,1,,,tomorrow at 19:00,,,,",
         "task,Llamar a la escuela @niños,,4,1,,,,,,,",
@@ -76,7 +76,8 @@ describe("Todoist CSV importer (#53)", () => {
       expect(
         preview.warnings.some(
           (w) =>
-            w === '"Water orchids" gets no estimate, because "600 minute" is longer than 8 hours.',
+            w ===
+            '"Water orchids" gets no estimate, because "30000 minute" is longer than 400 hours.',
         ),
       ).toBe(true);
 
@@ -141,7 +142,7 @@ describe("Todoist CSV importer (#53)", () => {
       expect(orchids?.estimatedMinutes).toBeNull();
       expect(orchids?.description).toContain("Date in Todoist: every 3rd Friday");
       expect(orchids?.description).toContain("Deadline in Todoist: not-a-deadline");
-      expect(orchids?.description).toContain("Duration in Todoist: 600 minute");
+      expect(orchids?.description).toContain("Duration in Todoist: 30000 minute");
 
       // Accented & CJK @labels read cleanly up to next space
       const angebot = items.find((i) => i.title === "Angebot schreiben");

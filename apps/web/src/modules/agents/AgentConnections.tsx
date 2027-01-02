@@ -161,6 +161,13 @@ export function AgentConnections(
         </ul>
       )}
       {!disconnectOnly && (
+        <p className="text-xs text-ink-secondary">
+          Connected agents include ready-made commands (Daily briefing, Sort Intake, Plan a cycle,
+          Weekly review, Work on an item, and Set up B4Work), and let you attach the briefing, a
+          Space, an item, or a page to a chat.
+        </p>
+      )}
+      {!disconnectOnly && (
         <OtherAgents server={data.server} known={agents.length > 0 ? others : []} />
       )}
     </div>
@@ -176,7 +183,7 @@ function describe(agent: AgentConnection, isChanged: boolean): string | null {
   }
   if (!isChanged) return null;
   return agent.status === "connected"
-    ? `After restarting ${agent.name}, ask for example: What needs me in B4Work?`
+    ? `After restarting ${agent.name}, ask for example: What needs me in B4Work? You can also pick a ready-made command such as Daily briefing or Weekly review.`
     : `After restarting ${agent.name}, B4Work won't be available there anymore.`;
 }
 

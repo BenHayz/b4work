@@ -263,7 +263,7 @@ describe("Archived finished items stay counted in cycles, subtasks, and daily re
       expect(draft.draftMd).toContain("- [ ] Review 2\\*3\\*4 and \\<img>");
       expect(draft.draftMd).toContain("Compute 5\\*4\\*3 (25m)");
       expect(draft.draftMd).toContain("- Read 5\\*4 pages <3");
-      expect(draft.draftMd).toContain('Created task "Inspect \\<script> tag"');
+      expect(draft.draftMd).toContain('Added "Inspect \\<script> tag"');
 
       // Rendering the Markdown lines back to plain text preserves the exact titles!
       const lines = draft.draftMd.split("\n");
@@ -332,11 +332,11 @@ describe("Archived finished items stay counted in cycles, subtasks, and daily re
       expect(yesterdayDraft.agentHighlights).toHaveLength(1);
       expect(yesterdayDraft.agentHighlights[0]).toMatchObject({
         actorId: "claude-code",
-        summary: 'Created task "Yesterday late agent task"',
+        summary: 'Added "Yesterday late agent task"',
       });
       expect(yesterdayDraft.draftMd).toContain("### What agents did");
       expect(yesterdayDraft.draftMd).toContain(
-        '- **Claude Code:** Created task "Yesterday late agent task"',
+        '- **Claude Code:** Added "Yesterday late agent task"',
       );
       expect(yesterdayDraft.draftMd).not.toContain("Today early agent task");
 

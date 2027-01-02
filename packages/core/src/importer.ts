@@ -19,6 +19,7 @@ import {
   ItemLinkKindSchema,
   type ItemPriority,
   inferItemLinkKind,
+  MAX_ESTIMATED_MINUTES,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINKS,
   MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
@@ -55,6 +56,8 @@ import {
   shiftDateKey,
   validateItemLinkUrl,
   type WaitingOn,
+  WORK_DAY_MINUTES,
+  WORK_WEEK_MINUTES,
   type WorkspaceImportCommitResult,
   type WorkspaceImportInput,
   type WorkspaceImportPreview,
@@ -1425,14 +1428,15 @@ function parseTodoistDuration(
     if (m <= 59) minutes = h * 60 + m;
   } else {
     const inline = lowerDur.match(
-      /^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/,
+      /^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)$/,
     );
     if (inline) {
       const n = Number(inline[1]);
       const u = inline[2] ?? "";
       if (Number.isFinite(n) && n > 0) {
-        if (u.startsWith("h")) minutes = Math.round(n * 60);
-        else if (u.startsWith("d")) minutes = Math.round(n * 480);
+        if (u.startsWith("w")) minutes = Math.round(n * WORK_WEEK_MINUTES);
+        else if (u.startsWith("d")) minutes = Math.round(n * WORK_DAY_MINUTES);
+        else if (u.startsWith("h")) minutes = Math.round(n * 60);
         else minutes = Math.round(n);
       }
     } else if (/^\d+(?:\.\d+)?$/.test(lowerDur)) {
@@ -1444,7 +1448,9 @@ function parseTodoistDuration(
         } else if (u === "h" || u === "hr" || u === "hrs" || u === "hour" || u === "hours") {
           minutes = Math.round(n * 60);
         } else if (u === "d" || u === "day" || u === "days") {
-          minutes = Math.round(n * 480);
+          minutes = Math.round(n * WORK_DAY_MINUTES);
+        } else if (u === "w" || u === "wk" || u === "wks" || u === "week" || u === "weeks") {
+          minutes = Math.round(n * WORK_WEEK_MINUTES);
         }
       }
     }
@@ -1457,10 +1463,10 @@ function parseTodoistDuration(
       rawLabel,
     };
   }
-  if (minutes > 480) {
+  if (minutes > MAX_ESTIMATED_MINUTES) {
     return {
       minutes: null,
-      warningReason: "is longer than 8 hours",
+      warningReason: "is longer than 400 hours",
       rawLabel,
     };
   }
@@ -3970,7 +3976,7 @@ function parseB4WorkJson(
         typeof it.estimatedMinutes === "number" &&
         Number.isInteger(it.estimatedMinutes) &&
         it.estimatedMinutes >= 1 &&
-        it.estimatedMinutes <= 480
+        it.estimatedMinutes <= MAX_ESTIMATED_MINUTES
       ) {
         estimatedMinutes = it.estimatedMinutes;
       } else {

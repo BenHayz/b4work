@@ -94,6 +94,8 @@ b4work disconnect claude-code
 
 B4Work adds itself to the agent's own settings and changes nothing else in them. Before anything risky the agent has to ask you, and the **Agents** page shows and undoes what it did. Remember that what a connected agent reads goes to the company behind that agent.
 
+Once connected, agents offer ready-made commands — **Daily briefing**, **Sort Intake**, **Plan a cycle**, **Weekly review**, **Work on an item**, and **Set up B4Work** — and let you attach the briefing, a Space, an item, or a page directly to a chat.
+
 **Starting them from B4Work:** if you use [T3 Code](https://t3.codes), switch it on under *Settings → Connections*. Items then have a button **Work on it**, which starts an agent in the background. What you reply on the item goes to its chat. See [how that works](docs/ARCHITECTURE.md#agents-in-t3-code-optional).
 
 ## The command line

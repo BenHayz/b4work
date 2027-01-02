@@ -101,10 +101,12 @@ describe("connecting agents", () => {
   it("connects agents, and takes that back", async () => {
     show(<AgentConnections />);
     fireEvent.click(await screen.findByRole("button", { name: "Connect Cursor" }));
-    await screen.findByText("After restarting Cursor, ask for example: What needs me in B4Work?");
+    await screen.findByText(
+      "After restarting Cursor, ask for example: What needs me in B4Work? You can also pick a ready-made command such as Daily briefing or Weekly review.",
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Connect Codex and ChatGPT" }));
     await screen.findByText(
-      "After restarting Codex and ChatGPT, ask for example: What needs me in B4Work?",
+      "After restarting Codex and ChatGPT, ask for example: What needs me in B4Work? You can also pick a ready-made command such as Daily briefing or Weekly review.",
     );
     // Both have to be restarted
     expect(row("Cursor").getByText(/^After restarting Cursor, /)).toBeTruthy();
@@ -145,5 +147,17 @@ describe("connecting agents", () => {
     await screen.findByText(
       "B4Work didn't find an agent on this computer. It looks for Gemini CLI and Antigravity.",
     );
+  });
+
+  it("mentions ready-made commands when connecting an agent, and omits them when disconnectOnly", async () => {
+    show(<AgentConnections />);
+    await screen.findByText(
+      /Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item/,
+    );
+
+    cleanup();
+    show(<AgentConnections disconnectOnly />);
+    await screen.findByText("Claude Code");
+    expect(screen.queryByText(/ready-made commands/i)).toBeNull();
   });
 });

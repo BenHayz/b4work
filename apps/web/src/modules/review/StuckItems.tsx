@@ -62,7 +62,7 @@ export function StuckItems(props: {
                   <p className="text-ink-muted">
                     {item.waitingOn === "agent" && readAgentStartedAt(item.meta) !== null
                       ? formatSilentAgentNote(item, lastChange)
-                      : `Nothing new since ${formatMonthDay(getLocalDateKey(new Date(lastChange)))}`}
+                      : `Nothing new since ${formatMonthDay(getLocalDateKey(new Date(lastChange)), todayKey)}`}
                   </p>
                 </>
               }
