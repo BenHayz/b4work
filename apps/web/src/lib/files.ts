@@ -7,6 +7,7 @@ import {
 } from "@b4work/contracts/files";
 import { countOf } from "@b4work/contracts/words";
 import { ApiError, api } from "./api.ts";
+import { defaultScreenshotDescription } from "./date.ts";
 import { pushToast } from "./toast.tsx";
 
 /** Whether something that is dragged has files in it. Which ones is a secret until the drop. */
@@ -77,11 +78,18 @@ async function addFile(file: File): Promise<AddedFile> {
   } catch {
     throw new FileProblem(`Could not read “${file.name}”. If it is a folder, make it a ZIP file.`);
   }
-  // Browsers call every copied picture "image.png", which says nothing about it
-  const isNameless = /^image\.[a-z]+$/i.test(file.name) && isPicture(file.name);
-  const name = isNameless ? file.name.replace(/^image/i, "picture") : file.name;
+  // Browsers call every copied picture "image.png" (or leave its name empty), which says nothing
+  // about it and leaves empty alt text that screen readers skip. Give it a clear timestamped label.
+  const isNameless =
+    (/^image\.[a-z]+$/i.test(file.name) && isPicture(file.name)) ||
+    (file.name === "" && file.type.startsWith("image/"));
+  const name = isNameless
+    ? file.name
+      ? file.name.replace(/^image/i, "picture")
+      : `picture.${(file.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "").toLowerCase() || "png"}`
+    : file.name;
   const { file: added } = await api.addFile(name, file);
-  return isNameless ? { ...added, name: "" } : added;
+  return isNameless ? { ...added, name: defaultScreenshotDescription() } : added;
 }
 
 /** What a link to a file needs, so that nobody loses the page they are on. */

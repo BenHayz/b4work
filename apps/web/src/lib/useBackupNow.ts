@@ -1,5 +1,6 @@
 import type { BackupInfo, LastRestore } from "@b4work/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useRef } from "react";
 import { api, explainError } from "./api.ts";
 import { queryKeys } from "./queryKeys.ts";
 import { useToast } from "./toast.tsx";
@@ -8,7 +9,8 @@ import { useToast } from "./toast.tsx";
 export function useBackupNow() {
   const queryClient = useQueryClient();
   const toast = useToast();
-  return useMutation({
+  const inFlightRef = useRef(false);
+  const mutation = useMutation({
     mutationFn: () => api.createBackup(),
     meta: { showsOwnError: true },
     onSuccess: ({ backup, offsiteSync, offsiteError }) => {
@@ -60,5 +62,19 @@ export function useBackupNow() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.backups() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
     },
+    onSettled: () => {
+      inFlightRef.current = false;
+    },
   });
+
+  const mutate = useCallback(
+    (...args: Parameters<typeof mutation.mutate>) => {
+      if (inFlightRef.current || mutation.isPending) return;
+      inFlightRef.current = true;
+      mutation.mutate(...args);
+    },
+    [mutation],
+  );
+
+  return { ...mutation, mutate };
 }

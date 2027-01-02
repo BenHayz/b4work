@@ -36,7 +36,7 @@ export async function runConnectCommand(
     if (isB4WorkError(err) && err.code === "CONFLICT" && !replace && err.details?.otherDataDir) {
       throw new B4WorkError(
         "CONFLICT",
-        `${err.message} Run again with --replace to ${disconnect ? "disconnect it" : "use this B4Work"} anyway.`,
+        `${err.message} Run again with --replace to ${disconnect ? "disconnect" : "use this B4Work"} anyway.`,
         err.details,
       );
     }
@@ -45,8 +45,8 @@ export async function runConnectCommand(
   if (json) return say(JSON.stringify({ agent }, null, 2));
   print(
     disconnect
-      ? `Once you restart ${agent.name}, it can't use B4Work anymore.`
-      : `${agent.name} is connected. Restart it, and then ask it for example: What needs me in B4Work? You can also pick ready-made commands (Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item) or attach a Space, item, or page to a chat.`,
+      ? `Disconnected: ${agent.name}. After a restart, B4Work won't be available there anymore.`
+      : `Connected: ${agent.name}. After a restart, ask for example: What needs me in B4Work? You can also pick ready-made commands (Daily briefing, Sort Intake, Plan a cycle, Weekly review, Work on an item) or attach a Space, item, or page to a chat.`,
   );
 }
 

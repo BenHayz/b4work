@@ -81,12 +81,73 @@ export interface UpdateStatus {
   install: UpdateInstallState;
 }
 
+/** Git commit metadata embedded in non-release builds by `pnpm package`. */
+export interface BuildInfo {
+  /** Short git commit SHA, e.g. `"da8704c"`. */
+  commit: string;
+  /** Commit date as `YYYY-MM-DD`, e.g. `"2026-12-25"`. */
+  date: string;
+}
+
 export interface AboutPayload {
   version: string;
+  /** Embedded commit and date for non-release builds (null/omitted on tagged releases). */
+  build?: BuildInfo | null;
   dataDir: string | null;
   storage?: AboutStorageSummary | null;
   changelog: ChangelogEntry[];
   update: UpdateStatus;
+}
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+const BUILD_COMMIT_RE = /^[0-9a-f]{4,40}$/i;
+const BUILD_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Validates a `{ commit, date }` build metadata object, returning null when absent or malformed. */
+export function parseBuildInfo(raw: unknown): BuildInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const commit = typeof obj.commit === "string" ? obj.commit.trim() : "";
+  const date = typeof obj.date === "string" ? obj.date.trim() : "";
+  if (!BUILD_COMMIT_RE.test(commit)) return null;
+  if (date && !BUILD_DATE_RE.test(date)) return null;
+  return { commit, date };
+}
+
+function formatBuildDate(date: string): string | null {
+  const match = BUILD_DATE_RE.exec(date.trim());
+  if (!match) return null;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const monthLabel = SHORT_MONTHS[month - 1];
+  if (!monthLabel || !Number.isInteger(day) || day < 1 || day > 31) return null;
+  return `${monthLabel} ${day}`;
+}
+
+/**
+ * Formats a human-facing version label, appending commit & date on non-release builds:
+ * e.g. `"1.9.0 (da8704c, Dec 25)"`, or clean `"1.9.0"` on releases.
+ */
+export function formatDisplayVersion(version: string, build?: BuildInfo | null): string {
+  if (!build?.commit) return version;
+  const formattedDate = formatBuildDate(build.date);
+  return formattedDate
+    ? `${version} (${build.commit}, ${formattedDate})`
+    : `${version} (${build.commit})`;
 }
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;

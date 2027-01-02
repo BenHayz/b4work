@@ -7,6 +7,7 @@ import { PageEditor } from "../editor/PageEditor.tsx";
 import { ItemComments } from "../item/ItemComments.tsx";
 import { ItemNotes } from "../item/ItemNotes.tsx";
 import { api } from "../lib/api.ts";
+import { defaultScreenshotDescription } from "../lib/date.ts";
 import { filesFrom, stopStrayFiles } from "../lib/files.ts";
 import { show, TODAY } from "./fixtures.tsx";
 import { clickAfter, type } from "./openPages.ts";
@@ -30,7 +31,7 @@ const withFiles = (files: File[], html = "") => ({
 
 /** A file has its content in its address, which says nothing to people. */
 const readable = (text: string) => text.replaceAll(/[0-9a-f]{32}/g, "…");
-const PICTURE = "![](/files/…/picture.png)";
+const screenshotMarkdown = () => `![${defaultScreenshotDescription()}](/files/…/picture.png)`;
 const OFFER = "[Offer (final).pdf](/files/…/Offer-final.pdf)";
 
 /** Types over what is selected, which browsers do on their own. */
@@ -128,8 +129,12 @@ describe("files in the page editor", () => {
     act(() => clickAfter(page(), "Before"));
     act(() => type(page(), " "));
     paste(screenshot());
-    await waitFor(() => expect(text).toBe(`Before ${PICTURE}\n\nAfter`));
-    const address = page().querySelector(".picture img")?.getAttribute("src") ?? "";
+    await waitFor(() => expect(text).toBe(`Before ${screenshotMarkdown()}\n\nAfter`));
+    const img = page().querySelector(".picture img");
+    const address = img?.getAttribute("src") ?? "";
+    expect(img?.getAttribute("alt")).toMatch(
+      /^Screenshot from [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$/,
+    );
     const response = await fetch(address);
     expect(response.headers.get("content-type")).toBe("image/png");
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(PIXEL);
@@ -160,7 +165,9 @@ describe("files in the page editor", () => {
     show(<Screen start={"```\npnpm install\n```\n\nAfter"} />);
     act(() => clickAfter(page(), "pnpm"));
     paste(screenshot());
-    await waitFor(() => expect(text).toBe(`\`\`\`\npnpm install\n\`\`\`\n\n${PICTURE}\n\nAfter`));
+    await waitFor(() =>
+      expect(text).toBe(`\`\`\`\npnpm install\n\`\`\`\n\n${screenshotMarkdown()}\n\nAfter`),
+    );
   });
 
   it("say what did not work, and the others go in", async () => {
@@ -254,11 +261,42 @@ describe("files in a comment", () => {
 
     letThrough();
     await waitFor(() => expect(send().disabled).toBe(false));
-    expect(readable(box().value)).toBe(`See ${PICTURE}`);
+    const expectedAlt = defaultScreenshotDescription();
+    expect(readable(box().value)).toBe(`See ![${expectedAlt}](/files/…/picture.png)`);
     fireEvent.click(send());
-    const picture = await screen.findByRole("button", { name: "Open the picture" });
+    const picture = await screen.findByRole("button", { name: expectedAlt });
     expect(readable(picture.innerHTML)).toContain('src="/files/…/picture.png"');
+    expect(picture.querySelector("img")?.getAttribute("alt")).toBe(expectedAlt);
     expect(box().value).toBe("");
+  });
+
+  it("formats local screenshot alt text cleanly and separates consecutive pasted screenshots with a blank line (#67)", async () => {
+    expect(defaultScreenshotDescription(new Date(2026, 11, 25, 19, 52, 0))).toBe(
+      "Screenshot from Dec 25, 7:52 PM",
+    );
+
+    await open();
+    box().focus();
+    const expected = screenshotMarkdown();
+
+    // Two back-to-back pastes in a comment get separated by a blank line
+    fireEvent.paste(box(), { clipboardData: withFiles([screenshot()]) });
+    await waitFor(() => expect(readable(box().value)).toBe(expected));
+    fireEvent.paste(box(), { clipboardData: withFiles([screenshot()]) });
+    await waitFor(() => expect(readable(box().value)).toBe(`${expected}\n\n${expected}`));
+
+    // Submitting renders them in separate paragraphs instead of touching seamlessly
+    fireEvent.click(send());
+    await waitFor(() => expect(box().value).toBe(""));
+    const buttons = await screen.findAllByRole("button", {
+      name: defaultScreenshotDescription(),
+    });
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]?.closest("p")).not.toBe(buttons[1]?.closest("p"));
+
+    // Pasting two screenshots together in one paste also separates them with a blank line
+    fireEvent.paste(box(), { clipboardData: withFiles([screenshot(), screenshot()]) });
+    await waitFor(() => expect(readable(box().value)).toBe(`${expected}\n\n${expected}`));
   });
 
   it("can be dropped, unless the text gets too long", async () => {

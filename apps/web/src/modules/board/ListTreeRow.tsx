@@ -156,6 +156,11 @@ export const ListTreeRow = memo(function ListTreeRow(props: {
       }
     }
     if (!event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+      if (event.key === "Enter" && isSelecting) {
+        event.preventDefault();
+        view.onOpenItem(item.id);
+        return;
+      }
       if (event.key === "ArrowRight" && hasChildren && !isExpanded) {
         event.preventDefault();
         props.onToggleExpand();
@@ -298,7 +303,10 @@ export const ListTreeRow = memo(function ListTreeRow(props: {
               ? `${item.title}, part of ${item.parentTitle}`
               : undefined
           }
-          onClick={() => view.onOpenItem(item.id)}
+          onClick={(e) => {
+            if (isSelecting) shared.toggleItem(item.id, e.shiftKey);
+            else view.onOpenItem(item.id);
+          }}
           onKeyDown={onRowKeyDown}
           className={`touch-manipulation max-w-full min-w-[min(100%,9rem)] flex-auto py-[0.3125rem] text-left text-sm focus-visible:outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
@@ -347,6 +355,16 @@ export const ListTreeRow = memo(function ListTreeRow(props: {
         <div
           className={`${ROW_CONTROL} ml-auto flex min-h-7.5 flex-wrap items-center justify-end gap-1.5`}
         >
+          {isSelecting && (
+            <button
+              type="button"
+              aria-label={`Open "${item.title}"`}
+              onClick={() => view.onOpenItem(item.id)}
+              className="rounded px-1.5 py-0.5 text-2xs font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Open
+            </button>
+          )}
           {doneLabel && (
             <span title={doneTooltip} className="shrink-0 text-2xs text-ink-muted">
               {doneLabel}

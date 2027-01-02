@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import {
+  displayVersion,
   freePort,
   installWithNpm,
   release,
@@ -34,7 +35,7 @@ test("npm sets up the command, which works without a warning", () => {
     env: environment(),
     shell: true,
   });
-  assert.deepEqual([stdout.trim(), stderr], [`b4work ${version}`, ""]);
+  assert.deepEqual([stdout.trim(), stderr], [`b4work ${displayVersion}`, ""]);
 });
 
 test("an old Node gets told which one is needed", () => {

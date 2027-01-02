@@ -50,7 +50,7 @@ export const listPages = defineTool({
     space: name().nullable().optional().describe("null: only outside of Spaces"),
     itemId: name().optional().describe("Only pages of this item"),
     limit: z.number().int().min(1).max(200).optional().describe("50 unless you say otherwise"),
-    offset: z.number().int().min(0).optional(),
+    offset: z.number().int().min(0).max(1_000_000).optional(),
   },
   async run({ query, space, itemId, limit = 50, offset = 0 }, { api }) {
     const names = await Names.load(api);

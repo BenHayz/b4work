@@ -101,6 +101,17 @@ export function formatTime(moment: Date, options?: { seconds?: boolean }): strin
   });
 }
 
+/** Accessible default description for a pasted screenshot, e.g. "Screenshot from Dec 25, 7:52 PM". */
+export function defaultScreenshotDescription(moment: Date = new Date()): string {
+  const day = moment
+    .toLocaleDateString("en-US", { month: "short", day: "numeric" })
+    .replace(/\s+/g, " ");
+  const time = moment
+    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+    .replace(/\s+/g, " ");
+  return `Screenshot from ${day}, ${time}`;
+}
+
 /** "Today, 9:12 AM", or "Tue, Dec 22, 2:05 PM". */
 export function formatMoment(iso: string, options?: { seconds?: boolean }): string {
   const moment = new Date(iso);

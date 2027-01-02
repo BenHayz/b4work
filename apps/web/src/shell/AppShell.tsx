@@ -17,12 +17,19 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { tryOpenActiveEditorFind, tryStepEditorFind } from "../editor/editorFindRegistry.ts";
 import { tryOpenActiveEditorLink } from "../editor/editorLinkRegistry.ts";
 import { tryRunActiveEditorHistory } from "../editor/editorUndoRegistry.ts";
 import { PanelHeader } from "../item/PanelHeader.tsx";
-import { ApiError, api, isNoAnswerError } from "../lib/api.ts";
+import {
+  ApiError,
+  api,
+  getPendingRestartSaves,
+  isNoAnswerError,
+  subscribePendingRestartSaves,
+} from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { useDesktopCommands } from "../lib/desktop.ts";
 import { stopStrayFiles } from "../lib/files.ts";
@@ -158,6 +165,10 @@ function Frame(props: ShellProps) {
   const mainRef = useRef<HTMLElement | null>(null);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const isWide = useIsWide();
+  const pendingRestartSaves = useSyncExternalStore(
+    subscribePendingRestartSaves,
+    getPendingRestartSaves,
+  );
   const [search, setSearch] = useState<{
     mode: SearchMode;
     text?: string;
@@ -553,7 +564,9 @@ function Frame(props: ShellProps) {
                 </>
               ) : isOffline ? (
                 <>
-                  B4Work isn't running, so nothing is saved right now.
+                  {pendingRestartSaves > 0
+                    ? "B4Work isn't running. Still trying to save your last change…"
+                    : "B4Work isn't running, so nothing is saved right now."}
                   {!window.b4workDesktop && (
                     <>
                       {" "}

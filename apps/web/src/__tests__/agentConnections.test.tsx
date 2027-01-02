@@ -37,7 +37,7 @@ describe("connecting agents", () => {
     show(<AgentConnections />);
     await screen.findByText("Claude Code");
     expect(row("Claude Code").getByText("Connected")).toBeTruthy();
-    expect(row("Codex and ChatGPT").getByText("Uses an older B4Work.")).toBeTruthy();
+    expect(row("Codex and ChatGPT").getByText("Connected to an older B4Work.")).toBeTruthy();
     expect(row("Cursor").getAllByRole("button")).toHaveLength(1);
     expect(screen.getAllByRole("listitem")).toHaveLength(3);
   });
@@ -53,14 +53,14 @@ describe("connecting agents", () => {
       },
     ];
     show(<AgentConnections />);
-    await screen.findByText("Works with another B4Work (in /Users/alex/.b4work).");
+    await screen.findByText("Connected to another B4Work (in /Users/alex/.b4work).");
 
     // Clicking Connect does NOT fire API immediately; it asks first
     fireEvent.click(screen.getByRole("button", { name: "Connect Cursor" }));
     expect(api.connectAgent).not.toHaveBeenCalled();
     expect(
       screen.getByText(
-        "Cursor works with the B4Work in /Users/alex/.b4work. Use this one instead?",
+        "Cursor: connected to the B4Work in /Users/alex/.b4work. Use this one instead?",
       ),
     ).toBeTruthy();
 
@@ -70,7 +70,7 @@ describe("connecting agents", () => {
     // Confirming Connect passes replace: true
     fireEvent.click(screen.getByRole("button", { name: "Connect Cursor" }));
     fireEvent.click(screen.getByRole("button", { name: "Use this B4Work" }));
-    await screen.findByText(/^Restart Cursor, /);
+    await screen.findByText(/^After restarting Cursor, /);
     expect(api.connectAgent).toHaveBeenCalledWith("cursor", { replace: true });
 
     // Clicking Disconnect on "other" also asks first, then passes replace: true on confirmation
@@ -85,30 +85,34 @@ describe("connecting agents", () => {
     ];
     cleanup();
     show(<AgentConnections />);
-    await screen.findByText("Works with another B4Work (in /Users/alex/.b4work).");
+    await screen.findByText("Connected to another B4Work (in /Users/alex/.b4work).");
     fireEvent.click(screen.getByRole("button", { name: "Disconnect Cursor" }));
     expect(api.disconnectAgent).not.toHaveBeenCalled();
     expect(
       screen.getByText(
-        "Cursor works with the B4Work in /Users/alex/.b4work. Disconnect it anyway?",
+        "Cursor: connected to the B4Work in /Users/alex/.b4work. Disconnect anyway?",
       ),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Disconnect anyway" }));
-    await screen.findByText("Once you restart Cursor, it can't use B4Work anymore.");
+    await screen.findByText("After restarting Cursor, B4Work won't be available there anymore.");
     expect(api.disconnectAgent).toHaveBeenCalledWith("cursor", { replace: true });
   });
 
   it("connects agents, and takes that back", async () => {
     show(<AgentConnections />);
     fireEvent.click(await screen.findByRole("button", { name: "Connect Cursor" }));
-    await screen.findByText(/^Restart Cursor, and then ask it for example: /);
+    await screen.findByText(
+      "After restarting Cursor, ask for example: What needs me in B4Work? You can also pick a ready-made command such as Daily briefing or Weekly review.",
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Connect Codex and ChatGPT" }));
-    await screen.findByText(/^Restart Codex and ChatGPT, /);
+    await screen.findByText(
+      "After restarting Codex and ChatGPT, ask for example: What needs me in B4Work? You can also pick a ready-made command such as Daily briefing or Weekly review.",
+    );
     // Both have to be restarted
-    expect(row("Cursor").getByText(/^Restart Cursor, /)).toBeTruthy();
+    expect(row("Cursor").getByText(/^After restarting Cursor, /)).toBeTruthy();
 
     fireEvent.click(await screen.findByRole("button", { name: "Disconnect Cursor" }));
-    await screen.findByText("Once you restart Cursor, it can't use B4Work anymore.");
+    await screen.findByText("After restarting Cursor, B4Work won't be available there anymore.");
     await screen.findByRole("button", { name: "Connect Cursor" });
   });
 
@@ -119,7 +123,7 @@ describe("connecting agents", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect Cursor" }));
     expect((await screen.findByRole("alert")).textContent).toBe(reason);
     fireEvent.click(await screen.findByRole("button", { name: "Connect Cursor" }));
-    await screen.findByText(/^Restart Cursor, /);
+    await screen.findByText(/^After restarting Cursor, /);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
